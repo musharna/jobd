@@ -49,6 +49,41 @@ def _restore_child_subreaper_bit():
 
 
 @pytest.fixture(autouse=True)
+def _terminal_post_must_not_raise(monkeypatch):
+    """Fail any test in which the worker's /complete post raised.
+
+    `_post_complete_with_retry` handles transport errors and 5xx itself, so an
+    exception escaping it is a bug — and its callers in `run_job` catch
+    everything and log, so a test that only checks a POST was attempted stays
+    green on a result that was never delivered. Two tests did exactly that when
+    the function began reading `status_code` and their fake client returned a
+    bare MagicMock (PR #194 review). A test that means to see it raise can
+    monkeypatch the attribute itself.
+    """
+    import jobd.worker.job_worker as job_worker
+
+    real = job_worker._post_complete_with_retry
+    raised: list[BaseException] = []
+
+    def _recording(*args, **kwargs):
+        try:
+            return real(*args, **kwargs)
+        except Exception as e:
+            raised.append(e)
+            raise
+
+    monkeypatch.setattr(job_worker, "_post_complete_with_retry", _recording)
+    yield
+    if raised:
+        pytest.fail(
+            f"_post_complete_with_retry raised {raised[0]!r}; run_job swallows this, "
+            "so the job's terminal state was never delivered (give fake clients a "
+            "response with a real status_code)",
+            pytrace=False,
+        )
+
+
+@pytest.fixture(autouse=True)
 def _steady_state_broker():
     """Present the sweeper with a broker that has been up and observing.
 
