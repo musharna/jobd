@@ -715,7 +715,9 @@ def test_next_job_uses_persisted_worker_capabilities(client):
 
 
 def test_orphan_sweeper_reclaims_after_timeout(client):
-    """A job assigned to a worker whose heartbeat went silent >5min must be re-queued."""
+    """An IDEMPOTENT job assigned to a worker whose heartbeat went silent must be
+    re-queued. (A non-idempotent one is orphaned instead: its /started may have been
+    lost, so it may be running — tests/unit/test_lost_started_lifecycle.py.)"""
     from datetime import UTC, datetime, timedelta
 
     from sqlalchemy import update
@@ -743,6 +745,7 @@ def test_orphan_sweeper_reclaims_after_timeout(client):
             "cmd": ["true"],
             "cwd": "/tmp",
             "project": "project-a",
+            "requires": {"idempotent": True},
         },
     )
     job_id = r.json()["id"]
@@ -807,7 +810,14 @@ def test_sweeper_reclaim_honors_pending_cancel(client):
         },
     )
     job_id = client.post(
-        "/submit", json={"cmd": ["true"], "cwd": "/tmp", "project": "project-a"}
+        "/submit",
+        json={
+            "cmd": ["true"],
+            "cwd": "/tmp",
+            "project": "project-a",
+            # The ASSIGNED requeue path is the idempotent one since 2026-12-02.
+            "requires": {"idempotent": True},
+        },
     ).json()["id"]
     client.post(
         "/next-job",
@@ -865,7 +875,14 @@ def test_sweeper_reclaim_still_clears_preempt_signal(client):
         },
     )
     job_id = client.post(
-        "/submit", json={"cmd": ["true"], "cwd": "/tmp", "project": "project-a"}
+        "/submit",
+        json={
+            "cmd": ["true"],
+            "cwd": "/tmp",
+            "project": "project-a",
+            # The ASSIGNED requeue path is the idempotent one since 2026-12-02.
+            "requires": {"idempotent": True},
+        },
     ).json()["id"]
     client.post(
         "/next-job",
@@ -928,7 +945,14 @@ def test_sweeper_reclaim_does_not_clobber_concurrent_complete(client, monkeypatc
         },
     )
     job_id = client.post(
-        "/submit", json={"cmd": ["true"], "cwd": "/tmp", "project": "project-a"}
+        "/submit",
+        json={
+            "cmd": ["true"],
+            "cwd": "/tmp",
+            "project": "project-a",
+            # The ASSIGNED requeue path is the idempotent one since 2026-12-02.
+            "requires": {"idempotent": True},
+        },
     ).json()["id"]
     client.post(
         "/next-job",

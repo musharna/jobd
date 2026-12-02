@@ -587,12 +587,35 @@ def sweep_once(session_local, logs_dir: Path, wake_dispatchers: Callable[[], Non
             else session.execute(select(Job).where(Job.state == JobState.ASSIGNED)).scalars().all()
         )
         for j in assigned:
-            reclaim_seconds = (
-                IDEMPOTENT_RECLAIM_SECONDS if _job_requires_idempotent(j) else DEAD_WORKER_SECONDS
-            )
+            idempotent = _job_requires_idempotent(j)
+            reclaim_seconds = IDEMPOTENT_RECLAIM_SECONDS if idempotent else DEAD_WORKER_SECONDS
             cutoff = now - timedelta(seconds=reclaim_seconds)
             w = session.execute(select(Worker).where(Worker.host == j.worker)).scalar_one_or_none()
-            if w is None or w.last_heartbeat < cutoff:
+            if not idempotent and (w is None or w.last_heartbeat < cutoff):
+                # ASSIGNED does not mean "never launched": `/started` is sent
+                # once, and when it is lost a launched job stays ASSIGNED. From a
+                # silent worker the broker cannot tell the two apart, so a
+                # non-idempotent job gets the RUNNING disposition — a
+                # resurrectable worker_died orphan, signal preserved — never a
+                # requeue that a second worker would run beside the first
+                # (2026-12-02, TLA+ model). Cost: a worker that truly died
+                # before launching leaves an orphan, not a re-run.
+                if not _cas_state(
+                    session,
+                    j.id,
+                    (JobState.ASSIGNED,),
+                    state=JobState.ORPHANED.value,
+                    finished_at=now,
+                    termination_reason="worker_died",
+                ):
+                    continue
+                session.refresh(j)  # sync ORM state so the cascade sees ORPHANED
+                cascaded = _cascade_on_parent_terminal(session, j)
+                cascade_records.append((j.id, j.state, cascaded))
+                orphan_records.append(
+                    (j.id, j.project, j.worker, w.last_heartbeat if w else None, "worker_died")
+                )
+            elif w is None or w.last_heartbeat < cutoff:
                 # CAS-guarded (WHERE state=ASSIGNED): the reclaim DECISION is
                 # gated by worker-liveness, but the WRITE must still not clobber
                 # a /complete that a briefly-revived worker commits between this

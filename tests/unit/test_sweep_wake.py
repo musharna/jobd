@@ -76,7 +76,13 @@ def test_sweep_still_wakes_when_a_dead_workers_job_is_requeued(client, wake_coun
     )
     job_id = client.post(
         "/submit",
-        json={"cmd": ["true"], "cwd": "/tmp", "project": "project-a"},
+        # Idempotent: a non-idempotent ASSIGNED job is orphaned, not requeued.
+        json={
+            "cmd": ["true"],
+            "cwd": "/tmp",
+            "project": "project-a",
+            "requires": {"idempotent": True},
+        },
     ).json()["id"]
     claim = client.post(
         "/next-job",
