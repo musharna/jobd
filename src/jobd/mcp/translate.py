@@ -67,8 +67,9 @@ _REQUIRES_FLAT_STR: tuple[str, ...] = tuple(
 )
 
 
-def _parse_iso(ts: str | None) -> datetime | None:
-    if not ts:
+def _parse_iso(ts: object) -> datetime | None:
+    # The value is whatever the broker's JSON held; only a string can be a timestamp.
+    if not isinstance(ts, str) or not ts:
         return None
     if ts.endswith("Z"):
         ts = ts[:-1] + "+00:00"

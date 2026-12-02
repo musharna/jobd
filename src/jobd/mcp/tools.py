@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 
 from jobd.client import JobdClient
@@ -21,6 +21,7 @@ from jobd.mcp.translate import (
     xlate_submit_payload,
 )
 from jobd.models import TERMINAL_STATES, JobState
+from jobd.timewindow import relative_window
 
 POLL_INTERVAL_S = 2.0
 MAX_WAIT_S = 270
@@ -334,12 +335,12 @@ def parse_when(name: str, value: str, now: datetime | None = None) -> datetime:
     broker timestamp is in. Mirrors the broker's own `since` parser."""
     m = _RELATIVE_WHEN.match(value)
     if m:
-        n = int(m.group(1))
-        if n <= 0:
-            raise ArgumentError(f"{name}={value!r}: a relative window must be positive",
-                                "Use e.g. 2h, 3d or 1w.")  # fmt: skip
-        delta = {"h": timedelta(hours=n), "d": timedelta(days=n), "w": timedelta(weeks=n)}
-        return (now or datetime.now(UTC)) - delta[m.group(2)]
+        now = now or datetime.now(UTC)
+        try:
+            return now - relative_window(m.group(1), m.group(2), now)
+        except ValueError as e:
+            raise ArgumentError(f"{name}={value!r}: a relative window {e}",
+                                "Use e.g. 2h, 3d or 1w.") from e  # fmt: skip
     try:
         dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
     except ValueError as e:
