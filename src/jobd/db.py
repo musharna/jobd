@@ -110,6 +110,11 @@ class Job(Base):
     # report omitted this claimed job. Reset on every report that includes it;
     # at RECONCILE_MISS_THRESHOLD the job gets the worker-died disposition.
     reconcile_misses: Mapped[int] = mapped_column(Integer, default=0)
+    # The claiming worker has listed this claim in in_flight_job_ids at least
+    # once, so it received the /next-job response. Reset on every claim. Tells a
+    # lost claim response (safe to requeue) from a claim the worker may have
+    # launched with its /started lost (not safe for a non-idempotent job).
+    worker_acked: Mapped[bool] = mapped_column(Boolean, default=False)
     # Opt-in retry (JobSubmit.max_retries). `attempt` counts retries consumed;
     # `not_before` holds a requeued attempt out of the matcher until its delay
     # has passed. NULL-tolerant: ALTER-added columns read NULL on old rows.
@@ -236,6 +241,7 @@ _JOB_ADDS = [
     ("not_before", "DATETIME"),
     ("adopt_pid", "INTEGER"),
     ("adopt_start_ticks", "BIGINT"),
+    ("worker_acked", "BOOLEAN DEFAULT 0"),
 ]
 _WORKER_ADDS = [
     ("arch", "VARCHAR(30) DEFAULT 'unknown'"),

@@ -116,7 +116,10 @@ def submit(
         help="require GPU (--gpu) / forbid GPU (--no-gpu) / don't care (default)",
     ),
     idempotent: bool = typer.Option(
-        False, "--idempotent", help="reclaim orphaned run after 90s instead of 5min"
+        False,
+        "--idempotent",
+        help="safe to run twice: if its worker dies or goes silent, re-run it "
+        "(after 90s) instead of marking it orphaned",
     ),
     session_id: str | None = typer.Option(
         None, "--session-id", help="tag job with a session id (defaults to $CLAUDE_SESSION_ID)"

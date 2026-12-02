@@ -46,6 +46,7 @@
      "jobd/broker/adopt.py:adopted_jobs_for_host": 1,
      "jobd/broker/routes/workers.py:build_router.<locals>.heartbeat": 1,
      "jobd/broker/routes/workers.py:build_router.<locals>.list_workers": 1,
+     "jobd/broker/state.py:_promote_launched": 1,
      "jobd/models.py:WorkerInfo._ser_dt": 4,
      "jobd/models.py:_as_utc_iso": 4
     },
@@ -57,7 +58,7 @@
    },
    "http": 2,
    "matcher_calls": 0,
-   "py_calls": 21,
+   "py_calls": 22,
    "sql": 4,
    "witness": {
     "host": "charlie",

@@ -406,6 +406,38 @@ def _emit_cascade_cancellations(
         )
 
 
+def _promote_launched(session, host: str, pid_job_ids: set[int]) -> list[tuple[int, str]]:
+    """ASSIGNED -> RUNNING for each job `host` reports pids for.
+
+    The worker registers a job's pid inventory only after Popen returns, so a
+    heartbeat carrying it is launch evidence — the same fact `/started` reports,
+    on a channel that repeats every few seconds. `/started` is sent once; when it
+    was lost, the job used to stay ASSIGNED for its whole run, outside the
+    wall-clock backstop and inside the "never launched" requeue paths.
+
+    CAS on ASSIGNED and on the claiming host. Mutates rows only; the caller
+    commits and emits. Returns (job_id, project) for each promotion."""
+    if not pid_job_ids:
+        return []
+    rows = (
+        session.execute(
+            select(Job).where(
+                Job.id.in_(pid_job_ids),
+                Job.worker == host,
+                Job.state == JobState.ASSIGNED.value,
+            )
+        )
+        .scalars()
+        .all()
+    )
+    promoted: list[tuple[int, str]] = []
+    for j in rows:
+        if _cas_state(session, j.id, (JobState.ASSIGNED,), state=JobState.RUNNING.value):
+            session.refresh(j)
+            promoted.append((j.id, j.project))
+    return promoted
+
+
 def _reconcile_worker_in_flight(
     session,
     host: str,
@@ -433,11 +465,14 @@ def _reconcile_worker_in_flight(
     about the jobs it was running. Those jobs would strand in RUNNING/ASSIGNED
     forever. Any job claimed by `host`, older than RECONCILE_MIN_AGE_SECONDS
     since its claim, and missing from RECONCILE_MISS_THRESHOLD consecutive
-    reports gets the worker-died disposition: ASSIGNED jobs requeue (the
-    workload never started, so no side effects — this also recovers a lost
-    /next-job response, which the heartbeat-keyed reaper never catches);
-    idempotent RUNNING jobs requeue; non-idempotent RUNNING jobs go ORPHANED
-    with termination_reason="worker_restarted" and cascade to dependents.
+    reports gets the worker-died disposition. Idempotent jobs requeue. A
+    non-idempotent ASSIGNED job the worker NEVER reported in flight requeues:
+    the /next-job response was lost, so nothing launched (the heartbeat-keyed
+    reaper never catches this). Every other non-idempotent job goes ORPHANED
+    with termination_reason="worker_restarted" and cascades to dependents —
+    including an ASSIGNED one the worker did acknowledge, because ASSIGNED does
+    not mean "never launched": a lost /started leaves a launched job ASSIGNED,
+    and a restarted worker does not kill its scope (2026-12-02, TLA+ model).
 
     Mutates job rows only — the caller commits, then emits the returned
     (orphan_records, cascade_records, requeued_ids, cancelled_records).
@@ -461,6 +496,8 @@ def _reconcile_worker_in_flight(
         if j.id in reported:
             if j.reconcile_misses:
                 j.reconcile_misses = 0
+            if not j.worker_acked:
+                j.worker_acked = True
             continue
         if j.started_at is None or (now - j.started_at).total_seconds() < RECONCILE_MIN_AGE_SECONDS:
             continue
@@ -473,7 +510,7 @@ def _reconcile_worker_in_flight(
         # this reconcile decides the worker is gone — isn't clobbered (F1). If
         # the row already left that state, skip it (don't requeue/orphan/emit).
         cur = JobState(j.state)
-        if cur == JobState.ASSIGNED or idempotent:
+        if idempotent or (cur == JobState.ASSIGNED and not j.worker_acked):
             # M1: clear a stale preempt signal so the fresh worker this requeue
             # re-dispatches to doesn't honor it and kill the re-run — but a
             # pending user CANCEL is honored, not erased (A2).
@@ -527,7 +564,8 @@ def _reconcile_worker_in_flight(
 # The two dispositions whose entire premise is "this worker is gone": the
 # sweeper's heartbeat reaper (worker_died) and the reconcile's restart detector
 # (worker_restarted). A heartbeat FROM that worker, naming the job as in flight,
-# falsifies that premise — and is the only thing that may undo them. Every other
+# falsifies that premise — as does a /complete from that worker's own claim
+# (`_land_late_completion`) — and only those may undo them. Every other
 # terminal is somebody's deliberate decision (a user cancel, a real failure, a
 # drained worker_shutdown) and must stick.
 _WORKER_GONE_REASONS = ("worker_died", "worker_restarted")
@@ -542,6 +580,23 @@ def _resurrectable_orphan():
         Job.state == JobState.ORPHANED.value,
         Job.termination_reason.in_(_WORKER_GONE_REASONS),
     )
+
+
+def _land_late_completion(session, job_id: int, **values) -> bool:
+    """Apply a terminal report to a worker-gone orphan. The caller has proved the
+    report comes from the owning worker's own claim (X-Jobd-Worker and
+    X-Jobd-Dispatch both present and matching) — the same evidence a heartbeat
+    gives a resurrect. Without this, a job that finished while its worker was
+    cut off stayed ORPHANED once the worker gave up on /complete and dropped
+    it: no later heartbeat names it, so nothing resurrected it (2026-12-02).
+
+    CAS on `_resurrectable_orphan()`, so a deliberate terminal never moves."""
+    result = session.execute(
+        Job.__table__.update()  # type: ignore[attr-defined]  # SQLAlchemy: Table.update on __table__
+        .where(Job.id == job_id, _resurrectable_orphan())
+        .values(**values)
+    )
+    return bool(result.rowcount)
 
 
 def _arm_cancel_signal(session, job_id: int) -> bool:

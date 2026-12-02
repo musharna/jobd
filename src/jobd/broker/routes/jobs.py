@@ -37,8 +37,10 @@ from jobd.broker.state import (
     _cas_state,
     _cascade_on_parent_terminal,
     _emit_cascade_cancellations,
+    _land_late_completion,
     _reject_stale_worker,
     _requeue_or_honor_cancel,
+    _uncascade_on_parent_resurrect,
 )
 from jobd.broker.submit import submit_job
 from jobd.config import canonical_project_name
@@ -410,6 +412,19 @@ def build_router(deps: BrokerDeps) -> APIRouter:
             if termination_reason is not None:
                 complete_values["termination_reason"] = termination_reason
             won = _cas_state(session, job_id, NON_TERMINAL_STATES, **complete_values)
+            restored: list[tuple[int, str]] = []
+            if not won and x_jobd_worker is not None and x_jobd_dispatch is not None:
+                # _reject_stale_worker above has matched both headers to this
+                # claim, so this is the owning run's own result. A worker-gone
+                # orphan takes it (with its reason replaced), and the children
+                # the orphaning cascade-cancelled come back before the real
+                # outcome cascades.
+                won = _land_late_completion(
+                    session, job_id, **{**complete_values, "termination_reason": termination_reason}
+                )
+                if won:
+                    session.refresh(job)
+                    restored = _uncascade_on_parent_resurrect(session, job)
             if not won:
                 session.refresh(job)
                 return _to_info(job)
@@ -432,6 +447,16 @@ def build_router(deps: BrokerDeps) -> APIRouter:
                 termination_reason=job.termination_reason,
                 worker=job.worker,
             )
+            for child_id, child_project in restored:
+                _emit_event(
+                    logs_dir,
+                    "job_uncancelled",
+                    source="broker",
+                    job_id=child_id,
+                    project=child_project,
+                    by="late_complete",
+                    parent_job=job_id,
+                )
             _emit_cascade_cancellations(logs_dir, cascaded, job_id, job.state)
             # Terminal transition frees a slot and may unblock dependents — wake.
             _wake_dispatchers()
