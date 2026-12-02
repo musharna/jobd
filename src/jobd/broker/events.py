@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -12,6 +12,7 @@ from jobd import events as _events
 from jobd.broker.constants import _SINCE_RELATIVE_RE
 from jobd.metrics import EVENTS_TOTAL
 from jobd.models import KNOWN_EVENTS
+from jobd.timewindow import relative_window
 
 log = logging.getLogger("jobd")
 
@@ -19,22 +20,17 @@ log = logging.getLogger("jobd")
 def _parse_since(s: str) -> datetime:
     """Parse '24h'/'7d'/'2w' relative or ISO-8601 absolute → cutoff datetime (UTC).
 
-    Events with ts >= cutoff are included. Mirrors the positive-only guard
-    of job_cli.cli._parse_since.
+    Events with ts >= cutoff are included. A relative window is bounded by
+    jobd.timewindow.relative_window, as in the CLI and the MCP tools.
     """
     s = s.strip()
     m = _SINCE_RELATIVE_RE.match(s)
     if m:
-        n = int(m.group(1))
-        if n <= 0:
-            raise HTTPException(status_code=400, detail=f"invalid since={s!r}: must be positive")
-        unit = m.group(2)
-        delta = {
-            "h": timedelta(hours=n),
-            "d": timedelta(days=n),
-            "w": timedelta(weeks=n),
-        }[unit]
-        return datetime.now(UTC) - delta
+        now = datetime.now(UTC)
+        try:
+            return now - relative_window(m.group(1), m.group(2), now)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=f"invalid since={s!r}: {e}") from e
     # Python ≥3.11 fromisoformat accepts trailing Z, but be defensive on older
     # variants by normalising it explicitly.
     try:

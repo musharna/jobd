@@ -19,6 +19,7 @@ from jobd import __version__, procident
 from jobd.client import BrokerRefusal, BrokerServerError, BrokerUnreachable, JobdClient
 from jobd.config import project_key
 from jobd.models import TERMINAL_FAIL_STATES, TERMINAL_STATES, JobState
+from jobd.timewindow import relative_window
 
 # Default cap for `job list` (audit 2026-07-12): a long-lived broker with
 # retention off holds every job ever run, and `list` used to print all of them.
@@ -1359,11 +1360,10 @@ def _parse_since(s: str) -> timedelta:
     m = _SINCE_RE.match(s.strip())
     if not m:
         raise typer.BadParameter(f"--since must look like Nh|Nd|Nw (got {s!r})")
-    n = int(m.group(1))
-    if n <= 0:
-        raise typer.BadParameter("--since must be positive")
-    unit = m.group(2)
-    return {"h": timedelta(hours=n), "d": timedelta(days=n), "w": timedelta(weeks=n)}[unit]
+    try:
+        return relative_window(m.group(1), m.group(2))
+    except ValueError as e:
+        raise typer.BadParameter(f"--since {e}") from e
 
 
 def _filter_recent(jobs: list[dict], since: timedelta) -> list[dict]:
