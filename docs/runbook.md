@@ -48,8 +48,11 @@ even starts (the worker may be inside a `/next-job` long-poll).
 If a worker dies WITHOUT draining (SIGKILL, crash, power loss), the broker's
 heartbeat reconcile cleans up: the restarted worker reports its (empty)
 in-flight set, and after 2 consecutive heartbeats (~10 s) any stranded claim
-older than 60 s is requeued (ASSIGNED, or RUNNING + idempotent) or orphaned
-with `termination_reason=worker_restarted` (RUNNING, non-idempotent).
+older than 60 s is requeued (idempotent, or a claim the worker never reported in
+flight — a lost `/next-job` reply) or orphaned with
+`termination_reason=worker_restarted` (non-idempotent, assigned or running: a
+lost `/started` leaves a launched job `assigned`, and its scope outlives the
+worker).
 
 When that restarted worker comes up it also kills any `jobd-<ns>-<id>.scope`
 systemd units left over from its previous run (only its own `<ns>`, derived
