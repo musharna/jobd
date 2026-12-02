@@ -48,7 +48,7 @@ def _no_signal_client():
         return resp
 
     client.get.side_effect = _get
-    client.post.return_value = MagicMock()
+    client.post.return_value = MagicMock(status_code=200)
     return client
 
 
@@ -56,7 +56,7 @@ def _complete_calls(client):
     return [c for c in client.post.call_args_list if str(c.args[0]).endswith("/complete")]
 
 
-def test_run_job_body_raise_still_posts_failed_and_discards_pid(monkeypatch, tmp_path):
+def test_run_job_body_raise_still_posts_failed_and_discards_pid(monkeypatch, tmp_path, caplog):
     fake_proc = _FakeProc()
     monkeypatch.setattr(job_worker.subprocess, "Popen", lambda *a, **k: fake_proc)
     monkeypatch.setattr(job_worker.shutil, "which", lambda _n: None)  # fast path, no scope
@@ -75,6 +75,9 @@ def test_run_job_body_raise_still_posts_failed_and_discards_pid(monkeypatch, tmp
     payload = completes[-1].kwargs["json"]
     assert payload["final_state"] == "failed"
     assert payload["termination_reason"] == "worker_exec_error"
+    # ...and the post itself succeeded: the fallback's own guard logs here if it
+    # raised, which a fake response without a real status_code did (PR #194 review).
+    assert not [r for r in caplog.records if "failed to post terminal state" in r.getMessage()]
 
     # The tracked pid was discarded (no leak → no foreign-VRAM mis-count).
     assert fake_proc.pid not in tracked

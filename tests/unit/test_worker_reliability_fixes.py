@@ -185,7 +185,7 @@ def test_cancel_pending_kill_timers_cancels_all():
     assert timers == []
 
 
-def test_run_job_cancels_kill_timer_on_exit(monkeypatch, tmp_path):
+def test_run_job_cancels_kill_timer_on_exit(monkeypatch, tmp_path, caplog):
     """Integration-ish: a cancel signal schedules a kill Timer; once the
     process exits, run_job cancels it so the timer thread does not linger."""
     captured_timers: list[threading.Timer] = []
@@ -243,7 +243,7 @@ def test_run_job_cancels_kill_timer_on_exit(monkeypatch, tmp_path):
         return resp
 
     client.get.side_effect = _get
-    client.post.return_value = MagicMock()
+    client.post.return_value = MagicMock(status_code=200)
 
     monkeypatch.setenv("JOBD_WORKER_CHECKPOINT_ROOT", str(tmp_path))
 
@@ -262,6 +262,9 @@ def test_run_job_cancels_kill_timer_on_exit(monkeypatch, tmp_path):
     # Whatever timers were scheduled must have been cancelled by run_job.
     for t in captured_timers:
         assert not t.is_alive()
+    # The run reached its terminal post cleanly. A fake response without a real
+    # status_code made /complete raise, and run_job swallowed it (PR #194 review).
+    assert not [r for r in caplog.records if "run_job raised" in r.getMessage()]
 
 
 def test_initiate_termination_after_timer_drain_starts_no_timer():
