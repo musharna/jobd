@@ -26,6 +26,7 @@ from jobd.broker.state import (
     _deps_satisfied_bulk,
     _emit_cascade_cancellations,
     _excluded_workers,
+    _promote_launched,
     _reconcile_worker_in_flight,
 )
 from jobd.db import Job, Worker
@@ -132,6 +133,13 @@ def build_router(deps: BrokerDeps) -> APIRouter:
             cancelled_records: list[tuple[int, str, str]] = []
             resurrected: list[tuple[int, str]] = []
             restored: list[tuple[int, str]] = []
+            # Before the reconcile, so a launched job it judges is RUNNING, not
+            # "ASSIGNED, never launched". An entry with no pids is not evidence.
+            promoted = _promote_launched(
+                session,
+                hb.host,
+                {int(k) for k, pids in (hb.in_flight_pids or {}).items() if pids and k.isdigit()},
+            )
             if hb.in_flight_job_ids is not None:
                 (
                     orphan_records,
@@ -158,6 +166,16 @@ def build_router(deps: BrokerDeps) -> APIRouter:
                 os=hb.os,
                 mount_roots=list(hb.mount_roots),
                 version=hb.version,
+            )
+        for jid, proj in promoted:
+            _emit_event(
+                logs_dir,
+                "job_started",
+                source="broker",
+                job_id=jid,
+                project=proj,
+                worker=hb.host,
+                via="heartbeat",
             )
         for jid, proj in orphan_records:
             _emit_event(
@@ -406,6 +424,8 @@ def build_router(deps: BrokerDeps) -> APIRouter:
                         # Every claim is a new run: reports from an earlier
                         # claim (same host or not) are fenced off by it.
                         dispatch_seq=func.coalesce(Job.__table__.c.dispatch_seq, 0) + 1,
+                        # ...and has not been acknowledged by its worker yet.
+                        worker_acked=False,
                     )
                 )
                 session.commit()

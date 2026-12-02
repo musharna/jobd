@@ -62,10 +62,11 @@ POLL_TIMEOUT_S = 30.0
 # shorten it for fast-failing fleets (and the live escalation test can too).
 WATCHDOG_KILL_GRACE_S = float(os.environ.get("JOBD_WORKER_WATCHDOG_KILL_GRACE_S", "60"))
 
-# Bounded retry for the terminal /complete POST. The endpoint is idempotent
-# (returns current info if the job is already terminal), so re-POSTing after a
-# transient network error is safe and avoids losing the job's final state.
-_COMPLETE_RETRY_BACKOFF_S = (1, 2, 4, 8)  # sleeps BETWEEN 5 attempts (~15s worst case)
+# Retry for the terminal /complete POST. The endpoint is idempotent (returns
+# current info if the job is already terminal), so re-POSTing is safe. It retries
+# until the broker answers: a result given up on is lost for good (2026-12-02).
+_COMPLETE_RETRY_BACKOFF_S = (1, 2, 4, 8)  # the first sleeps between attempts
+_COMPLETE_RETRY_CAP_S = 15  # every sleep after those
 # Bound the post-SIGKILL wait so a D-state / frozen-mount process can't wedge
 # the worker slot forever (bare proc.wait() can block indefinitely).
 _POST_KILL_WAIT_S = 30
@@ -1004,24 +1005,48 @@ def _missing_launcher_path(cmd: list[str], cwd: str) -> str | None:
 
 
 def _post_complete_with_retry(client, job_id, payload, *, sleep=time.sleep) -> None:
-    """POST the terminal /complete payload with bounded exponential backoff.
+    """POST the terminal /complete payload until the broker answers it.
 
-    5 attempts, sleeping 1/2/4/8s between them (~15s worst-case). The endpoint
-    is idempotent, so a re-POST after a transient failure is safe. After the
-    final failure, keep the historical behavior: log and continue. `sleep` is
+    Done on a 2xx, or a 4xx (409: another claim owns the job; 404: gone) that no
+    retry can change. A network error or a 5xx means the result was not recorded:
+    sleep 1/2/4/8 s, then every _COMPLETE_RETRY_CAP_S, with no deadline.
+
+    It used to stop after 5 attempts (~15 s) and took a 5xx as delivered; the
+    caller then dropped the job from its in-flight list, so a job that finished
+    during a longer partition was never reported, no heartbeat ever named it
+    again, and the broker's worker_died orphan stood for good (2026-12-02). While
+    this retries, the job stays in flight: the next heartbeat that gets through
+    resurrects it, and the broker takes this report even on the orphan. A
+    worker shutdown abandons the thread at the drain deadline. `sleep` is
     injectable so tests don't actually wait.
     """
-    attempts = len(_COMPLETE_RETRY_BACKOFF_S) + 1
-    for i in range(attempts):
+    attempt = 0
+    while True:
+        attempt += 1
+        # Only a transport failure or a 5xx is retried. Anything else raising
+        # here is a bug, and an endless retry would hide it.
         try:
-            client.post(f"/jobs/{job_id}/complete", json=payload, timeout=10.0)
-            return
-        except Exception as e:
-            log.warning(
-                "complete POST error for job %s (attempt %s/%s): %s", job_id, i + 1, attempts, e
-            )
-            if i < len(_COMPLETE_RETRY_BACKOFF_S):
-                sleep(_COMPLETE_RETRY_BACKOFF_S[i])
+            r = client.post(f"/jobs/{job_id}/complete", json=payload, timeout=10.0)
+        except httpx.TransportError as e:
+            err: object = e
+        else:
+            if r.status_code < 500:
+                if r.status_code >= 400:
+                    log.warning(
+                        "complete POST for job %s refused (%s): %s",
+                        job_id,
+                        r.status_code,
+                        r.text[:200],
+                    )
+                return
+            err = f"HTTP {r.status_code}"
+        log.warning("complete POST error for job %s (attempt %s): %s", job_id, attempt, err)
+        i = attempt - 1
+        sleep(
+            _COMPLETE_RETRY_BACKOFF_S[i]
+            if i < len(_COMPLETE_RETRY_BACKOFF_S)
+            else _COMPLETE_RETRY_CAP_S
+        )
 
 
 def _wait_after_kill(proc, job_id, *, timeout=_POST_KILL_WAIT_S) -> int:

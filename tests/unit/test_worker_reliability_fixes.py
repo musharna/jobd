@@ -10,7 +10,11 @@ import httpx
 
 import jobd.worker.job_worker as job_worker
 
-# --- Fix 1: /complete POST bounded retry -----------------------------------
+# --- Fix 1: /complete POST retry --------------------------------------------
+
+
+def _ok(status: int = 200) -> httpx.Response:
+    return httpx.Response(status, request=httpx.Request("POST", "http://broker/x"))
 
 
 def test_post_complete_retries_then_succeeds(caplog):
@@ -20,7 +24,7 @@ def test_post_complete_retries_then_succeeds(caplog):
     client.post.side_effect = [
         httpx.ConnectError("boom"),
         httpx.ConnectError("boom"),
-        MagicMock(),
+        _ok(),
     ]
     sleeps: list[float] = []
     payload = {"exit_code": 0, "final_state": "completed"}
@@ -39,22 +43,50 @@ def test_post_complete_retries_then_succeeds(caplog):
     assert len([r for r in caplog.records if "complete POST error" in r.getMessage()]) == 2
 
 
-def test_post_complete_gives_up_after_five_attempts(caplog):
+def test_post_complete_outlasts_a_partition(caplog):
+    """2026-12-02: the worker gave up after 5 tries (~15 s) and dropped the job,
+    so a job that finished during a longer partition was never reported and
+    stayed ORPHANED for good. It now keeps trying, at a capped interval, for as
+    long as the broker is unreachable — and the job stays in flight meanwhile,
+    so a heartbeat can resurrect it when the network returns."""
     client = MagicMock()
-    client.post.side_effect = httpx.ConnectError("down")
+    client.post.side_effect = [httpx.ConnectError("down")] * 12 + [_ok()]
     sleeps: list[float] = []
 
     job_worker._post_complete_with_retry(
-        client, 7, {"exit_code": 1, "final_state": "failed"}, sleep=sleeps.append
+        client, 7, {"exit_code": 0, "final_state": "completed"}, sleep=sleeps.append
     )
 
-    assert client.post.call_count == 5
-    assert sleeps == [1, 2, 4, 8]
-    assert caplog.records, "giving up must be logged"
+    assert client.post.call_count == 13
+    assert sleeps == [1, 2, 4, 8] + [job_worker._COMPLETE_RETRY_CAP_S] * 8
+    assert len([r for r in caplog.records if "complete POST error" in r.getMessage()]) == 12
+
+
+def test_post_complete_treats_5xx_as_undelivered_and_4xx_as_final():
+    """A 5xx is the broker failing to record the result: retry. A 4xx is an
+    answer (409 = another claim owns the job, 404 = gone): retrying cannot
+    change it, so stop. Positive control: the 2xx that follows the 503 ends it."""
+    client = MagicMock()
+    client.post.side_effect = [_ok(503), _ok(500), _ok(200)]
+    sleeps: list[float] = []
+    job_worker._post_complete_with_retry(
+        client, 8, {"exit_code": 0, "final_state": "completed"}, sleep=sleeps.append
+    )
+    assert client.post.call_count == 3
+    assert sleeps == [1, 2]
+
+    for status in (409, 404):
+        client = MagicMock()
+        client.post.side_effect = [_ok(status), _ok(200)]
+        job_worker._post_complete_with_retry(
+            client, 8, {"exit_code": 0, "final_state": "completed"}, sleep=sleeps.append
+        )
+        assert client.post.call_count == 1, f"{status} must not be retried"
 
 
 def test_post_complete_first_try_no_sleep():
     client = MagicMock()
+    client.post.return_value = _ok()
     sleeps: list[float] = []
     job_worker._post_complete_with_retry(
         client, 9, {"exit_code": 0, "final_state": "completed"}, sleep=sleeps.append
@@ -153,7 +185,7 @@ def test_cancel_pending_kill_timers_cancels_all():
     assert timers == []
 
 
-def test_run_job_cancels_kill_timer_on_exit(monkeypatch, tmp_path):
+def test_run_job_cancels_kill_timer_on_exit(monkeypatch, tmp_path, caplog):
     """Integration-ish: a cancel signal schedules a kill Timer; once the
     process exits, run_job cancels it so the timer thread does not linger."""
     captured_timers: list[threading.Timer] = []
@@ -211,7 +243,7 @@ def test_run_job_cancels_kill_timer_on_exit(monkeypatch, tmp_path):
         return resp
 
     client.get.side_effect = _get
-    client.post.return_value = MagicMock()
+    client.post.return_value = MagicMock(status_code=200)
 
     monkeypatch.setenv("JOBD_WORKER_CHECKPOINT_ROOT", str(tmp_path))
 
@@ -230,6 +262,9 @@ def test_run_job_cancels_kill_timer_on_exit(monkeypatch, tmp_path):
     # Whatever timers were scheduled must have been cancelled by run_job.
     for t in captured_timers:
         assert not t.is_alive()
+    # The run reached its terminal post cleanly. A fake response without a real
+    # status_code made /complete raise, and run_job swallowed it (PR #194 review).
+    assert not [r for r in caplog.records if "run_job raised" in r.getMessage()]
 
 
 def test_initiate_termination_after_timer_drain_starts_no_timer():
