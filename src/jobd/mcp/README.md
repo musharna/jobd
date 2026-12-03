@@ -32,6 +32,21 @@ In `~/.claude.json` `mcpServers`:
 | `jobd_workers`       | Fleet snapshot + health rollup (incl. each worker's jobd `version`).                  |
 | `jobd_worker_delete` | Purge a stale worker registration by host.                                            |
 
+## Skills
+
+The server ships usage guidance as Agent Skills through the MCP skills
+extension (`io.modelcontextprotocol/skills`, protocol 2026-07-28). Claude Code
+2.1.331+ lists them as `jobd:<name>`. Clients without the extension see only
+the tools.
+
+| Skill         | Purpose                                                                                   |
+| ------------- | ----------------------------------------------------------------------------------------- |
+| `submit-jobs` | Sizing VRAM/CPU requests, `cwd`, keeping long jobs alive under the idle watchdog, results. |
+
+Each skill is a directory under `skill_files/`. It loads when the server is
+built, and a malformed or oversized one (over Claude Code's 100 KB per file or
+400 KB per skill) stops the server from starting.
+
 ## Errors
 
 - Arguments are validated against each tool's `inputSchema` before the tool runs; every schema is closed (`additionalProperties: false`). A missing, mistyped, unknown or misplaced key → `isError=true` with `{error: {kind: "invalid_arguments", message, hint}}` — never a silent drop.
