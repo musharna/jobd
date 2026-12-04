@@ -47,13 +47,13 @@ from jobd.broker.state import _cascade_on_parent_terminal, _emit_cascade_cancell
 from jobd.config import resolve_effective_config, resolve_profile
 from jobd.db import Job, Worker
 from jobd.matcher import (
-    _vram_request_gb,
     cwd_routability,
     eligible_workers,
     gpu_contention_warning,
     mnt_c_pin_error,
     submit_preflight,
     vram_fit_warning,
+    vram_request_gb,
 )
 from jobd.models import JobState, JobSubmit
 
@@ -230,7 +230,7 @@ def submit_job(
                     "effective_vram_gb": vram_gb,
                     # What the matcher will require at dispatch: vram_gb, else
                     # the largest cuda-Ngb tag, else the GPU floor.
-                    "effective_vram_request_gb": _vram_request_gb(vram_gb, requires),
+                    "effective_vram_request_gb": vram_request_gb(vram_gb, requires),
                     "effective_ram_gb": ram_gb,
                     "effective_cpus": cpus,
                     "effective_max_wall_s": max_wall_s,

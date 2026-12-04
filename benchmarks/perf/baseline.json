@@ -313,6 +313,7 @@
      "jobd/matcher.py:submit_preflight.<locals>.<genexpr>": 1,
      "jobd/matcher.py:vram_fit_warning": 1,
      "jobd/matcher.py:vram_fit_warning.<locals>.<genexpr>": 1,
+     "jobd/matcher.py:vram_request_gb": 1,
      "jobd/models.py:JobSubmit._check_sweep": 1
     },
     "sql": {
@@ -320,8 +321,8 @@
     }
    },
    "http": 1,
-   "matcher_calls": 63,
-   "py_calls": 79,
+   "matcher_calls": 64,
+   "py_calls": 80,
    "sql": 2,
    "witness": {
     "state": "dry-run",
@@ -775,6 +776,7 @@
      "jobd/matcher.py:submit_preflight.<locals>.<genexpr>": 1,
      "jobd/matcher.py:vram_fit_warning": 1,
      "jobd/matcher.py:vram_fit_warning.<locals>.<genexpr>": 1,
+     "jobd/matcher.py:vram_request_gb": 1,
      "jobd/mcp/server.py:_validate_arguments": 1,
      "jobd/mcp/server.py:build_server": 1,
      "jobd/mcp/server.py:build_server.<locals>._dispatch": 1,
@@ -795,8 +797,8 @@
     }
    },
    "http": 1,
-   "matcher_calls": 63,
-   "py_calls": 96,
+   "matcher_calls": 64,
+   "py_calls": 97,
    "sql": 2,
    "witness": {
     "state": "dry-run",

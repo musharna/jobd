@@ -612,3 +612,16 @@ def test_vram_fit_warning_explicit_request_and_the_floor():
     assert vram_fit_warning(JobRequires(gpu=True), "any", [edge], vram_gb=20.0) is not None
     assert not fits_on_worker(_fake(requires=JobRequires(gpu=True), vram=20.0), edge)
     assert vram_fit_warning(JobRequires(gpu=True), "any", [edge], vram_gb=19.5) is None
+
+
+def test_vram_fit_warning_covers_small_explicit_requests():
+    # Review on #205: an explicit vram_gb at or under the 2 GB floor, with no
+    # gpu flag, is not the implicit floor; gpu_contention_warning skips it
+    # (requires.gpu is not True), so this warning must not.
+    full = worker2(host="gt76", tags=["cuda"], free_vram=0.5)
+    msg = vram_fit_warning(None, "any", [full], vram_gb=1.0)
+    assert msg is not None and "gt76 -0.5 GB" in msg
+    assert not fits_on_worker(_fake(vram=1.0), full)
+    # Positive control: the same request on a card with room plans clean.
+    roomy = worker2(host="gt76", tags=["cuda"], free_vram=4.0)
+    assert vram_fit_warning(None, "any", [roomy], vram_gb=1.0) is None

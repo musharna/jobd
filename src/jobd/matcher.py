@@ -106,6 +106,12 @@ def effective_vram_request_gb(job: QueuedJob) -> float:
     return _vram_request_gb(job.vram_gb, job.requires)
 
 
+def vram_request_gb(vram_gb: float, requires: JobRequires | None) -> float:
+    """The VRAM request for a submit's raw fields (no job row yet): the
+    public form of `_vram_request_gb`, for the broker's submit path."""
+    return _vram_request_gb(vram_gb, requires)
+
+
 def _vram_request_gb(vram_gb: float, requires: JobRequires | None) -> float:
     """`effective_vram_request_gb` on the two fields it reads, for callers
     (eligibility, preflight) that hold a submit's fields rather than a job."""
@@ -474,26 +480,31 @@ def vram_fit_warning(
     and then sat queued. The usual cause is a cuda-Ngb tag with no vram_gb:
     the tag becomes a request for N GB free, and a card of class N never has
     N GB free (the driver reserves some, and the margin takes 1 GB more).
-    Requests at the 2 GB floor are left to gpu_contention_warning."""
+    The implicit 2 GB floor of a bare gpu=true is left to
+    gpu_contention_warning; an explicit vram_gb is checked at any size."""
     request = _vram_request_gb(vram_gb, requires)
-    if request <= GPU_IMPLICIT_FLOOR_GB:
+    tiers = [
+        t
+        for t in (requires.needs if requires else [])
+        if t.startswith("cuda-") and t.endswith("gb")
+    ]
+    implicit_floor = vram_gb <= 0 and not tiers
+    if request <= 0 or (implicit_floor and request <= GPU_IMPLICIT_FLOOR_GB):
         return None
     elig = eligible_workers(requires, host_pin, snapshots, vram_gb=vram_gb)
     if not elig or any(_effective_vram_gb(w) >= request for w in elig):
         return None
-    usable = ", ".join(f"{w.host} {max(_effective_vram_gb(w), 0):.1f} GB" for w in elig)
+    usable = ", ".join(f"{w.host} {_effective_vram_gb(w):.1f} GB" for w in elig)
     msg = (
         f"VRAM request {request:g} GB exceeds the usable free VRAM (free minus "
         f"{SAFETY_MARGIN_VRAM_GB:g} GB margin) of every eligible worker: {usable}; "
         "it will queue until one frees up"
     )
-    if vram_gb <= 0 and requires is not None:
-        tiers = [t for t in requires.needs if t.startswith("cuda-") and t.endswith("gb")]
-        if tiers:
-            msg += (
-                f". {', '.join(tiers)} asks for that many GB free, which a card of that "
-                "size never has; pass vram_gb with the job's real need"
-            )
+    if vram_gb <= 0 and tiers:
+        msg += (
+            f". {', '.join(tiers)} asks for that many GB free, which a card of that "
+            "size never has; pass vram_gb with the job's real need"
+        )
     return msg
 
 
