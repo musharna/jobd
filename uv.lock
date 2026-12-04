@@ -589,7 +589,7 @@ wheels = [
 
 [[package]]
 name = "jobd"
-version = "0.5.63"
+version = "0.5.64"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },

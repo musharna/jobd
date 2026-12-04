@@ -4,6 +4,14 @@ All notable changes to jobd. Format roughly follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.5.64] — 2026-12-04
+
+### Fixed
+
+- **A fresh `pip install jobd` gives a working broker again.** opentelemetry-api 1.46.0 (released 2026-12-04) made arguments of `get_logger()` keyword-only that FastAPI 0.165 passes positionally, so a broker installed from PyPI that day answered every request, `/livez` included, with a 500. jobd now requires `opentelemetry-api<1.46` until FastAPI passes them by keyword. The Docker image, built from the lock file, was not affected.
+- **`job wait` and `job logs -f` report an unreachable broker the way every other command does.** When the broker could not be reached at the start they printed a 200-line httpx traceback and exited 1; they now print the two-line "broker unreachable" diagnostic and exit 2. A broker behind a firewall that drops packets also made them hang for the OS's connection retries (about 2 minutes), because the stream had no connect timeout; it now gives up after the client's usual 5 seconds. Reconnecting after a broker restart is unchanged.
+- **A submit now warns when no eligible worker can hold its VRAM request.** `would_route_to` checks tags and host only, so a dry run of `needs: ["cuda-32gb"]` on a 32 GB card reported "routes to desktop" for a job that could never dispatch: the tag asks for 32 GB free, and the card never has that once the driver's reserve and the 1 GB margin are taken. Dry runs and live submits now add a `vram_fit_warning` (also an event kind) naming each eligible worker's usable VRAM, with a hint to pass `vram_gb` when a `cuda-Ngb` tag set the request. The dry run's `validation` also reports `effective_vram_request_gb`, the request the matcher will apply (`effective_vram_gb` still shows only the explicit or profile value).
+
 ## [0.5.63] — 2026-12-04
 
 ### Fixed
