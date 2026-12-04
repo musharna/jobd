@@ -88,3 +88,29 @@ def test_submit_default_dry_run_false_still_queues(client):
     body = r.json()
     assert body["state"] == "queued"
     assert body["id"] > 0
+
+
+def _idle_32gb_card(client):
+    client.post("/heartbeat", json={
+        "host": "desktop", "free_vram_gb": 31.5, "unregistered_vram_gb": 0, "free_ram_gb": 8,
+        "idle_cpus": 4, "arch": "x86_64", "os": "linux", "gpu": True,
+        "tags": ["cuda", "cuda-24gb", "cuda-32gb"], "host_aliases": [],
+    })  # fmt: skip
+
+
+def test_dry_run_warns_when_no_eligible_card_can_hold_the_vram_request(client):
+    """would_route_to checks tags and host only. A bare cuda-32gb on an idle
+    32 GB card routed "fine" and would have sat queued: the tag asks for 32 GB
+    free and the card never has it. The dry run must say so, and report the
+    request the matcher will apply."""
+    _idle_32gb_card(client)
+    base = {"cmd": ["true"], "cwd": "/tmp", "project": "project-a", "dry_run": True,
+            "requires": {"gpu": True, "needs": ["cuda-32gb"]}}  # fmt: skip
+    tag_only = client.post("/submit", json=base).json()
+    assert tag_only["would_route_to"] == ["desktop"]
+    assert tag_only["validation"]["effective_vram_request_gb"] == 32
+    assert any("VRAM request 32 GB" in w for w in tag_only["validation"]["warnings"])
+    # Positive control: the real need on the same card plans clean.
+    sized = client.post("/submit", json={**base, "vram_gb": 20}).json()
+    assert sized["validation"]["effective_vram_request_gb"] == 20
+    assert not any("VRAM request" in w for w in sized["validation"]["warnings"])
