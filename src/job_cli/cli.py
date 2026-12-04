@@ -841,7 +841,9 @@ def list_jobs(
     state: str | None = typer.Option(None),
     project: str | None = typer.Option(None),
     warnings: bool = typer.Option(
-        False, "--warnings", help="Show only jobs with a non-null warning."
+        False,
+        "--warnings",
+        help="Show only jobs that currently show a warning (queue warnings only while queued).",
     ),
     array: str | None = typer.Option(
         None, "--array", help="show only members of an array, e.g. --array A42"

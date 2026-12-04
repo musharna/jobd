@@ -29,7 +29,7 @@ from jobd.broker.constants import (
 )
 from jobd.broker.context import BrokerDeps
 from jobd.broker.events import _emit_event
-from jobd.broker.jobinfo import _build_eta_ctx, _to_info
+from jobd.broker.jobinfo import _build_eta_ctx, _to_info, presentable_warning_clause
 from jobd.broker.joblog import job_log_path
 from jobd.broker.scheduling import _build_snapshots
 from jobd.broker.state import (
@@ -131,7 +131,7 @@ def build_router(deps: BrokerDeps) -> APIRouter:
                 canon = canonical_project_name(state["projects"], project)
                 conds.append(or_(Job.project.in_({canon, project}), Job.project_label == project))
             if warnings_only:
-                conds.append(Job.warning.is_not(None))
+                conds.append(presentable_warning_clause())
             if array_id is not None:
                 conds.append(Job.array_id == array_id)
 
