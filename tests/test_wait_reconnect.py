@@ -250,6 +250,22 @@ def test_an_old_broker_that_ignores_offset_is_not_printed_twice(monkeypatch, clo
     assert capsys.readouterr().out == "hello\n"
 
 
+def test_a_transient_answer_to_the_first_request_is_ridden_out(monkeypatch, clock, capsys):
+    """A 502/503/504 means something answered: a restarting broker or its proxy.
+    That is the outage a reconnect rides out, even before any stream opened
+    (PR #200 review: it used to end the wait with exit 1)."""
+    broker = _Broker(503, 502, _sse(("log", "5", "hello"), _terminal()))
+    assert _wait(monkeypatch, broker) == 0
+    assert capsys.readouterr().out == "hello\n"
+    assert len(broker.requests) == 3
+
+    # Negative control, same harness: any other refusal of the first request
+    # is an answer and ends the wait at once.
+    refused = _Broker(401, _sse(_terminal()))
+    assert _wait(monkeypatch, refused) == 1
+    assert len(refused.requests) == 1
+
+
 def test_a_broker_never_reached_fails_at_once(monkeypatch, clock):
     """No retry before the first answer: a wrong JOBD_URL must not hang for the
     reconnect window."""

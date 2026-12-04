@@ -83,8 +83,11 @@ def _poll_status(client: JobdClient, job_id: int) -> dict | Exception:
 def _wait_for_terminal(client: JobdClient, job_id: int, timeout_s: int) -> tuple[dict, bool]:
     """Poll /status until terminal or timeout. Returns (last_status, timed_out)."""
     deadline = time.monotonic() + timeout_s
+    # The first poll is strict: a broker unreachable before it ever answered
+    # is a wrong JOBD_URL or a broker that is down, not a restart in progress,
+    # and the caller hears it at once, as the CLI's wait does.
+    info: dict | Exception = _status(client, job_id)
     while True:
-        info = _poll_status(client, job_id)
         if isinstance(info, dict) and info["state"] in _TERMINAL:
             return info, False
         if time.monotonic() >= deadline:
@@ -94,6 +97,7 @@ def _wait_for_terminal(client: JobdClient, job_id: int, timeout_s: int) -> tuple
                 raise info
             return info, True
         time.sleep(POLL_INTERVAL_S)
+        info = _poll_status(client, job_id)
 
 
 def _wait_array_for_terminal(
@@ -109,15 +113,17 @@ def _wait_array_for_terminal(
     deadline = time.monotonic() + timeout_s
     done: dict[int, dict] = {}
     pending = list(job_ids)
+    first = True  # the first round is strict, as in _wait_for_terminal
     while pending:
         still: list[int] = []
         for jid in pending:
-            info = _poll_status(client, jid)
+            info = _status(client, jid) if first else _poll_status(client, jid)
             if isinstance(info, dict) and info["state"] in _TERMINAL:
                 done[jid] = info
             else:
                 still.append(jid)
         pending = still
+        first = False
         if not pending:
             break
         if time.monotonic() >= deadline:

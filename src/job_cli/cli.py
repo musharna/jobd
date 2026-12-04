@@ -664,6 +664,7 @@ class _WaitState:
     resumed: bool = False  # the current connection replaces a dropped one
     hide_log: bool = False  # the broker ignored ?offset=, so its replay is hidden
     heard: bool = False  # the current connection delivered at least one line
+    drop: str = ""  # why the last connection ended without an outcome
 
 
 def _wait_for_exit(job_id: int) -> int:
@@ -683,7 +684,7 @@ def _wait_for_exit(job_id: int) -> int:
         while True:
             try:
                 rc = _wait_once(c, job_id, st)
-                why = "the stream ended with no terminal state"
+                why = st.drop
             except httpx.TransportError as e:
                 if not st.connected:
                     raise  # never reached the broker: fail now, as before
@@ -721,7 +722,11 @@ def _wait_once(c: JobdClient, job_id: int, st: _WaitState) -> int | None:
     st.heard = False
     with c.stream("GET", path, timeout=None) as s:
         st.connected = True
-        if st.resumed and s.status_code in _WAIT_TRANSIENT_STATUS:
+        # A restarting broker, or a proxy in front of one, answered: the same
+        # outage a reconnect rides out, on the first request as on a later
+        # one. Only a broker that nothing answers for fails at once.
+        if s.status_code in _WAIT_TRANSIENT_STATUS:
+            st.drop = f"the broker answered {s.status_code}"
             return None
         # An unknown job id used to stream nothing and exit 0 — `job logs -f 99`
         # looked like a job with no output rather than a typo (audit
@@ -770,6 +775,7 @@ def _wait_once(c: JobdClient, job_id: int, st: _WaitState) -> int | None:
                     _show_log(job_id, st, ev_id, data)
                 event = ev_id = None
                 data = []
+    st.drop = "the stream ended with no terminal state"
     return None
 
 

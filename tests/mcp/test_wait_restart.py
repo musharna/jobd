@@ -16,7 +16,7 @@ import respx
 
 import jobd.mcp.tools as tools_mod
 from jobd.client import BrokerServerError, BrokerUnreachable, JobdClient
-from jobd.mcp.tools import jobd_submit
+from jobd.mcp.tools import jobd_status, jobd_submit
 
 URL = "http://broker.test"
 DOWN = "down"
@@ -114,9 +114,37 @@ def test_a_real_server_error_still_raises_at_once(clock):
 @respx.mock
 def test_array_wait_polls_through_a_broker_restart(clock):
     r7, _ = _replies(7, ("running",), DOWN, ("completed", 0))
-    r8, _ = _replies(8, DOWN, 503, ("failed", 2))
+    r8, _ = _replies(8, ("running",), DOWN, 503, ("failed", 2))
     respx.get(f"{URL}/jobs/7").mock(side_effect=r7)
     respx.get(f"{URL}/jobs/8").mock(side_effect=r8)
     out = _submit(job_ids=[7, 8])
     assert "timed_out" not in out
     assert sorted(m["state"] for m in out["members"]) == ["completed", "failed"]
+
+
+@respx.mock
+def test_a_wait_that_never_reaches_the_broker_fails_at_once(clock):
+    """A first poll that reaches nothing is a wrong JOBD_URL or a broker that is
+    down, not a restart in progress: raise now, as the CLI does, instead of
+    retrying silently for the whole wait (PR #200 review)."""
+    reply, calls = _replies(7, DOWN, ("completed", 0))
+    respx.get(f"{URL}/jobs/7").mock(side_effect=reply)
+    with pytest.raises(BrokerUnreachable):
+        jobd_status(JobdClient(base_url=URL), {"job_id": 7, "wait": True, "wait_timeout_s": 60})
+    assert len(calls) == 1
+    assert clock[0] == 0.0
+
+    # The same for an array member's first poll.
+    r7, _ = _replies(7, ("completed", 0))
+    r8, calls8 = _replies(8, DOWN, ("completed", 0))
+    respx.get(f"{URL}/jobs/7").mock(side_effect=r7)
+    respx.get(f"{URL}/jobs/8").mock(side_effect=r8)
+    with pytest.raises(BrokerUnreachable):
+        _submit(job_ids=[7, 8])
+    assert len(calls8) == 1
+
+    # Positive control: once the broker has answered, the same outage is ridden out.
+    reply, _ = _replies(7, ("running",), DOWN, ("completed", 0))
+    respx.get(f"{URL}/jobs/7").mock(side_effect=reply)
+    out = jobd_status(JobdClient(base_url=URL), {"job_id": 7, "wait": True, "wait_timeout_s": 60})
+    assert out["state"] == "completed"
