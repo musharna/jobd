@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, and_, or_, select
 
 from jobd.broker.constants import (
     _AUTO_PREEMPT_WARNING_PREFIX,
@@ -20,10 +20,7 @@ from jobd.estimator import (
     queue_start_eta,
     remaining_for_running,
 )
-from jobd.models import TERMINAL_STATES, JobInfo, JobRequires, JobState
-
-# TERMINAL_STATES holds JobState members; `Job.state` is the stored str.
-_TERMINAL_STATE_VALUES = frozenset(s.value for s in TERMINAL_STATES)
+from jobd.models import JobInfo, JobRequires, JobState
 
 # Placeholder that replaces env VALUES on observability read surfaces. Keys are
 # preserved (operators can still see WHICH vars a job sets) but values are hidden.
@@ -41,13 +38,14 @@ def _redact_env(env: dict[str, str]) -> dict[str, str]:
     return {k: ENV_REDACTED_PLACEHOLDER for k in env}
 
 
-# Warnings that still MEAN something once a job is terminal, because they
-# explain the terminal state itself: why it is CANCELLED, why it was PREEMPTED.
-# Everything else in the `warning` column describes a QUEUE condition —
-# "will queue behind job N", "blocked: ...", "no matching worker —", the
-# submit-time projects.yaml advisory — and those all describe a situation that
-# has since resolved, by definition, because the job left the queue.
-_TERMINAL_DURABLE_WARNING_PREFIXES = (
+# Warnings that still MEAN something once a job has left the queue, because
+# they explain its state: why it is being or was PREEMPTED, why it was
+# CANCELLED. Everything else in the `warning` column describes a QUEUE
+# condition — "will queue behind job N", "blocked: ...", "no matching
+# worker —", the submit-time projects.yaml advisory — and those all describe a
+# situation that resolved, by definition, when the job left the queue: at
+# dispatch, not at the end of the run.
+_DURABLE_WARNING_PREFIXES = (
     _PARENT_FAILED_WARNING_PREFIX,
     _AUTO_PREEMPT_WARNING_PREFIX,
 )
@@ -71,14 +69,38 @@ def _presentable_warning(job: Job) -> str | None:
 
     The row keeps its history; only the presentation stops asserting a stale
     prediction as current.
+
+    The cut is at dispatch, not at the terminal state: a RUNNING job showed
+    "blocked: non-preemptible job N is holding the only eligible worker" for
+    hours after it got that worker (2026-12-03, jobs 10017 and 10042). The
+    sweeper clears queue warnings only on rows still QUEUED, so nothing ever
+    cleared them on a job that had started. `presentable_warning_clause` is the
+    same rule in SQL, for `GET /jobs?warnings_only=true`.
     """
     if not job.warning:
         return None
-    if job.state not in _TERMINAL_STATE_VALUES:
+    if job.state == JobState.QUEUED.value:
         return job.warning
-    if job.warning.startswith(_TERMINAL_DURABLE_WARNING_PREFIXES):
+    if job.warning.startswith(_DURABLE_WARNING_PREFIXES):
         return job.warning
     return None
+
+
+def presentable_warning_clause() -> ColumnElement[bool]:
+    """`_presentable_warning(job) is not None`, as a SQL filter on Job.
+
+    `job list --warnings` filtered on the raw column, so it listed finished and
+    running jobs whose warning the same response then hid: rows with a blank
+    ⚠ column, picked for a warning nobody is shown.
+    """
+    return and_(
+        Job.warning.is_not(None),
+        Job.warning != "",
+        or_(
+            Job.state == JobState.QUEUED.value,
+            *(Job.warning.startswith(p, autoescape=True) for p in _DURABLE_WARNING_PREFIXES),
+        ),
+    )
 
 
 def _to_info(job: Job, eta_ctx: dict | None = None, *, redact_env: bool = True) -> JobInfo:

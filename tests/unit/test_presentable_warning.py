@@ -53,12 +53,41 @@ def test_queue_advisories_are_not_shown_on_a_finished_job(terminal, stale):
     )
 
 
-@pytest.mark.parametrize("live", [JobState.QUEUED.value, JobState.RUNNING.value])
-@pytest.mark.parametrize("advisory", [_PREDICTION, _PROJECT_ADVISORY])
-def test_queue_advisories_still_show_while_the_job_is_live(live, advisory):
+_QUEUE_WARNINGS = [
+    _PREDICTION,
+    _PROJECT_ADVISORY,
+    f"{_BLOCKED_WARNING_PREFIX}non-preemptible job 10010 on msi-4080 is holding the only "
+    "eligible worker; preempt with `job preempt 10010`",
+    f"{_UNMATCHEABLE_WARNING_PREFIX} none of ['gt76'] advertise required capabilities",
+]
+
+
+@pytest.mark.parametrize("advisory", _QUEUE_WARNINGS)
+def test_queue_advisories_show_while_the_job_is_queued(advisory):
     """The prediction is only stale once the job has LEFT the queue. While it is
     still waiting, it is the whole point."""
-    assert _presentable_warning(_Row(live, advisory)) == advisory
+    assert _presentable_warning(_Row(JobState.QUEUED.value, advisory)) == advisory
+
+
+@pytest.mark.parametrize("left", [JobState.ASSIGNED.value, JobState.RUNNING.value])
+@pytest.mark.parametrize("advisory", _QUEUE_WARNINGS)
+def test_queue_advisories_are_hidden_once_the_job_is_dispatched(left, advisory):
+    """A job leaves the queue at dispatch, not when it finishes. Job 10017 ran for
+    hours under "blocked: ... holding the only eligible worker" (2026-12-03): the
+    worker it was waiting for was the one running it."""
+    assert _presentable_warning(_Row(left, advisory)) is None, (
+        f"a {left} job still presents a queue condition: {advisory!r}"
+    )
+    # Positive control: the same warning on a queued row is shown.
+    assert _presentable_warning(_Row(JobState.QUEUED.value, advisory)) == advisory
+
+
+def test_a_preempt_explanation_shows_on_a_running_job():
+    """Auto-preempt is written onto an ASSIGNED/RUNNING job as it is signalled; it
+    explains what is happening to the run, so dispatch must not hide it."""
+    w = f"{_AUTO_PREEMPT_WARNING_PREFIX}99"
+    assert _presentable_warning(_Row(JobState.RUNNING.value, w)) == w
+    assert _presentable_warning(_Row(JobState.ASSIGNED.value, w)) == w
 
 
 @pytest.mark.parametrize(
@@ -124,3 +153,53 @@ def test_the_api_stops_serving_the_stale_prediction_end_to_end(client):
     listed = client.get("/jobs").json()
     rows = listed if isinstance(listed, list) else listed.get("jobs", [])
     assert all(r.get("warning") is None for r in rows), rows
+
+
+def test_job_list_warnings_filter_matches_what_it_shows(client):
+    """`GET /jobs?warnings_only=true` filtered on the raw column, so `job list
+    --warnings` listed running and finished jobs whose warning the same response
+    hid. The filter and the display now apply one rule."""
+    from datetime import datetime
+
+    from sqlalchemy import insert, select
+
+    from jobd.db import Job
+
+    blocked = (
+        f"{_BLOCKED_WARNING_PREFIX}non-preemptible job 1 on gt76 is holding the only "
+        "eligible worker; preempt with `job preempt 1`"
+    )
+    rows = {
+        "queued_blocked": (JobState.QUEUED.value, blocked),
+        "running_blocked": (JobState.RUNNING.value, blocked),  # the 10017 shape
+        "running_preempted": (JobState.RUNNING.value, f"{_AUTO_PREEMPT_WARNING_PREFIX}7"),
+        "completed_prediction": (JobState.COMPLETED.value, _PREDICTION),
+        "queued_clean": (JobState.QUEUED.value, None),
+    }
+    ids = {}
+    with client.app.state.engine.begin() as conn:
+        for name, (state, warning) in rows.items():
+            conn.execute(
+                insert(Job).values(
+                    project="p",
+                    priority=50,
+                    cmd_json=f'["echo","{name}"]',
+                    cwd="/tmp",
+                    state=state,
+                    warning=warning,
+                    submitted_at=datetime(2026, 12, 3, 4, 0),
+                )
+            )
+            ids[name] = conn.execute(select(Job.id).order_by(Job.id.desc()).limit(1)).scalar_one()
+
+    running = client.get(f"/jobs/{ids['running_blocked']}").json()
+    assert running["state"] == JobState.RUNNING.value
+    assert running["warning"] is None, f"a running job presents a queue warning: {running}"
+
+    r = client.get("/jobs", params={"warnings_only": "true"})
+    listed = {j["id"]: j["warning"] for j in r.json()}
+    assert set(listed) == {ids["queued_blocked"], ids["running_preempted"]}, listed
+    assert all(listed.values()), f"--warnings listed a row with no warning shown: {listed}"
+    assert r.headers["X-Total-Count"] == "2"
+    # Positive control: without the filter every row is still listed.
+    assert len(client.get("/jobs").json()) == len(rows)
