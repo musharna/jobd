@@ -7,6 +7,7 @@ broker's preempt + checkpoint protocol.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import signal as _signal
 import socket
@@ -176,12 +177,7 @@ class JobdClient:
         # bare "Internal server error" (audit 2026-09-22 M5). Catch the class;
         # classify_connect_failure names the member.
         except httpx.TransportError as e:
-            kind = classify_connect_failure(e)
-            raise BrokerUnreachable(
-                f"{type(e).__name__}: {e} (JOBD_URL={self.base_url})",
-                kind=kind,
-                hint=_UNREACHABLE_HINTS.get(kind, ""),
-            ) from e
+            raise self._unreachable(e) from e
         if 500 <= r.status_code < 600:
             raise BrokerServerError(
                 f"broker {r.status_code}: {r.text[:500]}", status_code=r.status_code
@@ -195,6 +191,14 @@ class JobdClient:
                 f"broker {r.status_code}", status_code=r.status_code, detail=detail or ""
             )
         return r
+
+    def _unreachable(self, e: httpx.TransportError) -> BrokerUnreachable:
+        kind = classify_connect_failure(e)
+        return BrokerUnreachable(
+            f"{type(e).__name__}: {e} (JOBD_URL={self.base_url})",
+            kind=kind,
+            hint=_UNREACHABLE_HINTS.get(kind, ""),
+        )
 
     def submit(self, payload: dict) -> dict:
         return self._request("POST", "/submit", json=payload).json()
@@ -310,12 +314,33 @@ class JobdClient:
     def delete(self, path: str) -> httpx.Response:
         return self._request("DELETE", path)
 
-    def stream(self, method: str, path: str, *, timeout: float | None = None):
-        """Stream a long-lived response (e.g. SSE from /wait/{id}). Delegates
-        to httpx.Client.stream on the shared client so the Bearer header
-        injected at __init__ propagates. Pass timeout=None for no read
-        timeout (the /wait endpoint may idle for hours)."""
-        return self._client.stream(method, f"{self.base_url}{path}", timeout=timeout)
+    @contextlib.contextmanager
+    def stream(
+        self, method: str, path: str, *, timeout: float | None = None
+    ) -> Iterator[httpx.Response]:
+        """Stream a long-lived response (e.g. SSE from /wait/{id}) on the shared
+        client, so the Bearer header injected at __init__ propagates.
+
+        `timeout` is the read timeout: None for none, since /wait may idle for
+        hours. Connecting keeps the client's connect timeout. Passing
+        timeout=None straight to httpx removed that too, so a broker behind a
+        dropping firewall hung `job wait` for the OS's ~2 min SYN retries.
+
+        A failure to open the stream raises BrokerUnreachable, as every other
+        call here does; it used to escape as a raw httpx error, which `job
+        wait` and `job logs -f` printed as a 200-line traceback. A drop after
+        the response has started stays an httpx.TransportError, raised from
+        the caller's reads.
+        """
+        to = httpx.Timeout(timeout, connect=self._client.timeout.connect)
+        with contextlib.ExitStack() as stack:
+            try:
+                r = stack.enter_context(
+                    self._client.stream(method, f"{self.base_url}{path}", timeout=to)
+                )
+            except httpx.TransportError as e:
+                raise self._unreachable(e) from e
+            yield r
 
     def __enter__(self) -> JobdClient:
         return self

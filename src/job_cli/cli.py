@@ -685,9 +685,11 @@ def _wait_for_exit(job_id: int) -> int:
             try:
                 rc = _wait_once(c, job_id, st)
                 why = st.drop
-            except httpx.TransportError as e:
+            except (httpx.TransportError, BrokerUnreachable) as e:
                 if not st.connected:
-                    raise  # never reached the broker: fail now, as before
+                    # Never reached the broker: fail now, with the diagnostic
+                    # main() prints for every other command (exit 2).
+                    raise
                 rc, why = None, f"{type(e).__name__}: {e}"
             if rc is not None:
                 return rc
@@ -716,8 +718,8 @@ def _wait_for_exit(job_id: int) -> int:
 
 def _wait_once(c: JobdClient, job_id: int, st: _WaitState) -> int | None:
     """One /wait connection: the CLI exit status once the outcome is known, or
-    None if the stream dropped first. Raises httpx.TransportError on a failed
-    connection."""
+    None if the stream dropped first. Raises BrokerUnreachable if the connection
+    cannot be opened, httpx.TransportError if it drops."""
     path = f"/wait/{job_id}?offset={st.offset}" if st.offset else f"/wait/{job_id}"
     st.heard = False
     with c.stream("GET", path, timeout=None) as s:

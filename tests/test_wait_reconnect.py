@@ -19,7 +19,7 @@ from sqlalchemy import update
 
 import job_cli.cli as cli_mod
 from jobd.broker.routes import jobs as jobs_routes_mod
-from jobd.client import JobdClient
+from jobd.client import BrokerUnreachable, JobdClient
 from jobd.db import Job
 from jobd.models import JobState
 
@@ -270,9 +270,71 @@ def test_a_broker_never_reached_fails_at_once(monkeypatch, clock):
     """No retry before the first answer: a wrong JOBD_URL must not hang for the
     reconnect window."""
     never = _Broker(DOWN)
-    with pytest.raises(httpx.ConnectError):
+    # BrokerUnreachable, not a raw httpx error: main() turns it into the same
+    # two-line diagnostic and exit 2 as every other command.
+    with pytest.raises(BrokerUnreachable) as exc:
         _wait(monkeypatch, never)
+    assert exc.value.kind == "refused"
     assert len(never.requests) == 1
     assert clock[0] == 0.0
     ok = _Broker(_sse(("log", "5", "hello"), _terminal()))  # positive control
     assert _wait(monkeypatch, ok) == 0
+
+
+def test_a_stream_keeps_the_connect_timeout_and_drops_only_the_read_timeout():
+    """timeout=None used to reach httpx as "no timeout at all", connect included:
+    a broker behind a dropping firewall hung `job wait` for the OS's SYN retries
+    (about 2 minutes) instead of the client's 5 s."""
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.extensions["timeout"])
+        return httpx.Response(200, content=b"", headers={"content-type": "text/event-stream"})
+
+    c = JobdClient(base_url="http://broker.test", timeout=(5.0, 30.0))
+    c._client = httpx.Client(transport=httpx.MockTransport(handler), timeout=c._client.timeout)
+    with c.stream("GET", "/wait/7", timeout=None) as r:
+        assert r.status_code == 200
+    assert seen[0]["connect"] == 5.0, f"no connect timeout on the stream: {seen[0]}"
+    # Positive control: the read timeout is still off, or an idle wait would die.
+    assert seen[0]["read"] is None
+
+
+@pytest.mark.parametrize("cmd", [["wait", "1"], ["logs", "-f", "1"]])
+def test_waiting_on_an_unreachable_broker_prints_the_diagnostic_not_a_traceback(tmp_path, cmd):
+    """Real CLI, real refused port: `job wait` and `job logs -f` printed a
+    200-line httpx traceback and exited 1, where `job status` prints two lines
+    and exits 2."""
+    import socket
+    import subprocess
+    import sys
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]  # closed on exit: nothing listens there
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "LANG": "C.UTF-8",
+        "COLUMNS": "200",
+        "JOBD_URL": f"http://127.0.0.1:{port}",
+    }
+
+    def run(args: list[str]) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, "-m", "job_cli.cli", *args],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    waited = run(cmd)
+    assert "Traceback" not in waited.stderr, waited.stderr[-600:]
+    assert waited.returncode == 2, waited.stderr[-600:]
+    assert waited.stderr.startswith(f"broker unreachable at http://127.0.0.1:{port}")
+    assert "actively refused" in waited.stderr  # the refused-connection hint
+    # Control: the command whose handling this matches says the same thing.
+    status = run(["status", "1"])
+    assert status.returncode == 2
+    assert status.stderr == waited.stderr
