@@ -90,3 +90,13 @@ def test_only_the_skill_arm_gets_the_skill(tmp_path):
     assert (tmp_path / "skill/cwd/.claude/skills/submit-jobs/SKILL.md").read_bytes() == (
         shipped.read_bytes()
     )
+
+
+def test_c1_accepts_unbuffered_python_but_not_another_command():
+    # The Opus sweep's three skill-arm C1 runs submitted `python -u`: correct,
+    # but the first rule (a literal substring) failed them.
+    c1 = next(t for t in TASKS if t["id"] == "C1-plain-cpu")
+    ok = {"command": "python -u make_figures.py", "cwd": c1["cwd"]}
+    assert check(c1, ok, "")
+    assert not check(c1, {**ok, "command": "python make_figures.py > figs.log"}, "")
+    assert not check(c1, {**ok, "command": "python other.py"}, "")

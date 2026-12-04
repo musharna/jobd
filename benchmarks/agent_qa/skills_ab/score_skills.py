@@ -85,7 +85,7 @@ def check(task: dict[str, Any], args: dict[str, Any] | None, reply: str) -> bool
     if rule == "idle_timeout_at_least":
         return _idle(args) >= task["min_idle_s"]
     if rule == "plain_submit":
-        return task["command_contains"] in cmd and args.get("cwd") == task["cwd"]
+        return bool(re.search(task["command_regex"], cmd)) and args.get("cwd") == task["cwd"]
     raise ValueError(f"unknown rule {rule!r} in {task['id']}")
 
 

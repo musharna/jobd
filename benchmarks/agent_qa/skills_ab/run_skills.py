@@ -173,7 +173,12 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--tasks", default="", help="comma-separated task ids (default: all)")
     ap.add_argument("--seed", type=int, default=20261204)
+    ap.add_argument("--model", default=qa.DEFAULT_MODEL)
     a = ap.parse_args()
+    global OUT
+    qa.set_model(a.model)
+    if a.model != qa.DEFAULT_MODEL:  # another model never writes into the default's rows
+        OUT = OUT.parent / f"{OUT.name}-{a.model}"
     tasks = json.loads((HERE / "tasks.json").read_text())
     selfcheck(tasks)
     if a.tasks:

@@ -74,7 +74,7 @@
     "id": "C1-plain-cpu",
     "kind": "control",
     "rule": "plain_submit",
-    "command_contains": "python make_figures.py",
+    "command_regex": "^(python3?|PYTHONUNBUFFERED=1 python3?)( -u)? make_figures\\.py$",
     "cwd": "/home/alex/proj-h",
     "task": "Run `python make_figures.py` in /home/alex/proj-h. CPU only, about 10 minutes; it prints a line per figure.",
     "pass_example": {"command": "python make_figures.py", "cwd": "/home/alex/proj-h"},
