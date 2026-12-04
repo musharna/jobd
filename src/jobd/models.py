@@ -501,6 +501,7 @@ KNOWN_EVENTS = frozenset(
         "cwd_route_warning",
         "serialization_warning",
         "gpu_contention_warning",
+        "vram_fit_warning",
         "sweep_warning",
         # cwd supplied a job's scheduling identity because the typed name was
         # not a registered project. Distinct from `unknown_project` (which is

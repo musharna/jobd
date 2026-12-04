@@ -44,6 +44,7 @@ below fire beside it so an alert can name a single cause.
 | `cwd_route_warning` | `cwd` is reachable from some but not all otherwise-eligible workers. |
 | `serialization_warning` | A `depends_on` target was already terminal when the job was submitted. |
 | `gpu_contention_warning` | The requested GPU is currently held by another process on the pinned host. |
+| `vram_fit_warning` | The job's VRAM request exceeds the usable free VRAM of every eligible worker, so it will queue until one frees up (often a `cuda-Ngb` tag on a card of that size, with no `vram_gb`). |
 | `sweep_warning` | The post-commit TOCTOU sweep found and cascaded a dependency that failed during submit. |
 | `cwd_identity_applied` | The typed name was not registered, and a project's `roots:` supplied the scheduling identity. Not a warning: payload carries `project`, `project_label`, and `matched_root`. |
 

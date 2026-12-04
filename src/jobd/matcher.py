@@ -106,6 +106,12 @@ def effective_vram_request_gb(job: QueuedJob) -> float:
     return _vram_request_gb(job.vram_gb, job.requires)
 
 
+def vram_request_gb(vram_gb: float, requires: JobRequires | None) -> float:
+    """The VRAM request for a submit's raw fields (no job row yet): the
+    public form of `_vram_request_gb`, for the broker's submit path."""
+    return _vram_request_gb(vram_gb, requires)
+
+
 def _vram_request_gb(vram_gb: float, requires: JobRequires | None) -> float:
     """`effective_vram_request_gb` on the two fields it reads, for callers
     (eligibility, preflight) that hold a submit's fields rather than a job."""
@@ -456,6 +462,50 @@ def gpu_contention_warning(
         return None
     parts = [f"{h} ({u:.0f} GB held by foreign processes)" for h, u in saturated]
     return f"GPU contention: all eligible workers saturated — {', '.join(parts)}"
+
+
+def vram_fit_warning(
+    requires: JobRequires | None,
+    host_pin: str,
+    snapshots: list[WorkerSnapshot],
+    *,
+    vram_gb: float,
+) -> str | None:
+    """Submit-time warning when the job's VRAM request exceeds what every
+    eligible worker can give it now (free VRAM minus the safety margin), so
+    `fits_on_worker` will not dispatch it until one frees up.
+
+    `eligible_workers` (and the dry run's would_route_to) checks capability
+    and host only, so without this a request no card can meet routed "fine"
+    and then sat queued. The usual cause is a cuda-Ngb tag with no vram_gb:
+    the tag becomes a request for N GB free, and a card of class N never has
+    N GB free (the driver reserves some, and the margin takes 1 GB more).
+    The implicit 2 GB floor of a bare gpu=true is left to
+    gpu_contention_warning; an explicit vram_gb is checked at any size."""
+    request = _vram_request_gb(vram_gb, requires)
+    tiers = [
+        t
+        for t in (requires.needs if requires else [])
+        if t.startswith("cuda-") and t.endswith("gb")
+    ]
+    implicit_floor = vram_gb <= 0 and not tiers
+    if request <= 0 or (implicit_floor and request <= GPU_IMPLICIT_FLOOR_GB):
+        return None
+    elig = eligible_workers(requires, host_pin, snapshots, vram_gb=vram_gb)
+    if not elig or any(_effective_vram_gb(w) >= request for w in elig):
+        return None
+    usable = ", ".join(f"{w.host} {_effective_vram_gb(w):.1f} GB" for w in elig)
+    msg = (
+        f"VRAM request {request:g} GB exceeds the usable free VRAM (free minus "
+        f"{SAFETY_MARGIN_VRAM_GB:g} GB margin) of every eligible worker: {usable}; "
+        "it will queue until one frees up"
+    )
+    if vram_gb <= 0 and tiers:
+        msg += (
+            f". {', '.join(tiers)} asks for that many GB free, which a card of that "
+            "size never has; pass vram_gb with the job's real need"
+        )
+    return msg
 
 
 def pick_next_job(jobs: Sequence[QueuedJobT], w: WorkerSnapshot) -> QueuedJobT | None:
