@@ -10,7 +10,7 @@ job submit -p PROJ [--gpu] [--vram-required N] [--needs TAG]... [--count N | --s
 
 ## Waiting
 
-`--wait`, `job wait <id>` and `job logs -f <id>` stream the job's output and exit with its outcome. A broker restart (a deploy, a reboot) does not end the wait: it reconnects for up to 10 minutes and resumes the output where it stopped. If the broker stays away longer, it exits 1 with "wait ended with no terminal state"; the job may still be running (`job status <id>`).
+`--wait`, `job wait <id>` and `job logs -f <id>` stream the job's output and exit with its outcome. A broker restart (a deploy, a reboot) does not end the wait: it reconnects for up to 10 minutes and resumes the output where it stopped. If the broker stays away longer, it exits 1 with "wait ended with no terminal state"; the job may still be running (`job status <id>`). If the broker cannot be reached at the start, it exits 2 with the same "broker unreachable" diagnostic as every other command.
 
 ## Dry-run a submit
 
