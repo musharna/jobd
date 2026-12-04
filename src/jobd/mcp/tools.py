@@ -13,7 +13,7 @@ import time
 from datetime import UTC, datetime
 from typing import Any
 
-from jobd.client import JobdClient
+from jobd.client import BrokerServerError, BrokerUnreachable, JobdClient
 from jobd.mcp.translate import (
     wrap_jobs,
     wrap_workers,
@@ -24,6 +24,8 @@ from jobd.models import TERMINAL_STATES, JobState
 from jobd.timewindow import relative_window
 
 POLL_INTERVAL_S = 2.0
+# What a restarting broker, or a proxy in front of one, answers.
+_TRANSIENT_STATUS = frozenset({502, 503, 504})
 MAX_WAIT_S = 270
 
 # Single source of truth in models.py — the old local {completed, failed,
@@ -59,14 +61,37 @@ def _status(client: JobdClient, job_id: int) -> dict:
     return xlate_job_info(client.status(job_id))
 
 
+def _poll_status(client: JobdClient, job_id: int) -> dict | Exception:
+    """_status for a wait loop: the error instead, while the broker is restarting.
+
+    A deploy or a host reboot takes the broker away for seconds to minutes
+    while every job runs on. One failed poll used to end a wait=true call with
+    an error for a job that was fine; the loop now polls through the gap and
+    raises only if the broker is still gone at its deadline. Any other broker
+    error is a real answer and raises at once.
+    """
+    try:
+        return _status(client, job_id)
+    except BrokerUnreachable as e:
+        return e
+    except BrokerServerError as e:
+        if e.status_code not in _TRANSIENT_STATUS:
+            raise
+        return e
+
+
 def _wait_for_terminal(client: JobdClient, job_id: int, timeout_s: int) -> tuple[dict, bool]:
     """Poll /status until terminal or timeout. Returns (last_status, timed_out)."""
     deadline = time.monotonic() + timeout_s
     while True:
-        info = _status(client, job_id)
-        if info["state"] in _TERMINAL:
+        info = _poll_status(client, job_id)
+        if isinstance(info, dict) and info["state"] in _TERMINAL:
             return info, False
         if time.monotonic() >= deadline:
+            if isinstance(info, Exception):
+                # Still no broker at the deadline: report that, not a stale
+                # state dressed up as a timeout.
+                raise info
             return info, True
         time.sleep(POLL_INTERVAL_S)
 
@@ -87,8 +112,8 @@ def _wait_array_for_terminal(
     while pending:
         still: list[int] = []
         for jid in pending:
-            info = _status(client, jid)
-            if info["state"] in _TERMINAL:
+            info = _poll_status(client, jid)
+            if isinstance(info, dict) and info["state"] in _TERMINAL:
                 done[jid] = info
             else:
                 still.append(jid)
@@ -96,7 +121,7 @@ def _wait_array_for_terminal(
         if not pending:
             break
         if time.monotonic() >= deadline:
-            for jid in pending:
+            for jid in pending:  # strict: a broker still gone at the deadline raises
                 done[jid] = _status(client, jid)
             return [done[j] for j in job_ids], True
         time.sleep(POLL_INTERVAL_S)

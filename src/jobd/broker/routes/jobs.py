@@ -734,7 +734,12 @@ def build_router(deps: BrokerDeps) -> APIRouter:
         }
 
     @router.get("/wait/{job_id}")
-    async def wait_job(job_id: int):
+    async def wait_job(job_id: int, offset: int = Query(0, ge=0)):
+        # `offset` resumes the stream after a dropped connection: each log
+        # event's SSE `id` is the byte offset of the log text delivered so far,
+        # and a client that reconnects with `?offset=<id>` gets the rest of the
+        # log instead of all of it again. A broker restart (a deploy) used to
+        # end every wait with no terminal event while the job ran on.
         # Build the log filename from an explicit int() of the path param: it's
         # already int-typed by FastAPI, but the coercion makes it impossible for
         # a traversal sequence to reach the filename and clears CodeQL's
@@ -743,7 +748,7 @@ def build_router(deps: BrokerDeps) -> APIRouter:
         log_file = job_log_path(logs_dir, job_id)
 
         async def event_generator():
-            position = 0
+            position = offset
             # Incremental decoder so a multibyte UTF-8 char split across two
             # bounded reads isn't corrupted into replacement chars.
             decoder = codecs.getincrementaldecoder("utf-8")("replace")
@@ -765,7 +770,11 @@ def build_router(deps: BrokerDeps) -> APIRouter:
                     position += len(chunk)
                     text = decoder.decode(chunk)
                     if text:
-                        yield {"event": "log", "data": text}
+                        # The id excludes the bytes of a character split by
+                        # this slice: the decoder still holds them, so a resume
+                        # at the id re-reads them whole.
+                        held = len(decoder.getstate()[0])
+                        yield {"event": "log", "data": text, "id": str(position - held)}
 
             while True:
                 # Read new log bytes since last position
@@ -793,7 +802,7 @@ def build_router(deps: BrokerDeps) -> APIRouter:
                         yield ev
                     tail = decoder.decode(b"", final=True)
                     if tail:
-                        yield {"event": "log", "data": tail}
+                        yield {"event": "log", "data": tail, "id": str(position)}
                     yield {
                         "event": "terminal",
                         "data": json.dumps({"state": job.state, "exit_code": job.exit_code}),

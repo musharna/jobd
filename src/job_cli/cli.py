@@ -9,10 +9,12 @@ import socket
 import sys
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import quote
 
+import httpx
 import typer
 
 from jobd import __version__, procident
@@ -642,9 +644,85 @@ def _stream_wait(job_id: int) -> None:
     sys.exit(_wait_for_exit(job_id))
 
 
+# A broker restart (a release deploy, a host reboot) ends every open /wait
+# stream with no terminal event while the job runs on. A wait reconnects for
+# this long before it gives up: a deploy restarts the broker in about 15 s, and
+# the 2026-12-04 host reboot took about 3 minutes.
+WAIT_RECONNECT_S = 600.0
+# Seconds between reconnect attempts; the last value repeats.
+_WAIT_BACKOFF_S = (1.0, 2.0, 4.0, 8.0, 10.0)
+# What a restarting broker, or a proxy in front of one, answers. Any other
+# 4xx/5xx is a real answer and ends the wait as before.
+_WAIT_TRANSIENT_STATUS = frozenset({502, 503, 504})
+
+
+@dataclass
+class _WaitState:
+    offset: int = 0  # log bytes already shown: the last log event's SSE id
+    shown: bool = False  # some log output was printed
+    connected: bool = False  # a /wait request got an answer at least once
+    resumed: bool = False  # the current connection replaces a dropped one
+    hide_log: bool = False  # the broker ignored ?offset=, so its replay is hidden
+    heard: bool = False  # the current connection delivered at least one line
+
+
 def _wait_for_exit(job_id: int) -> int:
-    """Stream the job's log until its terminal event; return its CLI exit status."""
-    with _client() as c, c.stream("GET", f"/wait/{job_id}", timeout=None) as s:
+    """Stream the job's log until its terminal event; return its CLI exit status.
+
+    A dropped stream is not an outcome: the broker restarted or the network
+    blinked, and the job is still running on its worker. Reconnect from the
+    byte offset of the last log event shown (its SSE id), so no output repeats,
+    until WAIT_RECONNECT_S pass with no connection that delivers anything.
+    A broker too old to resume replays the log from the start; that replay is
+    hidden rather than printed twice.
+    """
+    st = _WaitState()
+    lost_at: float | None = None
+    attempt = 0
+    with _client() as c:
+        while True:
+            try:
+                rc = _wait_once(c, job_id, st)
+                why = "the stream ended with no terminal state"
+            except httpx.TransportError as e:
+                if not st.connected:
+                    raise  # never reached the broker: fail now, as before
+                rc, why = None, f"{type(e).__name__}: {e}"
+            if rc is not None:
+                return rc
+            now = time.monotonic()
+            if lost_at is None or st.heard:
+                lost_at, attempt = now, 0
+                typer.secho(
+                    f"job {job_id}: lost the broker ({why}); reconnecting for up to "
+                    f"{WAIT_RECONNECT_S:.0f}s",
+                    fg="yellow",
+                    err=True,
+                )
+            elif now - lost_at >= WAIT_RECONNECT_S:
+                typer.secho(
+                    f"job {job_id}: wait ended with no terminal state (no broker for "
+                    f"{now - lost_at:.0f}s); the job may still be running: "
+                    f"`job status {job_id}`",
+                    fg="red",
+                    err=True,
+                )
+                return 1
+            time.sleep(_WAIT_BACKOFF_S[min(attempt, len(_WAIT_BACKOFF_S) - 1)])
+            attempt += 1
+            st.resumed = True
+
+
+def _wait_once(c: JobdClient, job_id: int, st: _WaitState) -> int | None:
+    """One /wait connection: the CLI exit status once the outcome is known, or
+    None if the stream dropped first. Raises httpx.TransportError on a failed
+    connection."""
+    path = f"/wait/{job_id}?offset={st.offset}" if st.offset else f"/wait/{job_id}"
+    st.heard = False
+    with c.stream("GET", path, timeout=None) as s:
+        st.connected = True
+        if st.resumed and s.status_code in _WAIT_TRANSIENT_STATUS:
+            return None
         # An unknown job id used to stream nothing and exit 0 — `job logs -f 99`
         # looked like a job with no output rather than a typo (audit
         # 2026-07-24). Reading the body is safe here: an error response is
@@ -653,28 +731,66 @@ def _wait_for_exit(job_id: int) -> int:
             s.read()
             typer.secho(f"job {job_id}: {s.text.strip()[:300]}", fg="red", err=True)
             return 1
-        # The verdict comes from the `terminal` event alone. A log line is never
-        # parsed: a workload that prints `{"state": ...}` used to end the wait
-        # early with an exit status read out of its own output.
-        event = None
+        # Fields collect until the blank line that ends an SSE event, so an
+        # event cut off by a drop is never half-shown and the offset moves only
+        # with output that was printed.
+        event = ev_id = None
+        data: list[str] = []
         for line in s.iter_lines():
-            if not line:
-                event = None  # a blank line ends an SSE event
-                continue
+            if st.resumed and not st.heard:
+                # Said only once the new connection delivers: a broker that
+                # accepts and closes at once has not come back.
+                typer.secho(f"job {job_id}: reconnected", fg="yellow", err=True)
+            st.heard = True
             if line.startswith("event: "):
                 event = line[7:].strip()
-                continue
-            if line.startswith("data: "):
-                data = line[6:]
+            elif line.startswith("id: "):
+                ev_id = line[4:].strip()
+            elif line.startswith("data: "):
+                data.append(line[6:])
+            elif not line:
+                # The verdict comes from the `terminal` event alone. A log line
+                # is never parsed: a workload that prints `{"state": ...}` used
+                # to end the wait early with an exit status read out of its own
+                # output.
                 if event == "terminal":
-                    parsed = json.loads(data)
+                    parsed = json.loads("\n".join(data))
                     typer.echo(f"[terminal] {parsed}", err=True)
                     return exit_for(parsed["state"], parsed.get("exit_code"))
-                typer.echo(data)
-        # The stream ended without a terminal event (job deleted mid-wait, broker
-        # restarted): there is no outcome to report, and that is not success.
-        typer.secho(f"job {job_id}: wait ended with no terminal state", fg="red", err=True)
-        return 1
+                if event == "error":
+                    # The job is gone (deleted mid-wait): no reconnect brings
+                    # back an outcome.
+                    for d in data:
+                        typer.echo(d)
+                    typer.secho(
+                        f"job {job_id}: wait ended with no terminal state", fg="red", err=True
+                    )
+                    return 1
+                if data:
+                    _show_log(job_id, st, ev_id, data)
+                event = ev_id = None
+                data = []
+    return None
+
+
+def _show_log(job_id: int, st: _WaitState, ev_id: str | None, data: list[str]) -> None:
+    if st.resumed and ev_id is None and (st.offset or st.shown):
+        # No id on a resumed stream: the broker predates ?offset= and is
+        # replaying the log from byte 0, which would repeat what was shown.
+        if not st.hide_log:
+            st.hide_log = True
+            typer.secho(
+                f"job {job_id}: this broker cannot resume the log; output after the "
+                f"reconnect is not shown (`job logs {job_id}` has it)",
+                fg="yellow",
+                err=True,
+            )
+        return
+    for d in data:
+        typer.echo(d)
+    st.shown = True
+    if ev_id is not None:
+        st.offset = int(ev_id)
 
 
 def _worker_health_banner(client: JobdClient) -> None:
