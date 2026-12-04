@@ -39,8 +39,8 @@ def _redact_env(env: dict[str, str]) -> dict[str, str]:
 
 
 # Warnings that still MEAN something once a job has left the queue, because
-# they explain its state: why it is being or was PREEMPTED, why it was
-# CANCELLED. Everything else in the `warning` column describes a QUEUE
+# they explain its state: why it is being or was PREEMPTED, or why it was
+# CANCELLED with a failed parent (a plain cancel writes no warning). Everything else in the `warning` column describes a QUEUE
 # condition — "will queue behind job N", "blocked: ...", "no matching
 # worker —", the submit-time projects.yaml advisory — and those all describe a
 # situation that resolved, by definition, when the job left the queue: at
