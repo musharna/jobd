@@ -4,6 +4,20 @@ All notable changes to jobd. Format roughly follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.5.62] — 2026-12-04
+
+### Fixed
+
+- **A broker restart no longer ends a wait.** A deploy or a host reboot ended every open `job submit --wait`, `job wait` and `job logs -f` with exit 1 ("wait ended with no terminal state"), and `jobd_submit`/`jobd_status` with `wait=true` with `BrokerUnreachable`, while the job ran on and finished; a release had to wait for an idle queue. The CLI now reconnects for up to 10 minutes and resumes the output at the byte where it stopped: `GET /wait/{id}` takes `?offset=` and puts each log event's offset in its SSE `id`. The MCP wait polls through the restart and raises only if the broker is still gone at its deadline. Against a broker older than this release, the log that broker replays on reconnect is hidden rather than printed twice.
+
+### Added
+
+- **`jobd-mcp` serves a `submit-jobs` Agent Skill over MCP.** Clients that
+  support the skills extension (`io.modelcontextprotocol/skills`, protocol
+  2026-07-28; Claude Code 2.1.331+) list it as `jobd:submit-jobs`: how to size
+  VRAM and CPU requests, choose `cwd`, keep a long job alive under the idle
+  watchdog, and read terminal states. Older clients see only the tools.
+
 ## [0.5.61] — 2026-12-02
 
 ### Fixed
