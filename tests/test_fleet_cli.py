@@ -348,3 +348,6 @@ def test_wheel_carries_fleet_assets(tmp_path):
     names = zipfile.ZipFile(wheel).namelist()
     for asset in ("jobd/fleet_assets/install-worker.sh", "jobd/fleet_assets/update-worker.sh"):
         assert asset in names, f"{asset} missing from the wheel — force-include broken"
+    # Same wheel: jobd-mcp loads its skills from package data at startup and
+    # refuses to start without them, so a wheel missing them is a dead server.
+    assert "jobd/mcp/skill_files/submit-jobs/SKILL.md" in names, "MCP skills missing from the wheel"

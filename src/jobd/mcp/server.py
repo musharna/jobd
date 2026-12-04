@@ -18,6 +18,7 @@ from mcp.server.stdio import stdio_server
 
 from jobd import __version__
 from jobd.client import BrokerRefusal, BrokerServerError, BrokerUnreachable, JobdClient
+from jobd.mcp import skills
 from jobd.mcp import tools as t
 from jobd.mcp.errors import map_broker_refusal
 from jobd.mcp.schemas import (
@@ -399,6 +400,10 @@ def build_server(client: JobdClient | None = None) -> Server:
         on_call_tool=_call,
     )
     server._jobd_dispatch = _dispatch  # type: ignore[attr-defined]
+    # Usage guidance ships as Agent Skills (clients that support the skills
+    # extension list them as jobd:<name>); the SKILL.md files live in
+    # jobd/mcp/skill_files/ and load at build so a malformed one fails here.
+    skills.register(server, skills.load_skills())
 
     return server
 
