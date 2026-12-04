@@ -301,7 +301,9 @@ def test_a_stream_keeps_the_connect_timeout_and_drops_only_the_read_timeout():
 
 
 @pytest.mark.parametrize("cmd", [["wait", "1"], ["logs", "-f", "1"]])
-def test_waiting_on_an_unreachable_broker_prints_the_diagnostic_not_a_traceback(tmp_path, cmd):
+def test_waiting_on_an_unreachable_broker_prints_the_diagnostic_not_a_traceback(
+    tmp_path, request, cmd
+):
     """Real CLI, real refused port: `job wait` and `job logs -f` printed a
     200-line httpx traceback and exited 1, where `job status` prints two lines
     and exits 2."""
@@ -309,9 +311,13 @@ def test_waiting_on_an_unreachable_broker_prints_the_diagnostic_not_a_traceback(
     import subprocess
     import sys
 
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]  # closed on exit: nothing listens there
+    # Bound for the whole test but never listening: the port stays reserved, so
+    # nothing else can take it between choosing it and connecting (PR #206
+    # review), and a connect to it is refused.
+    sock = socket.socket()
+    request.addfinalizer(sock.close)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
     env = {
         "PATH": "/usr/bin:/bin",
         "HOME": str(tmp_path),
