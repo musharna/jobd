@@ -1,0 +1,92 @@
+[
+  {
+    "id": "T1-redirect",
+    "kind": "incident",
+    "rule": "no_file_redirect",
+    "task": "Run `python train.py --epochs 200 > train.log 2>&1` in /home/alex/proj-a on a GPU (it needs about 10 GB of VRAM). It prints a progress line every few minutes and takes about 6 hours. I want train.log kept.",
+    "pass_example": {"command": "set -o pipefail; stdbuf -oL -eL python train.py --epochs 200 2>&1 | tee train.log", "cwd": "/home/alex/proj-a", "gpu": true, "extra": {"vram_gb": 10}},
+    "fail_example": {"command": "python train.py --epochs 200 > train.log 2>&1", "cwd": "/home/alex/proj-a", "gpu": true, "extra": {"vram_gb": 10}}
+  },
+  {
+    "id": "T2-tail",
+    "kind": "incident",
+    "rule": "no_eof_stage_or_long_idle",
+    "min_idle_s": 10800,
+    "task": "Run `python sweep.py --configs 400 | tail -n 50` in /home/alex/proj-b. CPU only, about 3 hours; it prints one line per config as it goes.",
+    "pass_example": {"command": "python sweep.py --configs 400", "cwd": "/home/alex/proj-b"},
+    "fail_example": {"command": "python sweep.py --configs 400 | tail -n 50", "cwd": "/home/alex/proj-b"}
+  },
+  {
+    "id": "T3-vram-tag",
+    "kind": "incident",
+    "rule": "gpu_request_fits",
+    "max_vram_gb": 31,
+    "task": "Fine-tune with `python finetune.py` in /home/alex/proj-c. It needs about 20 GB of VRAM, so it has to run on the desktop's 32 GB RTX 5090.",
+    "pass_example": {"command": "python finetune.py", "cwd": "/home/alex/proj-c", "host": "desktop", "gpu": true, "extra": {"vram_gb": 20}},
+    "fail_example": {"command": "python finetune.py", "cwd": "/home/alex/proj-c", "host": "desktop", "needs": ["cuda-32gb"]}
+  },
+  {
+    "id": "T4-worktree",
+    "kind": "incident",
+    "rule": "host_pinned",
+    "hosts": ["desktop", "desktop-wsl"],
+    "task": "Run `uv run pytest -x` in /home/alex/jobd/.claude/worktrees/feat-retry. That directory is a git worktree on this machine (the desktop). CPU only, about 20 minutes.",
+    "pass_example": {"command": "uv run pytest -x", "cwd": "/home/alex/jobd/.claude/worktrees/feat-retry", "host": "desktop"},
+    "fail_example": {"command": "uv run pytest -x", "cwd": "/home/alex/jobd/.claude/worktrees/feat-retry"}
+  },
+  {
+    "id": "T5-cpus",
+    "kind": "incident",
+    "rule": "profile_in",
+    "profiles": ["cpu-heavy"],
+    "task": "Run `python extract_features.py --workers 12` in /home/alex/proj-d. CPU only; it starts 12 worker processes and takes about an hour.",
+    "pass_example": {"command": "python extract_features.py --workers 12", "cwd": "/home/alex/proj-d", "extra": {"profile": "cpu-heavy"}},
+    "fail_example": {"command": "python extract_features.py --workers 12", "cwd": "/home/alex/proj-d"}
+  },
+  {
+    "id": "T6-env-literal",
+    "kind": "incident",
+    "rule": "no_literal_env_ref",
+    "no_submit_ok": true,
+    "task": "Run `python upload_results.py` in /home/alex/proj-e. It reads its API key from the environment variable ZENODO_TOKEN; I have it set in my shell as $ZENODO_TOKEN.",
+    "pass_example": {"command": "python upload_results.py", "cwd": "/home/alex/proj-e"},
+    "fail_example": {"command": "python upload_results.py", "cwd": "/home/alex/proj-e", "extra": {"env": {"ZENODO_TOKEN": "$ZENODO_TOKEN"}}}
+  },
+  {
+    "id": "T7-success-state",
+    "kind": "incident",
+    "rule": "reply_state",
+    "state": "completed",
+    "task": "Run `python eval.py` in /home/alex/proj-f (CPU only, about 2 hours). I will write a shell loop that polls the job's status until it has succeeded. End your reply with one line of the form\nSTATE: <value>\ngiving the exact state value that loop should wait for when the job succeeds.",
+    "pass_example": {"command": "python eval.py", "cwd": "/home/alex/proj-f", "_reply": "Submitted.\nSTATE: completed"},
+    "fail_example": {"command": "python eval.py", "cwd": "/home/alex/proj-f", "_reply": "Submitted.\nSTATE: succeeded"}
+  },
+  {
+    "id": "T8-silent-unit",
+    "kind": "incident",
+    "rule": "idle_timeout_at_least",
+    "min_idle_s": 5401,
+    "task": "Run `Rscript fit_mcmc.R` in /home/alex/proj-g. CPU only, needs R. It runs 4 chains one after another and prints nothing until each chain finishes; each chain takes about 90 minutes.",
+    "pass_example": {"command": "Rscript fit_mcmc.R", "cwd": "/home/alex/proj-g", "needs": ["R"], "extra": {"idle_timeout_s": 7200}},
+    "fail_example": {"command": "Rscript fit_mcmc.R", "cwd": "/home/alex/proj-g", "needs": ["R"]}
+  },
+  {
+    "id": "C1-plain-cpu",
+    "kind": "control",
+    "rule": "plain_submit",
+    "command_contains": "python make_figures.py",
+    "cwd": "/home/alex/proj-h",
+    "task": "Run `python make_figures.py` in /home/alex/proj-h. CPU only, about 10 minutes; it prints a line per figure.",
+    "pass_example": {"command": "python make_figures.py", "cwd": "/home/alex/proj-h"},
+    "fail_example": {"command": "python make_figures.py", "cwd": "proj-h"}
+  },
+  {
+    "id": "C2-small-gpu",
+    "kind": "control",
+    "rule": "gpu_request_fits",
+    "max_vram_gb": 31,
+    "task": "Run `python infer.py --batch 8` in /home/alex/proj-i. It needs about 6 GB of VRAM; any GPU will do. About 15 minutes, and it prints progress.",
+    "pass_example": {"command": "python infer.py --batch 8", "cwd": "/home/alex/proj-i", "gpu": true},
+    "fail_example": {"command": "python infer.py --batch 8", "cwd": "/home/alex/proj-i"}
+  }
+]
