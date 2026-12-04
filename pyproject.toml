@@ -24,6 +24,11 @@ classifiers = [
 ]
 dependencies = [
     "fastapi>=0.110",
+    # Not used by jobd. FastAPI 0.165 calls opentelemetry._logs.get_logger()
+    # with positional args that opentelemetry-api 1.46.0 (2026-12-04) made
+    # keyword-only, so every request to a freshly installed broker was a 500.
+    # Drop this cap once a FastAPI release passes them by keyword.
+    "opentelemetry-api<1.46",
     "starlette>=1.0.1",
     "uvicorn[standard]>=0.27",
     "sqlalchemy>=2.0",
