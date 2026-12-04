@@ -458,6 +458,45 @@ def gpu_contention_warning(
     return f"GPU contention: all eligible workers saturated — {', '.join(parts)}"
 
 
+def vram_fit_warning(
+    requires: JobRequires | None,
+    host_pin: str,
+    snapshots: list[WorkerSnapshot],
+    *,
+    vram_gb: float,
+) -> str | None:
+    """Submit-time warning when the job's VRAM request exceeds what every
+    eligible worker can give it now (free VRAM minus the safety margin), so
+    `fits_on_worker` will not dispatch it until one frees up.
+
+    `eligible_workers` (and the dry run's would_route_to) checks capability
+    and host only, so without this a request no card can meet routed "fine"
+    and then sat queued. The usual cause is a cuda-Ngb tag with no vram_gb:
+    the tag becomes a request for N GB free, and a card of class N never has
+    N GB free (the driver reserves some, and the margin takes 1 GB more).
+    Requests at the 2 GB floor are left to gpu_contention_warning."""
+    request = _vram_request_gb(vram_gb, requires)
+    if request <= GPU_IMPLICIT_FLOOR_GB:
+        return None
+    elig = eligible_workers(requires, host_pin, snapshots, vram_gb=vram_gb)
+    if not elig or any(_effective_vram_gb(w) >= request for w in elig):
+        return None
+    usable = ", ".join(f"{w.host} {max(_effective_vram_gb(w), 0):.1f} GB" for w in elig)
+    msg = (
+        f"VRAM request {request:g} GB exceeds the usable free VRAM (free minus "
+        f"{SAFETY_MARGIN_VRAM_GB:g} GB margin) of every eligible worker: {usable}; "
+        "it will queue until one frees up"
+    )
+    if vram_gb <= 0 and requires is not None:
+        tiers = [t for t in requires.needs if t.startswith("cuda-") and t.endswith("gb")]
+        if tiers:
+            msg += (
+                f". {', '.join(tiers)} asks for that many GB free, which a card of that "
+                "size never has; pass vram_gb with the job's real need"
+            )
+    return msg
+
+
 def pick_next_job(jobs: Sequence[QueuedJobT], w: WorkerSnapshot) -> QueuedJobT | None:
     """Highest priority first, FIFO tiebreak. Skip jobs that don't fit."""
     ordered = sorted(jobs, key=lambda j: (-j.priority, j.submitted_at))

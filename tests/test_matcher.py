@@ -12,6 +12,7 @@ from jobd.matcher import (
     gpu_contention_warning,
     pick_next_job,
     submit_preflight,
+    vram_fit_warning,
 )
 from jobd.models import JobRequires
 
@@ -581,3 +582,33 @@ def test_cwd_routability_worktree_under_home_NOT_caught_by_A():
     workers = [_wmr("laptop", ["/home"]), _wmr("desktop", ["/home"])]
     cwd = "/home/u/proj/.claude/worktrees/wt"
     assert cwd_routability(cwd, "any", workers) is None
+
+
+def test_vram_fit_warning_flags_a_tag_no_card_of_its_size_can_meet():
+    # An idle 32 GB card: NVML free ~31.5, usable 30.5 after the margin.
+    idle_32 = worker2(host="desktop", tags=["cuda", "cuda-24gb", "cuda-32gb"], free_vram=31.5)
+    tag_only = JobRequires(gpu=True, needs=["cuda-32gb"])
+    msg = vram_fit_warning(tag_only, "any", [idle_32], vram_gb=0.0)
+    assert msg is not None and "32 GB" in msg and "desktop 30.5 GB" in msg
+    assert "cuda-32gb" in msg and "pass vram_gb" in msg
+    # Positive control: the same card and tag with the real need fits, as fits_on_worker agrees.
+    assert vram_fit_warning(tag_only, "any", [idle_32], vram_gb=20.0) is None
+    assert fits_on_worker(_fake(requires=tag_only, vram=20.0), idle_32)
+    assert not fits_on_worker(_fake(requires=tag_only), idle_32)
+
+
+def test_vram_fit_warning_explicit_request_and_the_floor():
+    small = worker2(host="gt76", tags=["cuda", "cuda-8gb"], free_vram=7.5)
+    big = worker2(host="desktop", tags=["cuda", "cuda-32gb"], free_vram=31.5)
+    over = vram_fit_warning(JobRequires(gpu=True), "gt76", [small, big], vram_gb=10.0)
+    assert over is not None and "gt76 6.5 GB" in over and "pass vram_gb" not in over
+    # One eligible worker that fits is enough; the 2 GB floor is gpu_contention's job.
+    assert vram_fit_warning(JobRequires(gpu=True), "any", [small, big], vram_gb=10.0) is None
+    full = worker2(host="gt76", tags=["cuda"], free_vram=0.5)
+    assert vram_fit_warning(JobRequires(gpu=True), "any", [full], vram_gb=0.0) is None
+    assert vram_fit_warning(None, "any", [small], vram_gb=0.0) is None
+    # The margin counts, as in fits_on_worker: 20.5 GB free cannot take 20 GB.
+    edge = worker2(host="edge", tags=["cuda"], free_vram=20.5)
+    assert vram_fit_warning(JobRequires(gpu=True), "any", [edge], vram_gb=20.0) is not None
+    assert not fits_on_worker(_fake(requires=JobRequires(gpu=True), vram=20.0), edge)
+    assert vram_fit_warning(JobRequires(gpu=True), "any", [edge], vram_gb=19.5) is None
