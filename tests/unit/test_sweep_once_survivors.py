@@ -16,6 +16,7 @@ These tests close those gaps:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import sqlite3
@@ -126,10 +127,13 @@ class Rig:
             if other_connection:
                 # Another request's own connection and commit: only possible
                 # while the sweep holds no write lock, i.e. before its first write.
-                other = sqlite3.connect(self.engine.url.database, timeout=0)
-                with other:
-                    other.execute(sql, (named[0],))
-                other.close()
+                # closing(): `with other` only commits or rolls back; the
+                # connection must close even when the write raises.
+                with contextlib.closing(
+                    sqlite3.connect(self.engine.url.database, timeout=0)
+                ) as other:
+                    with other:
+                        other.execute(sql, (named[0],))
             else:
                 cursor.connection.execute(sql, (named[0],))
 
