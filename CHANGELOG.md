@@ -4,6 +4,12 @@ All notable changes to jobd. Format roughly follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.5.65] — 2026-12-05
+
+### Fixed
+
+- **The broker no longer orphans or requeues a job that a live worker took during a sweep.** The sweep reused rows it had loaded earlier in the same pass, so a job claimed between two of its phases was judged by its pre-claim copy (no worker) and orphaned, or requeued if idempotent, while the worker was starting it; a heartbeat that landed mid-sweep likewise did not save that worker's jobs. Each phase now reads rows as committed at that moment.
+
 ## [0.5.64] — 2026-12-04
 
 ### Fixed
