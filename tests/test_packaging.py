@@ -30,3 +30,26 @@ def test_server_json_identity() -> None:
         f"pyproject name {_PYPROJECT['project']['name']!r} not among server.json "
         f"package identifiers {identifiers!r}"
     )
+
+
+def test_citation_date_released_is_the_changelog_date_of_this_version() -> None:
+    """CITATION.cff's `date-released` must be the date CHANGELOG.md gives the version
+    pyproject names. The citation workflow compares only the version, so a release
+    on a new day that bumped `version:` and kept yesterday's date passed every check
+    (v0.5.65, caught by review)."""
+    import re
+
+    version = _PYPROJECT["project"]["version"]
+    changelog = (_ROOT / "CHANGELOG.md").read_text()
+    heading = re.search(
+        rf"^## \[{re.escape(version)}\] — (\d{{4}}-\d{{2}}-\d{{2}})$", changelog, re.M
+    )
+    assert heading, f"CHANGELOG.md has no '## [{version}] — YYYY-MM-DD' heading"
+    cff = re.search(
+        r'^date-released:\s*"?(\d{4}-\d{2}-\d{2})"?\s*$', (_ROOT / "CITATION.cff").read_text(), re.M
+    )
+    assert cff, "CITATION.cff has no date-released line"
+    assert cff.group(1) == heading.group(1), (
+        f"CITATION.cff date-released {cff.group(1)} but CHANGELOG.md dates {version} "
+        f"{heading.group(1)}; update date-released in the release commit"
+    )
