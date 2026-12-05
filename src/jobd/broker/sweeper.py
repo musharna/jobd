@@ -403,6 +403,22 @@ def _note_sweep_and_suppression(now: datetime) -> str | None:
     return None
 
 
+def _current(stmt):
+    """`stmt`, set to load each row as committed NOW even if this session already
+    holds the object.
+
+    The sweep runs one session through several phases, and other requests commit
+    between them: a worker claims a job, a heartbeat lands. A plain re-select
+    returns the object an earlier phase loaded, attributes and all (the session's
+    identity map; it never expires here: expire_on_commit=False, and the guarded
+    writes are Core statements the ORM does not see). The 2026-12-05 case: a
+    scheduling-timeout CAS correctly lost to a claim, and the ASSIGNED phase then
+    read the job's pre-claim `worker=None` and orphaned a job a live worker was
+    starting. A guarded write protects the row it writes, not the decisions read
+    from stale copies, so every select in the sweep goes through here."""
+    return stmt.execution_options(populate_existing=True)
+
+
 def sweep_once(session_local, logs_dir: Path, wake_dispatchers: Callable[[], None]) -> None:
     """One full sweep pass. In order: expire queued jobs past their
     scheduling_timeout_s (with dependency cascade); mark silent workers
@@ -453,9 +469,11 @@ def sweep_once(session_local, logs_dir: Path, wake_dispatchers: Callable[[], Non
             []
             if reclaim_suppressed
             else session.execute(
-                select(Job).where(
-                    Job.state == JobState.QUEUED,
-                    Job.scheduling_timeout_s.is_not(None),
+                _current(
+                    select(Job).where(
+                        Job.state == JobState.QUEUED,
+                        Job.scheduling_timeout_s.is_not(None),
+                    )
                 )
             )
             .scalars()
@@ -508,9 +526,11 @@ def sweep_once(session_local, logs_dir: Path, wake_dispatchers: Callable[[], Non
         offline_cutoff = now - timedelta(seconds=OFFLINE_AFTER_SECONDS)
         going_offline = (
             session.execute(
-                select(Worker).where(
-                    Worker.last_heartbeat < offline_cutoff,
-                    Worker.state != "offline",
+                _current(
+                    select(Worker).where(
+                        Worker.last_heartbeat < offline_cutoff,
+                        Worker.state != "offline",
+                    )
                 )
             )
             .scalars()
@@ -553,9 +573,11 @@ def sweep_once(session_local, logs_dir: Path, wake_dispatchers: Callable[[], Non
         stale_cutoff = now - timedelta(seconds=stale_threshold_s)
         going_stale = (
             session.execute(
-                select(Worker).where(
-                    Worker.last_heartbeat < stale_cutoff,
-                    Worker.state == "online",
+                _current(
+                    select(Worker).where(
+                        Worker.last_heartbeat < stale_cutoff,
+                        Worker.state == "online",
+                    )
                 )
             )
             .scalars()
@@ -584,13 +606,17 @@ def sweep_once(session_local, logs_dir: Path, wake_dispatchers: Callable[[], Non
         assigned = (
             []
             if reclaim_suppressed
-            else session.execute(select(Job).where(Job.state == JobState.ASSIGNED)).scalars().all()
+            else session.execute(_current(select(Job).where(Job.state == JobState.ASSIGNED)))
+            .scalars()
+            .all()
         )
         for j in assigned:
             idempotent = _job_requires_idempotent(j)
             reclaim_seconds = IDEMPOTENT_RECLAIM_SECONDS if idempotent else DEAD_WORKER_SECONDS
             cutoff = now - timedelta(seconds=reclaim_seconds)
-            w = session.execute(select(Worker).where(Worker.host == j.worker)).scalar_one_or_none()
+            w = session.execute(
+                _current(select(Worker).where(Worker.host == j.worker))
+            ).scalar_one_or_none()
             if not idempotent and (w is None or w.last_heartbeat < cutoff):
                 # ASSIGNED does not mean "never launched": `/started` is sent
                 # once, and when it is lost a launched job stays ASSIGNED. From a
@@ -657,7 +683,9 @@ def sweep_once(session_local, logs_dir: Path, wake_dispatchers: Callable[[], Non
         running = (
             []
             if reclaim_suppressed
-            else session.execute(select(Job).where(Job.state == JobState.RUNNING)).scalars().all()
+            else session.execute(_current(select(Job).where(Job.state == JobState.RUNNING)))
+            .scalars()
+            .all()
         )
         for j in running:
             # Wall-clock backstop (independent of worker liveness). Worker-
@@ -678,7 +706,7 @@ def sweep_once(session_local, logs_dir: Path, wake_dispatchers: Callable[[], Non
                     last_hb = None
                     if j.worker is not None:
                         wk = session.execute(
-                            select(Worker).where(Worker.host == j.worker)
+                            _current(select(Worker).where(Worker.host == j.worker))
                         ).scalar_one_or_none()
                         last_hb = wk.last_heartbeat if wk is not None else None
                     # CAS-guarded (WHERE state=RUNNING) so a concurrent
@@ -703,7 +731,9 @@ def sweep_once(session_local, logs_dir: Path, wake_dispatchers: Callable[[], Non
             idempotent = _job_requires_idempotent(j)
             reclaim_seconds = IDEMPOTENT_RECLAIM_SECONDS if idempotent else DEAD_WORKER_SECONDS
             cutoff = now - timedelta(seconds=reclaim_seconds)
-            w = session.execute(select(Worker).where(Worker.host == j.worker)).scalar_one_or_none()
+            w = session.execute(
+                _current(select(Worker).where(Worker.host == j.worker))
+            ).scalar_one_or_none()
             if w is not None and w.last_heartbeat >= cutoff:
                 continue  # worker still alive — leave the job running
             last_hb = w.last_heartbeat if w is not None else None
@@ -826,15 +856,21 @@ def sweep_once(session_local, logs_dir: Path, wake_dispatchers: Callable[[], Non
         # Soft unmatcheable warning: queued >60s + no online worker advertises caps
         stale_queued = (
             session.execute(
-                select(Job).where(
-                    Job.state == JobState.QUEUED,
-                    Job.submitted_at < now - timedelta(seconds=UNMATCHEABLE_THRESHOLD_SECONDS),
+                _current(
+                    select(Job).where(
+                        Job.state == JobState.QUEUED,
+                        Job.submitted_at < now - timedelta(seconds=UNMATCHEABLE_THRESHOLD_SECONDS),
+                    )
                 )
             )
             .scalars()
             .all()
         )
-        workers = session.execute(select(Worker).where(Worker.state == "online")).scalars().all()
+        workers = (
+            session.execute(_current(select(Worker).where(Worker.state == "online")))
+            .scalars()
+            .all()
+        )
         snapshots = _build_snapshots(list(workers))
         host_list = [w.host for w in workers]
         # Phase-2 events are collected here and emitted after the commit below —
@@ -849,16 +885,9 @@ def sweep_once(session_local, logs_dir: Path, wake_dispatchers: Callable[[], Non
                     sq_req = JobRequires.model_validate_json(j.requires_json)
                 except Exception:
                     continue
-            shim = SimpleNamespace(
-                id=j.id,
-                priority=j.priority,
-                submitted_at=j.submitted_at,
-                host_pin=j.host_pin,
-                vram_gb=j.vram_gb,
-                ram_gb=j.ram_gb,
-                cpus=j.cpus,
-                requires=sq_req,
-            )
+            # Only the three fields selectors_only_match reads (selectors, the
+            # any-gpu pin, the VRAM request); unread fields here were dead.
+            shim = SimpleNamespace(host_pin=j.host_pin, vram_gb=j.vram_gb, requires=sq_req)
             # sq_req=None means job matches any worker by definition — an empty
             # fleet is a queueing delay, not a capability mismatch. Unless it asks
             # for VRAM: then a fleet of GPU-opted-out workers can never take it.
