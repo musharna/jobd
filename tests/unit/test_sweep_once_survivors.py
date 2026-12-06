@@ -749,6 +749,86 @@ def test_the_blocker_warning_names_the_worker_the_blocker_is_on_now(rig):
     ]
 
 
+def _in_flight(worker: str, priority: int, started_s: float, **kw) -> dict:
+    return (
+        dict(
+            state=JobState.RUNNING.value,
+            worker=worker,
+            priority=priority,
+            preemptible=True,
+            submitted_at=_ago(started_s + 10),
+            started_at=_ago(started_s),
+        )
+        | kw
+    )
+
+
+def _signaled(rig, *ids: int) -> list[int]:
+    return [i for i in ids if rig.get_job(i).signal == "preempt"]
+
+
+def test_auto_preempt_takes_the_lowest_priority_then_the_longest_running(rig):
+    rig.worker("w1", 1)
+    older_but_higher = rig.job(**_in_flight("w1", 20, 1000))
+    newer = rig.job(**_in_flight("w1", 10, 400))
+    oldest_of_lowest = rig.job(**_in_flight("w1", 10, 500))
+    rig.job(priority=90, submitted_at=_ago(400))
+
+    rig.sweep()
+
+    assert _signaled(rig, older_but_higher, newer, oldest_of_lowest) == [oldest_of_lowest]
+
+
+def test_auto_preempt_skips_every_job_it_must_not_take(rig):
+    """Each excluded job ran longer at a lower priority than the one taken, so a
+    probe that dropped any one rule would take that job instead."""
+    rig.worker("w1", 1)
+    rig.worker("w2", 1)
+    excluded = [
+        rig.job(**_in_flight("w2", 10, 1000)),  # a worker the queued job cannot use
+        rig.job(**_in_flight("w1", 10, 1000, state=JobState.COMPLETED.value)),
+        rig.job(**_in_flight("w1", 10, 1000, preemptible=False)),
+        rig.job(**_in_flight("w1", 10, 1000, signal="preempt")),  # already told to stop
+        rig.job(**_in_flight("w1", 10, 299)),  # under the 300 s runtime floor
+    ]
+    on_the_floor = rig.job(**_in_flight("w1", 10, 300))
+    rig.job(priority=50, host_pin="w1", submitted_at=_ago(400))
+
+    rig.sweep()
+
+    assert _signaled(rig, on_the_floor, *excluded) == [on_the_floor, excluded[3]]
+    assert rig.get_job(excluded[3]).warning is None  # untouched, not re-signaled
+
+
+def test_auto_preempt_needs_a_strictly_lower_priority(rig):
+    rig.worker("same", 1)
+    rig.worker("lower", 1)
+    equal = rig.job(**_in_flight("same", 50, 1000))
+    lower = rig.job(**_in_flight("lower", 49, 1000))
+    rig.job(priority=50, host_pin="same", submitted_at=_ago(400))
+    rig.job(priority=50, host_pin="lower", submitted_at=_ago(400))
+
+    rig.sweep()
+
+    assert _signaled(rig, equal, lower) == [lower]
+
+
+def test_a_blocker_counts_only_on_an_eligible_worker(rig):
+    rig.worker("free", 1)
+    rig.worker("busy", 1)
+    blocker = rig.job(**_in_flight("busy", 50, 1000, preemptible=False))
+    on_free = rig.job(host_pin="free", submitted_at=_ago(400))
+    on_busy = rig.job(host_pin="busy", submitted_at=_ago(400))
+
+    rig.sweep()
+
+    assert rig.get_job(on_free).warning is None
+    assert rig.get_job(on_busy).warning == (
+        f"{_BLOCKED_WARNING_PREFIX}non-preemptible job {blocker} on busy is holding "
+        f"the only eligible worker; preempt with `job preempt {blocker}`"
+    )
+
+
 def test_a_cleared_warning_is_none_not_empty(rig):
     rig.worker("w1", 1)
     jid = rig.job(
