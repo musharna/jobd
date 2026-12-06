@@ -10,14 +10,38 @@ changes, this test fails until the wording does too.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from typer.testing import CliRunner
 
 from job_cli.cli import app
-from jobd.matcher import SAFETY_MARGIN_VRAM_GB, vram_request_gb
+from jobd.matcher import WorkerSnapshot, fits_on_worker
 from jobd.mcp import server
 from jobd.mcp.schemas import SUBMIT_INPUT
 from jobd.models import JobRequires
+
+
+@dataclass
+class _Job:
+    vram_gb: float
+    requires: JobRequires
+    id: int = 1
+    priority: int = 50
+    submitted_at: datetime = datetime(2026, 12, 6, tzinfo=UTC)
+    host_pin: str = "any"
+    ram_gb: float = 1.0
+    cpus: int = 1
+
+
+def _card32(free_vram_gb: float) -> WorkerSnapshot:
+    """A worker whose card is of class 32 GB, with this much VRAM free."""
+    return WorkerSnapshot(
+        host="desktop", host_aliases=["any", "any-gpu"], free_vram_gb=free_vram_gb,
+        unregistered_vram_gb=0.0, free_ram_gb=28.0, idle_cpus=10, arch="x86_64",
+        os="linux", gpu=True,
+        tags=["cuda", "cuda-8gb", "cuda-12gb", "cuda-16gb", "cuda-24gb", "cuda-32gb"],
+    )  # fmt: skip
 
 
 def _flat(text: str) -> str:
@@ -26,9 +50,11 @@ def _flat(text: str) -> str:
 
 def test_a_tier_tag_is_a_request_and_the_submit_surfaces_say_so() -> None:
     tagged = JobRequires(needs=["cuda-32gb"])
-    assert vram_request_gb(0, tagged) == 32.0
-    assert vram_request_gb(20, tagged) == 20.0  # control: explicit vram_gb wins
-    assert vram_request_gb(0, tagged) > 32.0 - SAFETY_MARGIN_VRAM_GB  # never fits a 32 GB card
+    idle = _card32(free_vram_gb=32.0)  # more than a real 32 GB card ever reports free
+    assert not fits_on_worker(_Job(vram_gb=0, requires=tagged), idle)
+    # Controls: the same tag fits once vram_gb is set, and fits a card with room to spare.
+    assert fits_on_worker(_Job(vram_gb=20, requires=tagged), idle)
+    assert fits_on_worker(_Job(vram_gb=0, requires=tagged), _card32(free_vram_gb=33.5))
 
     surfaces = {
         "mcp needs": SUBMIT_INPUT["properties"]["needs"]["description"],
