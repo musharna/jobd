@@ -1,0 +1,1 @@
+- **A "blocked" queue warning names the host the blocking job is on now.** If a non-preemptible job moved to another worker during a sweep, the warning could name the worker the sweep had seen it on earlier. The sweep's preemption and blocker probes now read rows as committed at that moment, like the rest of the sweep.
