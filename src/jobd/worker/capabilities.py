@@ -63,8 +63,9 @@ def _has_nvidia() -> bool:
 
 # VRAM tier thresholds in GiB. A worker advertises every tier its total VRAM
 # exceeds — so a 32 GB GPU advertises cuda + cuda-8gb + cuda-12gb + cuda-16gb
-# + cuda-24gb + cuda-32gb. Jobs that just want "any CUDA" stay on `cuda`;
-# jobs that need a specific minimum ask for `cuda-32gb` (or whichever tier).
+# + cuda-24gb + cuda-32gb. Jobs that just want "any CUDA" stay on `cuda`.
+# A job's cuda-Ngb tag is also its VRAM request when vram_gb is unset
+# (matcher._vram_request_gb), so cuda-32gb alone never fits a 32 GB card.
 # 8 GB is the floor so an RTX 2080-class GPU advertises a discoverable tier.
 _CUDA_TIERS_GB = (8, 12, 16, 24, 32)
 

@@ -78,7 +78,7 @@ SUBMIT_INPUT = {
         "needs": {
             "type": "array",
             "items": {"type": "string"},
-            "description": "Tool tags (R, python3, cuda).",
+            "description": "Tool tags (R, python3, cuda). A cuda-Ngb tag picks a card of at least N GB and, with no extra.vram_gb, reserves N GB free, so it never fits a card of exactly N GB.",
         },
         "gpu": {
             "type": "boolean",

@@ -110,7 +110,11 @@ def submit(
     ),
     cwd: str = typer.Option(lambda: os.getcwd(), "--cwd"),
     wait: bool = typer.Option(False, "--wait", "-w"),
-    needs: list[str] = typer.Option(None, "--needs", help="required capability tag (repeatable)"),
+    needs: list[str] = typer.Option(
+        None,
+        "--needs",
+        help="required capability tag (repeatable). cuda-Ngb also reserves N GB free unless --vram-required is set, so it never fits a card of exactly N GB",
+    ),
     arch: str = typer.Option("any", "--arch", help="required worker arch (any|x86_64|arm64|arm7)"),
     os_: str = typer.Option("any", "--os", help="required worker OS (any|linux|darwin|windows)"),
     gpu: bool | None = typer.Option(

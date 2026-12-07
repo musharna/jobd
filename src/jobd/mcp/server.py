@@ -248,7 +248,9 @@ Heavy / long-running compute (use when user wants to launch work that should out
 
 GPU work (use when the work needs a specific GPU or arch):
 - Pass --gpu and --needs cuda, --needs cuda-8gb, --needs cuda-24gb
-- Routing matches against worker tags
+- Routing matches against worker tags. A cuda-Ngb tag also reserves N GB of
+  free VRAM when vram_gb is unset, so the tag equal to a card's size never
+  fits that card: to use a whole 24 GB card, set extra.vram_gb (about 20)
 
 Status / monitoring (use when user asks about prior jobs):
 - "is job N done?", "what jobs are running", "show me the logs from job M"
