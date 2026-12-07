@@ -26,7 +26,7 @@ import pytest
 from sqlalchemy import event, select
 
 from jobd import __version__ as broker_version
-from jobd.broker import sweeper
+from jobd.broker import scheduling, sweeper
 from jobd.broker.constants import (
     _BLOCKED_WARNING_PREFIX,
     _UNMATCHEABLE_WARNING_PREFIX,
@@ -136,6 +136,28 @@ class Rig:
                         other.execute(sql, (named[0],))
             else:
                 cursor.connection.execute(sql, (named[0],))
+
+        event.listen(self.engine, "before_cursor_execute", before)
+        return hit
+
+    def commit_before_select(self, marker: str, sql: str, params: tuple) -> list:
+        """Before the sweep's first SELECT whose text contains `marker`, commit
+        `sql` from another connection: a request that landed after the sweep had
+        already loaded the row in an earlier phase. Returns a list that receives
+        the statement it fired before."""
+        hit: list = []
+
+        def before(conn, cursor, statement, parameters, context, executemany):
+            if (
+                hit
+                or not statement.lstrip().upper().startswith("SELECT ")
+                or marker not in statement
+            ):
+                return
+            hit.append(statement)
+            with contextlib.closing(sqlite3.connect(self.engine.url.database, timeout=0)) as other:
+                with other:
+                    other.execute(sql, params)
 
         event.listen(self.engine, "before_cursor_execute", before)
         return hit
@@ -694,6 +716,119 @@ def test_blocker_warning_uses_the_jobs_requires_and_the_age_edge(rig):
     assert rig.get_job(young).warning is None
 
 
+def test_the_blocker_warning_names_the_worker_the_blocker_is_on_now(rig):
+    """The RUNNING phase loads every running job. If one is requeued and claimed
+    by another worker before the blocker probe, the probe's query finds it on the
+    new worker, and the warning must say so, not the host the earlier phase read."""
+    rig.worker("a", 1)
+    rig.worker("b", 1)
+    moved = rig.job(
+        state=JobState.RUNNING.value,
+        worker="a",
+        preemptible=False,
+        submitted_at=_ago(2000),
+        started_at=_ago(1000),
+    )
+    waiting = rig.job(host_pin="b", submitted_at=_ago(400))
+    hit = rig.commit_before_select(
+        "jobs.preemptible IS 0",
+        "UPDATE jobs SET state = ?, worker = 'b', started_at = ? WHERE id = ?",
+        (JobState.ASSIGNED.value, T.strftime(FMT), moved),
+    )
+
+    rig.sweep()
+
+    assert len(hit) == 1  # the claim landed before the blocker probe
+    expected = (
+        f"{_BLOCKED_WARNING_PREFIX}non-preemptible job {moved} on b is holding "
+        f"the only eligible worker; preempt with `job preempt {moved}`"
+    )
+    assert rig.get_job(waiting).warning == expected
+    assert rig.events("sweep_warning") == [
+        _event("sweep_warning", job_id=waiting, project="p", warning_text=expected)
+    ]
+
+
+def _in_flight(worker: str, priority: int, started_s: float, **kw) -> dict:
+    return (
+        dict(
+            state=JobState.RUNNING.value,
+            worker=worker,
+            priority=priority,
+            preemptible=True,
+            submitted_at=_ago(started_s + 10),
+            started_at=_ago(started_s),
+        )
+        | kw
+    )
+
+
+def _signaled(rig, *ids: int) -> list[int]:
+    return [i for i in ids if rig.get_job(i).signal == "preempt"]
+
+
+def test_auto_preempt_takes_the_lowest_priority_then_the_longest_running(rig):
+    rig.worker("w1", 1)
+    older_but_higher = rig.job(**_in_flight("w1", 20, 1000))
+    newer = rig.job(**_in_flight("w1", 10, 400))
+    oldest_of_lowest = rig.job(**_in_flight("w1", 10, 500))
+    rig.job(priority=90, submitted_at=_ago(400))
+
+    rig.sweep()
+
+    assert _signaled(rig, older_but_higher, newer, oldest_of_lowest) == [oldest_of_lowest]
+
+
+def test_auto_preempt_skips_every_job_it_must_not_take(rig):
+    """Each excluded job ran longer at a lower priority than the one taken, so a
+    probe that dropped any one rule would take that job instead."""
+    rig.worker("w1", 1)
+    rig.worker("w2", 1)
+    excluded = [
+        rig.job(**_in_flight("w2", 10, 1000)),  # a worker the queued job cannot use
+        rig.job(**_in_flight("w1", 10, 1000, state=JobState.COMPLETED.value)),
+        rig.job(**_in_flight("w1", 10, 1000, preemptible=False)),
+        rig.job(**_in_flight("w1", 10, 1000, signal="preempt")),  # already told to stop
+        rig.job(**_in_flight("w1", 10, 299)),  # under the 300 s runtime floor
+    ]
+    on_the_floor = rig.job(**_in_flight("w1", 10, 300))
+    rig.job(priority=50, host_pin="w1", submitted_at=_ago(400))
+
+    rig.sweep()
+
+    assert _signaled(rig, on_the_floor, *excluded) == [on_the_floor, excluded[3]]
+    assert rig.get_job(excluded[3]).warning is None  # untouched, not re-signaled
+
+
+def test_auto_preempt_needs_a_strictly_lower_priority(rig):
+    rig.worker("same", 1)
+    rig.worker("lower", 1)
+    equal = rig.job(**_in_flight("same", 50, 1000))
+    lower = rig.job(**_in_flight("lower", 49, 1000))
+    rig.job(priority=50, host_pin="same", submitted_at=_ago(400))
+    rig.job(priority=50, host_pin="lower", submitted_at=_ago(400))
+
+    rig.sweep()
+
+    assert _signaled(rig, equal, lower) == [lower]
+
+
+def test_a_blocker_counts_only_on_an_eligible_worker(rig):
+    rig.worker("free", 1)
+    rig.worker("busy", 1)
+    blocker = rig.job(**_in_flight("busy", 50, 1000, preemptible=False))
+    on_free = rig.job(host_pin="free", submitted_at=_ago(400))
+    on_busy = rig.job(host_pin="busy", submitted_at=_ago(400))
+
+    rig.sweep()
+
+    assert rig.get_job(on_free).warning is None
+    assert rig.get_job(on_busy).warning == (
+        f"{_BLOCKED_WARNING_PREFIX}non-preemptible job {blocker} on busy is holding "
+        f"the only eligible worker; preempt with `job preempt {blocker}`"
+    )
+
+
 def test_a_cleared_warning_is_none_not_empty(rig):
     rig.worker("w1", 1)
     jid = rig.job(
@@ -787,27 +922,34 @@ def test_version_drift_uses_the_sweeps_now(rig):
 # --- every select in the sweep reads current rows ----------------------------------
 
 
-def test_every_select_in_sweep_once_goes_through_current():
-    """A select added to `sweep_once` without `_current` brings back the stale-row
-    bug the race tests above pin (2026-12-05). Reads the source, so mutmut's
-    rewritten copy cannot run it (deselected in pyproject's [tool.mutmut])."""
+@pytest.mark.parametrize(
+    ("module", "name", "at_least"),
+    [
+        (sweeper, "sweep_once", 10),
+        (scheduling, "_find_preemptible_candidate", 1),
+        (scheduling, "_find_nonpreemptible_blocker", 1),
+    ],
+)
+def test_every_select_in_the_sweep_goes_through_current(module, name, at_least):
+    """A select added to `sweep_once`, or to a probe it calls with its session,
+    without `_current` brings back the stale-row bug the race tests above pin
+    (2026-12-05). Reads the source, so mutmut's rewritten copy cannot run it
+    (deselected in pyproject's [tool.mutmut])."""
     import ast
     import inspect
 
-    tree = ast.parse(inspect.getsource(sweeper))
-    func = next(
-        n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "sweep_once"
-    )
+    tree = ast.parse(inspect.getsource(module))
+    func = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == name)
     wrapped: set[int] = set()
     selects: list[ast.Call] = []
     for node in ast.walk(func):
         if not isinstance(node, ast.Call):
             continue
-        name = getattr(node.func, "id", None)
-        if name == "_current":
+        fn = getattr(node.func, "id", None)
+        if fn == "_current":
             wrapped.update(id(n) for a in node.args for n in ast.walk(a))
-        elif name == "select":
+        elif fn == "select":
             selects.append(node)
-    assert len(selects) >= 10  # positive control: the walk found the sweep's selects
+    assert len(selects) >= at_least  # positive control: the walk found the selects
     bare = [n.lineno for n in selects if id(n) not in wrapped]
-    assert bare == [], f"select() outside _current() in sweep_once at lines {bare}"
+    assert bare == [], f"select() outside _current() in {name} at lines {bare}"

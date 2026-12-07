@@ -153,6 +153,6 @@ pytest_add_cli_args = [
     # the path of its own process only, so the new interpreter finds the
     # installed checkout and the ratchet stops. ci.yml runs it on every PR.
     "--deselect", "tests/test_perf_ratchet.py::test_the_counted_workloads_equal_the_committed_baseline",
-    # Parses sweep_once's source; mutmut's copy renames and repeats the function.
-    "--deselect", "tests/unit/test_sweep_once_survivors.py::test_every_select_in_sweep_once_goes_through_current",
+    # Parses the sweep's source; mutmut's copy renames and repeats each function.
+    "--deselect", "tests/unit/test_sweep_once_survivors.py::test_every_select_in_the_sweep_goes_through_current",
 ]

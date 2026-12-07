@@ -44,6 +44,7 @@ from jobd.broker.jobinfo import _redact_env
 from jobd.broker.joblog import job_log_path
 from jobd.broker.scheduling import (
     _build_snapshots,
+    _current,
     _find_nonpreemptible_blocker,
     _find_preemptible_candidate,
 )
@@ -401,22 +402,6 @@ def _note_sweep_and_suppression(now: datetime) -> str | None:
                 "— the broker was not observing, so elapsed time proves nothing about workers"
             )
     return None
-
-
-def _current(stmt):
-    """`stmt`, set to load each row as committed NOW even if this session already
-    holds the object.
-
-    The sweep runs one session through several phases, and other requests commit
-    between them: a worker claims a job, a heartbeat lands. A plain re-select
-    returns the object an earlier phase loaded, attributes and all (the session's
-    identity map; it never expires here: expire_on_commit=False, and the guarded
-    writes are Core statements the ORM does not see). The 2026-12-05 case: a
-    scheduling-timeout CAS correctly lost to a claim, and the ASSIGNED phase then
-    read the job's pre-claim `worker=None` and orphaned a job a live worker was
-    starting. A guarded write protects the row it writes, not the decisions read
-    from stale copies, so every select in the sweep goes through here."""
-    return stmt.execution_options(populate_existing=True)
 
 
 def sweep_once(session_local, logs_dir: Path, wake_dispatchers: Callable[[], None]) -> None:

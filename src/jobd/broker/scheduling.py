@@ -13,6 +13,23 @@ from jobd.matcher import WorkerSnapshot, eligible_workers
 from jobd.models import JobRequires, JobState
 
 
+def _current(stmt):
+    """`stmt`, set to load each row as committed NOW even if this session already
+    holds the object.
+
+    The sweep runs one session through several phases, and other requests commit
+    between them: a worker claims a job, a heartbeat lands. A plain re-select
+    returns the object an earlier phase loaded, attributes and all (the session's
+    identity map; it never expires here: expire_on_commit=False, and the guarded
+    writes are Core statements the ORM does not see). The 2026-12-05 case: a
+    scheduling-timeout CAS correctly lost to a claim, and the ASSIGNED phase then
+    read the job's pre-claim `worker=None` and orphaned a job a live worker was
+    starting. A guarded write protects the row it writes, not the decisions read
+    from stale copies, so every select in the sweep goes through here, the probes
+    below included (they run in the sweep's session)."""
+    return stmt.execution_options(populate_existing=True)
+
+
 def _find_preemptible_candidate(
     elig: list[WorkerSnapshot],
     queued: Job,
@@ -34,18 +51,20 @@ def _find_preemptible_candidate(
         return None
     return (
         session.execute(
-            select(Job)
-            .where(
-                Job.worker.in_(hosts),
-                Job.state.in_([JobState.ASSIGNED.value, JobState.RUNNING.value]),
-                Job.preemptible.is_(True),
-                Job.priority < queued.priority,
-                Job.signal.is_(None),
-                Job.started_at.is_not(None),
-                Job.started_at <= cutoff,
+            _current(
+                select(Job)
+                .where(
+                    Job.worker.in_(hosts),
+                    Job.state.in_([JobState.ASSIGNED.value, JobState.RUNNING.value]),
+                    Job.preemptible.is_(True),
+                    Job.priority < queued.priority,
+                    Job.signal.is_(None),
+                    Job.started_at.is_not(None),
+                    Job.started_at <= cutoff,
+                )
+                .order_by(Job.priority.asc(), Job.started_at.asc())
+                .limit(1)
             )
-            .order_by(Job.priority.asc(), Job.started_at.asc())
-            .limit(1)
         )
         .scalars()
         .first()
@@ -61,10 +80,12 @@ def _find_nonpreemptible_blocker(elig: list[WorkerSnapshot], session) -> Job | N
     for ws in elig:
         running = (
             session.execute(
-                select(Job).where(
-                    Job.worker == ws.host,
-                    Job.state.in_([JobState.ASSIGNED.value, JobState.RUNNING.value]),
-                    Job.preemptible.is_(False),
+                _current(
+                    select(Job).where(
+                        Job.worker == ws.host,
+                        Job.state.in_([JobState.ASSIGNED.value, JobState.RUNNING.value]),
+                        Job.preemptible.is_(False),
+                    )
                 )
             )
             .scalars()
