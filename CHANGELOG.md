@@ -4,6 +4,13 @@ All notable changes to jobd. Format roughly follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.5.66] — 2026-12-06
+
+### Fixed
+
+- **A "blocked" queue warning names the host the blocking job is on now.** If a non-preemptible job moved to another worker during a sweep, the warning could name the worker the sweep had seen it on earlier. The sweep's preemption and blocker probes now read rows as committed at that moment, like the rest of the sweep.
+- **The submit help now says a `cuda-Ngb` tag reserves VRAM.** With no `vram_gb`, the tag is a request for N GB free, so the tag equal to a card's size never fits that card. The MCP server instructions said only that routing matches tags; they, the `needs` field of `jobd_submit` and `job submit --needs` now state the reservation and the fix (set `vram_gb`). Behavior is unchanged: 1,841 past jobs relied on a tag alone as their reservation.
+
 ## [0.5.65] — 2026-12-05
 
 ### Fixed
