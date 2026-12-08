@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import functools
 import hashlib
 import logging
 import os
@@ -55,13 +54,16 @@ except Exception:
 # is hung, nvmlInit() blocks, and importing this module (`jobd-worker --help`,
 # the test suite) must not block with it. None = not tried yet; the first
 # _nvml_ok() call tries once and keeps the answer, as the import-time call did.
+# The heartbeat thread and the main loop both probe on their first pass, so the
+# probes (this and _caps()) share one lock: one thread probes, the rest wait for
+# its answer, and the two probes never overlap, as they could not at import.
 _NVML_OK: bool | None = None
-_NVML_INIT_LOCK = threading.Lock()
+_PROBE_LOCK = threading.Lock()
 
 
 def _nvml_ok() -> bool:
     global _NVML_OK
-    with _NVML_INIT_LOCK:
+    with _PROBE_LOCK:
         if _NVML_OK is None:
             try:
                 pynvml.nvmlInit()
@@ -89,11 +91,16 @@ _COMPLETE_RETRY_CAP_S = 15  # every sleep after those
 # the worker slot forever (bare proc.wait() can block indefinitely).
 _POST_KILL_WAIT_S = 30
 
+_CAPS: Capabilities | None = None
 
-@functools.cache
+
 def _caps() -> Capabilities:
-    """This host's capabilities, detected on first use (detection probes NVML)."""
-    return _detect_caps()
+    """This host's capabilities, detected once, on first use (detection probes NVML)."""
+    global _CAPS
+    with _PROBE_LOCK:
+        if _CAPS is None:
+            _CAPS = _detect_caps()
+        return _CAPS
 
 
 # `tracked_pids` is mutated by job threads (add at dispatch, discard at

@@ -17,6 +17,7 @@ import os
 import subprocess
 import sys
 import textwrap
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -130,3 +131,43 @@ def test_a_set_flag_is_used_without_initializing(monkeypatch, flag):
     monkeypatch.setattr(job_worker, "_NVML_OK", flag)
     monkeypatch.setattr(job_worker, "pynvml", SimpleNamespace(nvmlInit=_must_not_init))
     assert job_worker._nvml_ok() is flag
+
+
+@pytest.mark.parametrize("probe", ["caps", "nvml"])
+def test_concurrent_first_calls_probe_once(monkeypatch, probe):
+    """The heartbeat thread and the main loop both probe on their first pass. The
+    first caller probes; the others wait for its answer instead of probing too
+    (a second, overlapping probe could disagree and its answer be the one kept)."""
+    from jobd.worker import job_worker
+
+    calls = []
+    overlapped = threading.Event()
+    answer = object() if probe == "caps" else None
+
+    def slow_probe():
+        calls.append(threading.get_ident())
+        if len(calls) == 1:
+            overlapped.wait(timeout=1.0)  # a second probe, if one runs, arrives meanwhile
+        else:
+            overlapped.set()
+        return answer
+
+    if probe == "caps":
+        monkeypatch.setattr(job_worker, "_CAPS", None)
+        monkeypatch.setattr(job_worker, "_detect_caps", slow_probe)
+        call, want = job_worker._caps, answer
+    else:
+        monkeypatch.setattr(job_worker, "_NVML_OK", None)
+        monkeypatch.setattr(job_worker, "pynvml", SimpleNamespace(nvmlInit=slow_probe))
+        call, want = job_worker._nvml_ok, True
+
+    results = []
+    threads = [threading.Thread(target=lambda: results.append(call())) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    assert not overlapped.is_set()
+    assert len(calls) == 1
+    # Positive control: every caller got the one probe's answer.
+    assert results == [want] * 4
