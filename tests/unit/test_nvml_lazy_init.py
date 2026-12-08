@@ -171,3 +171,39 @@ def test_concurrent_first_calls_probe_once(monkeypatch, probe):
     assert len(calls) == 1
     # Positive control: every caller got the one probe's answer.
     assert results == [want] * 4
+
+
+def test_the_two_probes_do_not_overlap_each_other(monkeypatch):
+    """One snapshot pass calls both `_caps()` and `_nvml_ok()`, so the heartbeat
+    thread can be in one while the main loop is in the other. While a capability
+    probe runs, an NVML init waits for it."""
+    from jobd.worker import job_worker
+
+    caps_in = threading.Event()
+    init_ran = threading.Event()
+    answer = object()
+    seen = {}
+
+    def slow_detect():
+        caps_in.set()
+        # True here means the init ran while capability detection was running.
+        seen["overlap"] = init_ran.wait(timeout=1.0)
+        return answer
+
+    monkeypatch.setattr(job_worker, "_CAPS", None)
+    monkeypatch.setattr(job_worker, "_NVML_OK", None)
+    monkeypatch.setattr(job_worker, "_detect_caps", slow_detect)
+    monkeypatch.setattr(job_worker, "pynvml", SimpleNamespace(nvmlInit=init_ran.set))
+
+    results = {}
+    a = threading.Thread(target=lambda: results.__setitem__("caps", job_worker._caps()))
+    b = threading.Thread(target=lambda: results.__setitem__("nvml", job_worker._nvml_ok()))
+    a.start()
+    assert caps_in.wait(timeout=10)
+    b.start()
+    a.join(timeout=10)
+    b.join(timeout=10)
+    assert seen["overlap"] is False
+    # Positive control: both probes ran and answered.
+    assert init_ran.is_set()
+    assert results == {"caps": answer, "nvml": True}
