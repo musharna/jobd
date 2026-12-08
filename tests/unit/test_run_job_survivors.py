@@ -27,6 +27,7 @@ CMD = ["python", "train.py"]
 SCOPE = "jobd-job-7.scope"
 SCOPE_PATH = Path("/sys/fs/cgroup/user.slice/jobd-job-7.scope")
 
+COMPLETED = {"exit_code": 0, "final_state": "state-for-rc-0"}
 FAILED_PAYLOAD = {
     "exit_code": None,
     "final_state": "failed",
@@ -132,7 +133,9 @@ class _FakeRun:
         self.harness.rec("reap", set(tracked))
 
     def final_state(self, rc):
-        return "completed" if rc == 0 else "failed"
+        # A marker, not the real mapping (signal handling lives in
+        # _WorkloadRun): it shows run_job passes rc in and posts what comes back.
+        return f"state-for-rc-{rc}"
 
     def cancel_kill_timers(self):
         self.harness.rec("cancel_timers", True)
@@ -178,6 +181,7 @@ def h(monkeypatch, tmp_path):
 
     def spawn(client, jid, full_cmd, cwd, env):
         h.rec("spawn", (jid, full_cmd, cwd))
+        h.rec("spawn_env", dict(env))
         return h.proc
 
     monkeypatch.setattr(jw, "_spawn_workload", spawn)
@@ -212,8 +216,9 @@ def _errors(caplog) -> list[str]:
 # --- the normal path -------------------------------------------------------
 
 
-def test_each_step_gets_this_jobs_id_cwd_and_command(h):
-    tracked: set[int] = set()
+def test_each_step_gets_this_jobs_id_cwd_and_command(h, tmp_path):
+    other_job_pid = 111
+    tracked: set[int] = {other_job_pid}
     jw.run_job(h.client, _job(), tracked)
 
     assert h.get("drain_refuse") == [JOB_ID]
@@ -221,10 +226,32 @@ def test_each_step_gets_this_jobs_id_cwd_and_command(h):
     assert h.get("launcher_admission") == [(JOB_ID, CMD, CWD)]
     assert h.get("wrap") == [(CMD, JOB_ID)]
     assert h.get("spawn") == [(JOB_ID, ["wrapped", *CMD], CWD)]
+    assert h.get("spawn_env") == [
+        {"JOBD_CHECKPOINT_GRACE_S": "60", "JOBD_CHECKPOINT_DIR": str(tmp_path)}
+    ]
     assert h.get("reg_pid") == [JOB_ID] and h.get("unreg_pid") == [JOB_ID]
     assert h.get("reg_hook") == [JOB_ID] and h.get("unreg_hook") == [JOB_ID]
-    assert h.get("complete") == [(h.client, JOB_ID, {"exit_code": 0, "final_state": "completed"})]
-    assert h.proc.pid not in tracked
+    assert h.get("complete") == [(h.client, JOB_ID, COMPLETED)]
+    # Its own pid is dropped before stragglers are reaped; other jobs' stay.
+    assert h.get("reap") == [{other_job_pid}]
+    assert tracked == {other_job_pid}
+
+
+def test_complete_carries_the_exit_code_and_the_runs_final_state(h):
+    h.rc = 3
+    jw.run_job(h.client, _job(), set())
+    assert h.get("complete") == [
+        (h.client, JOB_ID, {"exit_code": 3, "final_state": "state-for-rc-3"})
+    ]
+
+
+def test_a_jobs_checkpoint_grace_reaches_the_run_and_the_workload(h, tmp_path):
+    jw.run_job(h.client, _job(checkpoint_grace_s=30), set())
+    (run,) = h.get("run")
+    assert run["checkpoint_grace_s"] == 30
+    assert h.get("spawn_env") == [
+        {"JOBD_CHECKPOINT_GRACE_S": "30", "JOBD_CHECKPOINT_DIR": str(tmp_path)}
+    ]
 
 
 def test_started_is_posted_once_with_a_10s_timeout(h):
@@ -237,7 +264,7 @@ def test_a_failed_started_post_is_logged_and_the_job_still_runs(h, caplog):
     with caplog.at_level(logging.ERROR, logger="jobd.worker"):
         jw.run_job(h.client, _job(), set())
     assert _errors(caplog) == [f"/started POST error for job {JOB_ID}: broker away"]
-    assert h.get("complete") == [(h.client, JOB_ID, {"exit_code": 0, "final_state": "completed"})]
+    assert h.get("complete") == [(h.client, JOB_ID, COMPLETED)]
 
 
 def test_the_signal_poll_runs_on_a_daemon_thread(h):
