@@ -4,6 +4,12 @@ All notable changes to jobd. Format roughly follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.5.67] — 2026-12-08
+
+### Fixed
+
+- **`docs/configuration.md` gives the real `JOBD_DB_URL` default.** It still listed `sqlite:////app/data/jobd.db`, which is the Docker image's setting and stopped being the code default in 0.5.35; the default is `sqlite:///$XDG_DATA_HOME/jobd/jobd.db` (`~/.local/share/jobd/jobd.db` when `XDG_DATA_HOME` is unset). A test now holds the catalog, `jobd --help` and the broker's own defaults to one value.
+
 ## [0.5.66] — 2026-12-06
 
 ### Fixed
