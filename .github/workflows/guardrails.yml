@@ -467,7 +467,7 @@ jobs:
           body=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
             | jq -rs --arg m "$mark" '[.[][] | select(.user.login == "claude[bot]" or .user.login == "github-actions[bot]") | select(.body | contains($m))] | last | .body // ""')
           ack="gh label create review-ack --force -R $GITHUB_REPOSITORY && gh pr edit $PR --add-label review-ack -R $GITHUB_REPOSITORY && gh run rerun $GITHUB_RUN_ID --failed -R $GITHUB_REPOSITORY"
-          re='^([0-9]+) Important, [0-9]+ Nit, [0-9]+ Pre-existing\.'
+          re='^([0-9]+) Important, [0-9]+ Nits?, [0-9]+ Pre-existing\.'
           if [ "$REVIEW_RESULT" != "success" ]; then
             # Judged before the comment is read: a review job that did not end green did
             # not finish its own checks, whatever it managed to post.
