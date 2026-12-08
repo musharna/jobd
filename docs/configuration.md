@@ -18,7 +18,7 @@ Security-sensitive variables (`JOBD_API_TOKEN`, `JOBD_ALLOW_NO_AUTH`,
 | `JOBD_HOST` | `127.0.0.1` | Interface uvicorn binds to. Set to the tailscale IP in production; the deploy-lint keeps the committed compose value loopback/CGNAT-only. |
 | `JOBD_PORT` | `8765` | Port to bind. The CD scripts read it from `.env` so the health gate follows a non-default port. |
 | `JOBD_CONFIG_DIR` | `/app/config` | Directory holding `projects.yaml` / `profiles.yaml` / `classifier.yaml` (read-only mount in Docker). |
-| `JOBD_DB_URL` | `sqlite:////app/data/jobd.db` | SQLAlchemy URL for the jobd database. |
+| `JOBD_DB_URL` | `sqlite:///$XDG_DATA_HOME/jobd/jobd.db` | SQLAlchemy URL for the jobd database. With `XDG_DATA_HOME` unset, `~/.local/share/jobd/jobd.db`; the directory is created on boot. The Docker image sets `sqlite:////app/data/jobd.db`. |
 | `JOBD_DB_POOL_SIZE` | `20` | Engine connection-pool size (file-backed DBs only). |
 | `JOBD_DB_MAX_OVERFLOW` | `60` | Engine pool max-overflow (file-backed DBs only). |
 | `JOBD_LOGS_DIR` | `./logs` | Per-job stdout/stderr log directory; also holds `events.jsonl`. |
