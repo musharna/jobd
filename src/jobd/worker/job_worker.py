@@ -36,6 +36,7 @@ from jobd import procident as _procident
 from jobd import subreaper as _subreaper
 
 from . import adopt as _adopt
+from .capabilities import Capabilities
 from .capabilities import detect as _detect_caps
 
 # subreaper + cgroup_walk ship in the jobd package alongside this worker module,
@@ -46,11 +47,30 @@ _REAPER_OK = True
 
 try:
     import pynvml
-
-    pynvml.nvmlInit()
-    _NVML_OK = True
 except Exception:
-    _NVML_OK = False
+    pynvml = None
+
+# NVML is initialized on first use, not at import: on a host whose GPU driver
+# is hung, nvmlInit() blocks, and importing this module (`jobd-worker --help`,
+# the test suite) must not block with it. None = not tried yet; the first
+# _nvml_ok() call tries once and keeps the answer, as the import-time call did.
+# The heartbeat thread and the main loop both probe on their first pass, so the
+# probes (this and _caps()) share one lock: one thread probes, the rest wait for
+# its answer, and the two probes never overlap, as they could not at import.
+_NVML_OK: bool | None = None
+_PROBE_LOCK = threading.Lock()
+
+
+def _nvml_ok() -> bool:
+    global _NVML_OK
+    with _PROBE_LOCK:
+        if _NVML_OK is None:
+            try:
+                pynvml.nvmlInit()
+                _NVML_OK = True
+            except Exception:
+                _NVML_OK = False
+        return _NVML_OK
 
 
 HEARTBEAT_INTERVAL_S = 5.0
@@ -71,7 +91,17 @@ _COMPLETE_RETRY_CAP_S = 15  # every sleep after those
 # the worker slot forever (bare proc.wait() can block indefinitely).
 _POST_KILL_WAIT_S = 30
 
-_CAPS = _detect_caps()
+_CAPS: Capabilities | None = None
+
+
+def _caps() -> Capabilities:
+    """This host's capabilities, detected once, on first use (detection probes NVML)."""
+    global _CAPS
+    with _PROBE_LOCK:
+        if _CAPS is None:
+            _CAPS = _detect_caps()
+        return _CAPS
+
 
 # `tracked_pids` is mutated by job threads (add at dispatch, discard at
 # finalize) while the heartbeat thread snapshots it for NVML foreign-VRAM
@@ -692,7 +722,7 @@ def hostname() -> str:
 
 def nvidia_processes() -> list[tuple[int, int]]:
     """Return [(pid, MiB)] for all CUDA processes."""
-    if not _NVML_OK:
+    if not _nvml_ok():
         return []
     out: list[tuple[int, int]] = []
     for i in range(pynvml.nvmlDeviceGetCount()):
@@ -707,7 +737,7 @@ def nvidia_processes() -> list[tuple[int, int]]:
 
 
 def nvidia_free_vram_gb() -> float:
-    if not _NVML_OK:
+    if not _nvml_ok():
         return 0.0
     try:
         handle = pynvml.nvmlDeviceGetHandleByIndex(0)
@@ -756,7 +786,7 @@ def gpu_admission_check(required_gb: float, tracked_pids: set[int]) -> dict:
     Returns blocked=False when NVML isn't available or required_gb<=0
     (non-GPU jobs don't need this gate).
     """
-    if not _NVML_OK or required_gb <= 0:
+    if not _nvml_ok() or required_gb <= 0:
         return {
             "blocked": False,
             "required_gb": float(required_gb),
@@ -836,7 +866,7 @@ def effective_vram_request_gb_from_job(job: dict) -> float:
 
 
 def _configured_aliases() -> list[str]:
-    base = ["any", "any-gpu"] if _NVML_OK else ["any"]
+    base = ["any", "any-gpu"] if _nvml_ok() else ["any"]
     extra = os.environ.get("JOBD_WORKER_ALIASES", "")
     for name in (n.strip() for n in extra.split(",")):
         if name and name not in base:
@@ -920,10 +950,10 @@ def resource_snapshot(tracked_pids: set[int]) -> dict:
         "free_ram_gb": free_ram,
         "idle_cpus": idle_cpus,
         "host_aliases": _configured_aliases(),
-        "arch": _CAPS.arch,
-        "os": _CAPS.os,
-        "gpu": _CAPS.gpu,
-        "tags": [*_CAPS.tags, *_adopt_tags()],
+        "arch": _caps().arch,
+        "os": _caps().os,
+        "gpu": _caps().gpu,
+        "tags": [*_caps().tags, *_adopt_tags()],
         "mount_roots": _detect_mount_roots(),
         "max_concurrent": _max_concurrent_jobs(),
         "running": _running_count(),
