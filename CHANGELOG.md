@@ -4,6 +4,12 @@ All notable changes to jobd. Format roughly follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.5.68] — 2026-12-08
+
+### Fixed
+
+- **Importing the worker no longer waits on the GPU driver.** `jobd.worker.job_worker` called `nvmlInit()` and ran capability detection (which also calls it) at import, so on a host whose GPU driver was hung, `jobd-worker --help`, anything that imported the worker, and the test suite hung with it. NVML is now initialized, and capabilities detected, on first use; the worker's answers (GPU or not, aliases, tags) are unchanged.
+
 ## [0.5.67] — 2026-12-08
 
 ### Fixed
