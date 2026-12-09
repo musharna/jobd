@@ -35,7 +35,6 @@ from typing import Any
 
 from fastapi import HTTPException
 from sqlalchemy import select
-from sqlalchemy.orm.exc import ObjectDeletedError
 
 from jobd.arrays import index_subs, render_cmd, render_env, sweep_member_subs
 from jobd.broker.constants import _FAILED_SIDE_TERMINAL
@@ -312,31 +311,31 @@ def submit_job(
         toctou_sweeps: list[tuple[int, str, list[tuple[int, str]]]] = []
         if req.depends_on and not req.depends_on_any_exit:
             for dep_id in dict.fromkeys(req.depends_on):
-                parent = session.get(Job, dep_id)
-                if parent is None:
-                    continue
-                # The failed-side reject loop above already loaded this
-                # parent into the identity map with its pre-race state. With
+                # The failed-side reject loop above may have left this parent
+                # in the identity map with its pre-race state. With
                 # expire_on_commit=False the intervening commit did NOT
-                # refresh it, so session.get() returns the SAME cached object
-                # and the cascade gate (state.py: `parent.state not in
+                # refresh it, so a plain session.get() returns that copy and
+                # the cascade gate (state.py: `parent.state not in
                 # _FAILED_SIDE_TERMINAL`) would read the stale non-terminal
                 # state — making this whole sweep a no-op and reopening the
-                # exact strand H-1 closes. Refresh from the DB so the
-                # re-check sees a parent that reached a failed-side terminal
-                # during the submit window (matches the session.refresh(job)
-                # idiom every other _cascade_on_parent_terminal caller uses).
-                try:
-                    session.refresh(parent)
-                except ObjectDeletedError:
-                    # Parent pruned between commit and re-check; nothing to
-                    # cascade from.
+                # exact strand H-1 closes. populate_existing reads the row
+                # again either way, and returns None when retention pruned the
+                # parent meanwhile: nothing to cascade from. (session.refresh()
+                # raises InvalidRequestError for a deleted row, which answered
+                # 500 for a child already committed and swept no later parent.)
+                parent = session.get(Job, dep_id, populate_existing=True)
+                if parent is None:
                     continue
                 swept = _cascade_on_parent_terminal(session, parent)
                 if swept:
                     toctou_sweeps.append((parent.id, parent.state, swept))
             if toctou_sweeps:
                 session.commit()
+                # The cascade cancels with a table-level CAS, not through the
+                # ORM, and expire_on_commit=False kept every object as it was
+                # read: members[0] still says QUEUED, and the response below is
+                # built from it. Expire them so it reads the committed rows.
+                session.expire_all()
 
         # Emit events from captured scalars (no post-commit ORM reload per
         # member — every member shares project/priority/host_pin/warning).
