@@ -1,5 +1,6 @@
 """A relative window ('24h', '7d', '2w') too large for a datetime is the caller's
 error at every entry point that takes one, not an uncaught exception (issue #195).
+So is a count or unit that is not a window's, at relative_window itself (#212).
 
 Each test pairs the refusal with a window that still works, on the same path.
 """
@@ -8,12 +9,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import unicodedata
 from datetime import UTC, datetime, timedelta
 
 import pytest
 import respx
 import typer
 from httpx import Response
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from mcp.client import Client
 from typer.testing import CliRunner
 
@@ -38,6 +42,63 @@ def test_the_bound_is_the_earliest_datetime_exactly():
         relative_window(str(DAYS_TO_YEAR_1 + 1), "d", NOW)
     with pytest.raises(ValueError, match="must be positive"):
         relative_window("0", "w", NOW)
+
+
+# The three callers' regexes pass only (\d+)([hdw]), so none of these reaches
+# relative_window through the CLI, the MCP tools or the broker today; the
+# docstring's ValueError contract must hold for any str all the same (#212).
+NOT_A_WINDOW = "must be digits followed by h, d or w"
+
+
+@pytest.mark.parametrize("unit", ["", "m", "H", "hours", "h ", "\uff48"])
+def test_a_unit_other_than_h_d_or_w_is_a_value_error(unit):
+    # "" is the issue's repro; then minutes, the wrong case, a word, a trailing
+    # space, and a fullwidth h. Each raised a bare KeyError.
+    assert relative_window("1", "w", NOW) == timedelta(weeks=1)
+    with pytest.raises(ValueError, match=f"^{NOT_A_WINDOW}$"):
+        relative_window("1", unit, NOW)
+
+
+@pytest.mark.parametrize("count", ["", "abc", "1.5", "1e3", "\u00b2"])
+def test_a_count_that_is_not_digits_is_not_reported_as_too_large(count):
+    # int() refuses each of these, and the refusal was read as "more digits
+    # than int() converts": "must not reach back before year 1". "²" is a digit
+    # to str.isdigit() but not one int() reads.
+    assert relative_window("7", "d", NOW) == timedelta(days=7)
+    with pytest.raises(ValueError, match=f"^{NOT_A_WINDOW}$"):
+        relative_window(count, "d", NOW)
+
+
+@pytest.mark.parametrize("count", [" 1", "1 ", "+1", "1_0"])
+def test_digits_means_decimal_digits_only(count):
+    # int() reads these as numbers, so they were accepted; the docstring and
+    # the callers' \d+ say digits. \d and int() both read any Unicode decimal
+    # digit, and so must this: Arabic-Indic three, fullwidth twenty-four.
+    assert relative_window("\u0663", "d", NOW) == timedelta(days=3)
+    assert relative_window("\uff12\uff14", "h", NOW) == timedelta(hours=24)
+    with pytest.raises(ValueError, match=f"^{NOT_A_WINDOW}$"):
+        relative_window(count, "h", NOW)
+
+
+@settings(max_examples=500, deadline=None)
+@given(
+    count=st.one_of(st.text(), st.text(st.characters(categories=["Nd"]), min_size=1)),
+    unit=st.one_of(st.text(max_size=2), st.sampled_from(["h", "d", "w"])),
+)
+def test_any_str_gives_a_window_or_a_value_error_with_its_real_reason(count, unit):
+    shaped = count.isdecimal() and unit in ("h", "d", "w")
+    try:
+        delta = relative_window(count, unit, NOW)
+    except ValueError as e:
+        if not shaped:
+            reason = NOT_A_WINDOW
+        elif all(unicodedata.decimal(c) == 0 for c in count):
+            reason = "must be positive"
+        else:
+            reason = "must not reach back before year 1"
+        assert str(e) == reason, (count, unit)
+    else:
+        assert shaped and timedelta(0) < delta <= timedelta(days=DAYS_TO_YEAR_1), (count, unit)
 
 
 @pytest.mark.parametrize("window", TOO_LARGE)
