@@ -197,6 +197,7 @@ def test_run_job_cancels_kill_timer_on_exit(monkeypatch, tmp_path, caplog):
     """Integration-ish: a cancel signal schedules a kill Timer; once the
     process exits, run_job cancels it so the timer thread does not linger."""
     captured_timers: list[threading.Timer] = []
+    timer_started = threading.Event()
 
     real_timer = threading.Timer
 
@@ -205,14 +206,23 @@ def test_run_job_cancels_kill_timer_on_exit(monkeypatch, tmp_path, caplog):
             super().__init__(interval, function, *a, **k)
             captured_timers.append(self)
 
+        def start(self):
+            super().start()
+            timer_started.set()
+
     monkeypatch.setattr(job_worker.threading, "Timer", _RecordingTimer)
 
     # Fake proc: stdout yields one chunk then EOF; wait returns immediately.
+    # EOF waits until poll_signals has started the kill timer: without that, the
+    # run could end before the cancel landed (1 of 300 runs) and the loop below
+    # had no timer to check.
     class _FakeStdout:
         def __init__(self):
             self._chunks = [b"hello\n", b""]
 
         def read(self, _n):
+            if len(self._chunks) == 1:
+                timer_started.wait(timeout=10)
             return self._chunks.pop(0)
 
         def close(self):
@@ -263,11 +273,10 @@ def test_run_job_cancels_kill_timer_on_exit(monkeypatch, tmp_path, caplog):
     }
     tracked: set[int] = set()
 
-    # Give the signal thread a beat to land the cancel + schedule the timer
-    # before stdout EOF lets run_job proceed to wait().
     job_worker.run_job(client, job, tracked)
 
-    # Whatever timers were scheduled must have been cancelled by run_job.
+    # The cancel armed exactly one kill timer, and run_job cancelled it.
+    assert len(captured_timers) == 1
     # `finished` is the cancel itself; the thread exits a moment after it, so
     # checking is_alive() without the join flaked under load (31 of 300 runs).
     for t in captured_timers:
