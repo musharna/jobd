@@ -108,10 +108,16 @@ def watch(
     fd = _open_pidfd(pid) if use_pidfd else None
     try:
         _verify(pid, start_ticks)
+        # poll, not select: select refuses an fd numbered FD_SETSIZE (1024) or
+        # higher, and a worker holding that many files open is handed one.
+        pidfd_poll = None
+        if fd is not None:
+            pidfd_poll = select.poll()
+            pidfd_poll.register(fd, select.POLLIN)
 
         def exited(wait_s: float) -> bool:
-            if fd is not None:
-                return bool(select.select([fd], [], [], wait_s)[0])
+            if pidfd_poll is not None:
+                return bool(pidfd_poll.poll(wait_s * 1000))
             if not procident.is_same_live_process(pid, start_ticks):
                 return True
             stop.wait(wait_s)
