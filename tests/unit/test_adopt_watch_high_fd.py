@@ -18,6 +18,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Iterator
 
 import pytest
@@ -31,6 +32,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 FD_SETSIZE = 1024  # the bound select.select checks every fd against
+INTERVAL_S = 0.05
 
 
 @contextlib.contextmanager
@@ -71,14 +73,20 @@ def pidfds(monkeypatch: pytest.MonkeyPatch) -> list[int | None]:
     return opened
 
 
-def _watch_to_a_cancel(proc: subprocess.Popen) -> tuple[adopt.AdoptOutcome | None, list]:
-    """Watch `proc` as the worker does, the broker asking for a cancel on the
-    first poll; return the outcome and what `proc.poll()` read at each poll."""
+def _watch_to_a_cancel(proc: subprocess.Popen) -> tuple[adopt.AdoptOutcome | None, list, list]:
+    """Watch `proc` as the worker does, the broker answering no signal to the
+    first two polls and a cancel to the third. Return the outcome, what
+    `proc.poll()` read at each poll, and how long the wait before each poll took."""
     polled: list[int | None] = []
+    waited: list[float] = []
+    last = time.monotonic()
 
-    def poll_signal() -> str:
+    def poll_signal() -> str | None:
+        nonlocal last
+        waited.append(time.monotonic() - last)
+        last = time.monotonic()
         polled.append(proc.poll())
-        return "cancel"
+        return "cancel" if len(polled) == 3 else None
 
     outcome = adopt.watch(
         proc.pid,
@@ -86,9 +94,9 @@ def _watch_to_a_cancel(proc: subprocess.Popen) -> tuple[adopt.AdoptOutcome | Non
         poll_signal=poll_signal,
         stop=threading.Event(),
         grace_s=30.0,
-        interval_s=0.05,
+        interval_s=INTERVAL_S,
     )
-    return outcome, polled
+    return outcome, polled, waited
 
 
 def test_a_pidfd_numbered_past_fd_setsize_is_watched_to_its_cancel(pidfds):
@@ -97,15 +105,20 @@ def test_a_pidfd_numbered_past_fd_setsize_is_watched_to_its_cancel(pidfds):
     try:
         # positive control: the same watch with no fds held by this test
         procs.append(_spawn_sleep())
-        assert _watch_to_a_cancel(procs[0]) == (cancelled, [None])
+        outcome, polled, waited = _watch_to_a_cancel(procs[0])
+        assert (outcome, polled) == (cancelled, [None, None, None])
         assert procs[0].wait(timeout=10) == -signal.SIGTERM
+        assert min(waited) >= INTERVAL_S * 0.9, waited
 
-        # one wait timed out on the live process, the poll asked, SIGTERM went
-        # through the pidfd and the next wait saw the exit
+        # three waits ran their interval out on the live process (a lower bound
+        # only: a slow host lengthens them), the third poll asked for the cancel,
+        # SIGTERM went through the pidfd and the next wait saw the exit
         procs.append(_spawn_sleep())
         with _every_fd_below_fd_setsize_taken():
-            assert _watch_to_a_cancel(procs[1]) == (cancelled, [None])
+            outcome, polled, waited = _watch_to_a_cancel(procs[1])
+        assert (outcome, polled) == (cancelled, [None, None, None])
         assert procs[1].wait(timeout=10) == -signal.SIGTERM
+        assert min(waited) >= INTERVAL_S * 0.9, waited
         assert len(pidfds) == 2 and pidfds[1] is not None and pidfds[1] >= FD_SETSIZE, pidfds
     finally:
         for proc in procs:
