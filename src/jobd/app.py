@@ -21,6 +21,7 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI
 from sqlalchemy import create_engine, event
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
 from jobd import __version__
@@ -126,13 +127,28 @@ def build_app(
     # dispatch scan). Past 15 concurrent DB-touching requests the surplus threads
     # block on pool checkout for up to pool_timeout (30s) — a hard cliff reached
     # exactly when the dispatch fan-out wakes every parked worker at once. Size
-    # the pool above both ceilings. (In-memory SQLite uses SingletonThreadPool,
-    # which takes neither argument.)
-    engine_kwargs: dict = {"future": True}
-    if ":memory:" not in db_url:
-        engine_kwargs["pool_size"] = int(os.environ.get("JOBD_DB_POOL_SIZE", "20"))
-        engine_kwargs["max_overflow"] = int(os.environ.get("JOBD_DB_MAX_OVERFLOW", "60"))
-    engine = create_engine(db_url, **engine_kwargs)
+    # the pool above both ceilings.
+    #
+    # An in-memory SQLite database cannot be served: SQLAlchemy gives each
+    # thread a connection, and so a database, of its own (SingletonThreadPool,
+    # which takes neither pool argument), and the tables init_db creates here
+    # are missing from every request thread's. Refuse the URLs SQLAlchemy
+    # gives that pool, by its own test (pysqlite's _is_url_file_db).
+    url = make_url(db_url)
+    if url.get_backend_name() == "sqlite" and (
+        not url.database or url.database == ":memory:" or url.query.get("mode") == "memory"
+    ):
+        raise ValueError(
+            f"{db_url!r} is an in-memory SQLite database, which jobd cannot keep its jobs in. "
+            "Point JOBD_DB_URL at a file, e.g. sqlite:///$HOME/.local/share/jobd/jobd.db, "
+            "or unset it for the default."
+        )
+    engine = create_engine(
+        db_url,
+        future=True,
+        pool_size=int(os.environ.get("JOBD_DB_POOL_SIZE", "20")),
+        max_overflow=int(os.environ.get("JOBD_DB_MAX_OVERFLOW", "60")),
+    )
 
     # SQLite tuning: WAL lets the broker's readers (CLI/MCP polls, ETA queries)
     # proceed concurrently with worker writes instead of blocking on a single
