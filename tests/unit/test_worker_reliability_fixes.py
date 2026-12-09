@@ -177,9 +177,17 @@ def test_cancel_pending_kill_timers_cancels_all():
         t.start()
     lock = threading.Lock()
 
+    started = list(timers)
+
     job_worker._cancel_kill_timers(timers, lock)
 
-    for t in timers:
+    # Check the copy: the helper drains `timers`, so looping over it checked nothing.
+    assert len(started) == 2
+    for t in started:
+        # cancel() sets `finished` at once; the timer thread sees it and exits a
+        # moment later, so is_alive() straight after cancel() races that exit.
+        assert t.finished.is_set()
+        t.join(timeout=5)
         assert not t.is_alive()
     # list is drained
     assert timers == []
@@ -260,7 +268,11 @@ def test_run_job_cancels_kill_timer_on_exit(monkeypatch, tmp_path, caplog):
     job_worker.run_job(client, job, tracked)
 
     # Whatever timers were scheduled must have been cancelled by run_job.
+    # `finished` is the cancel itself; the thread exits a moment after it, so
+    # checking is_alive() without the join flaked under load (31 of 300 runs).
     for t in captured_timers:
+        assert t.finished.is_set()
+        t.join(timeout=5)
         assert not t.is_alive()
     # The run reached its terminal post cleanly. A fake response without a real
     # status_code made /complete raise, and run_job swallowed it (PR #194 review).
