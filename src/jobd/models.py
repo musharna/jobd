@@ -282,7 +282,7 @@ class JobInfo(BaseModel):
     checkpoint_grace_s: int | None = None
     scheduling_timeout_s: int | None = None
     # Retries consumed so far / allowed; not_before is set while a retry waits
-    # out its delay.
+    # out its delay, and only while the job is queued.
     attempt: int = 0
     max_retries: int = 0
     retry_delay_s: int = 0
@@ -314,7 +314,7 @@ class JobInfo(BaseModel):
     eta_clipped: bool = False
     submitted_via: Literal["cli", "mcp"] | None = None
 
-    @field_serializer("submitted_at", "started_at", "finished_at", when_used="always")
+    @field_serializer("submitted_at", "started_at", "finished_at", "not_before", when_used="always")
     def _ser_dt(self, v: datetime | None) -> str | None:
         return _as_utc_iso(v)
 

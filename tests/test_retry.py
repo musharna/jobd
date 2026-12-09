@@ -151,6 +151,56 @@ def test_retry_delay_holds_the_job_back(client, app):
     assert (again["id"], again["not_before"]) == (jid, None)
 
 
+def test_a_held_retry_gives_its_time_with_the_utc_offset(client):
+    # Like submitted_at: `job status` printed the hold as a bare
+    # "2026-12-09T10:12:18", which reads as local time.
+    jid = submit(client, max_retries=1, retry_delay_s=600)
+    claim(client)
+    before = datetime.now(UTC)
+    job = complete(client, jid, exit_code=1)
+    not_before = datetime.fromisoformat(job["not_before"])
+    assert not_before.utcoffset() == timedelta(0), job["not_before"]
+    assert timedelta(seconds=595) < not_before - before < timedelta(seconds=605)
+    assert datetime.fromisoformat(job["submitted_at"]).utcoffset() == timedelta(0)
+
+
+def _retries_line(job: dict) -> str:
+    """The retry line `job status` prints for this job."""
+    from job_cli.cli import _render_status
+
+    [line] = [ln for ln in _render_status(job).splitlines() if ln.startswith("  retries")]
+    return line
+
+
+@pytest.mark.parametrize("leave", ["cancel", "scheduling_timeout"])
+def test_a_job_that_leaves_the_queue_during_its_retry_delay_has_no_next_attempt(client, app, leave):
+    """Only a claim cleared the hold, so a job cancelled or timed out while it
+    waited kept reporting it, and `job status` promised it a next attempt."""
+    from jobd.db import Job
+
+    jid = submit(client, max_retries=2, retry_delay_s=600, scheduling_timeout_s=60)
+    claim(client)
+    held = complete(client, jid, exit_code=1)
+    # While it waits, the hold is reported and `job status` says until when.
+    assert (held["state"], held["attempt"]) == ("queued", 1)
+    assert _retries_line(held) == (
+        f"  retries  =1/2 used  next attempt not before {held['not_before']}"
+    )
+    if leave == "cancel":
+        assert client.post(f"/jobs/{jid}/cancel").status_code == 200
+    else:
+        # The hold has passed and no worker took the job: its queue clock runs out.
+        with app.state.SessionLocal() as s:
+            row = s.get(Job, jid)
+            row.not_before = row.last_enqueued_at = datetime.now(UTC) - timedelta(seconds=120)
+            s.commit()
+        app.state.sweep_once()
+    job = client.get(f"/jobs/{jid}").json()
+    final = "cancelled" if leave == "cancel" else "scheduling_timeout"
+    assert (job["state"], job["attempt"], job["not_before"]) == (final, 1, None)
+    assert _retries_line(job) == "  retries  =1/2 used"
+
+
 def test_cancel_pending_at_failure_wins_over_the_retry(client_logs):
     client, logs = client_logs
     jid = submit(client, max_retries=3)
