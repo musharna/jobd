@@ -49,11 +49,13 @@ provides a helper:
 ```python
 from jobd.client import install_preemption_handler
 
+
 def checkpoint(time_remaining: float) -> None:
     """Save model + optimizer state somewhere durable.
     `time_remaining` is seconds until SIGKILL — you can use it to
     self-cap a slow checkpoint."""
     save_checkpoint(model, optimizer, path=ckpt_path)
+
 
 install_preemption_handler(checkpoint)
 # ... start training ...
@@ -146,11 +148,13 @@ from jobd.client import install_preemption_handler
 
 ckpt_dir = Path(os.environ["JOBD_CHECKPOINT_DIR"])
 
+
 def checkpoint(time_remaining: float) -> None:
     torch.save(
         {"model": model.state_dict(), "optimizer": opt.state_dict(), "step": step},
         ckpt_dir / "latest.pt",
     )
+
 
 install_preemption_handler(checkpoint)
 ```

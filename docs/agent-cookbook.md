@@ -57,6 +57,7 @@ The contract:
 
    ```python
    from jobd.client import install_preemption_handler
+
    install_preemption_handler(lambda remaining: save_checkpoint(ckpt_dir))
    ```
 
