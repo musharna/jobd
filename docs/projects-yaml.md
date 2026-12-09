@@ -225,15 +225,17 @@ In `config.py`, replace the current `dict[str, int]` loaded by
 ```python
 # src/jobd/config.py
 
+
 @dataclass
 class ProjectDefaults:
     max_wall_s: int | None = None
     idle_timeout_s: int | None = None
-    host_pin: str | None = None          # None means "do not override"
+    host_pin: str | None = None  # None means "do not override"
     requires: JobRequires | None = None
-    preemptible: bool | None = None      # None means "do not override"
+    preemptible: bool | None = None  # None means "do not override"
     priority: int | None = None
     escalate_to_arc: bool = False
+
 
 @dataclass
 class ProjectEntry:
@@ -390,6 +392,7 @@ Returns a `ResolvedConfig` model (new, in `models.py`):
 class FieldResolution(BaseModel):
     value: Any
     source: Literal["cli", "project_default", "profile", "global"]
+
 
 class ResolvedConfig(BaseModel):
     project: str
