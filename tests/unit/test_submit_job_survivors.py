@@ -912,6 +912,45 @@ def test_a_parent_pruned_mid_submit_does_not_end_the_sweep(client, logs_dir, mon
 
 
 @pytest.mark.parametrize(
+    ("fails", "state"),
+    [(False, "queued"), (True, "cancelled")],
+    ids=["its-only-parent", "named-around-a-failed-parent"],
+)
+def test_a_parent_pruned_mid_submit_that_the_session_still_holds(
+    client, logs_dir, monkeypatch, fails, state
+):
+    """The reject loop leaves the last parent it read in the session. When
+    retention pruned that row mid-submit, the sweep's session.refresh() raised
+    InvalidRequestError (it caught ObjectDeletedError): /submit answered 500
+    for a child it had committed, wrote no job_submitted, and swept no parent
+    after it, so a child of a parent that failed meanwhile stayed QUEUED for
+    good. A pruned parent counts as satisfied. The same parent before the
+    prune is the positive control."""
+    old = _completed_long_ago(client)
+    doomed = client.post("/submit", json=_plain()).json()["id"]
+    control = client.post("/submit", json=_plain(depends_on=[old]))
+    assert control.status_code == 200, control.text
+    assert control.json()["state"] == "queued"
+    depends_on = [old, doomed, old] if fails else [old]
+    states = {doomed: "failed"} if fails else {}
+    before = _mark(logs_dir)
+    fired = _mid_submit(client, monkeypatch, states, prune=True)
+
+    r = client.post("/submit", json=_plain(depends_on=depends_on))
+
+    assert fired == [states, 1]
+    assert r.status_code == 200, r.text
+    info = r.json()
+    assert (info["state"], info["depends_on"]) == (state, depends_on)
+    assert info == client.get(f"/jobs/{info['id']}").json()
+    assert _events(logs_dir, before) == [
+        PRUNED_ONE,
+        _submitted(info["id"], "project-a", priority=55),
+        *([_cascaded(info["id"], doomed)] if fails else []),
+    ]
+
+
+@pytest.mark.parametrize(
     ("state", "any_exit"),
     [("completed", False), ("failed", True)],
     ids=["parent-completed", "any-exit-child"],
