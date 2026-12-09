@@ -177,9 +177,17 @@ def test_cancel_pending_kill_timers_cancels_all():
         t.start()
     lock = threading.Lock()
 
+    started = list(timers)
+
     job_worker._cancel_kill_timers(timers, lock)
 
-    for t in timers:
+    # Check the copy: the helper drains `timers`, so looping over it checked nothing.
+    assert len(started) == 2
+    for t in started:
+        # cancel() sets `finished` at once; the timer thread sees it and exits a
+        # moment later, so is_alive() straight after cancel() races that exit.
+        assert t.finished.is_set()
+        t.join(timeout=5)
         assert not t.is_alive()
     # list is drained
     assert timers == []
@@ -189,6 +197,7 @@ def test_run_job_cancels_kill_timer_on_exit(monkeypatch, tmp_path, caplog):
     """Integration-ish: a cancel signal schedules a kill Timer; once the
     process exits, run_job cancels it so the timer thread does not linger."""
     captured_timers: list[threading.Timer] = []
+    timer_started = threading.Event()
 
     real_timer = threading.Timer
 
@@ -197,14 +206,23 @@ def test_run_job_cancels_kill_timer_on_exit(monkeypatch, tmp_path, caplog):
             super().__init__(interval, function, *a, **k)
             captured_timers.append(self)
 
+        def start(self):
+            super().start()
+            timer_started.set()
+
     monkeypatch.setattr(job_worker.threading, "Timer", _RecordingTimer)
 
     # Fake proc: stdout yields one chunk then EOF; wait returns immediately.
+    # EOF waits until poll_signals has started the kill timer: without that, the
+    # run could end before the cancel landed (1 of 300 runs) and the loop below
+    # had no timer to check.
     class _FakeStdout:
         def __init__(self):
             self._chunks = [b"hello\n", b""]
 
         def read(self, _n):
+            if len(self._chunks) == 1:
+                timer_started.wait(timeout=10)
             return self._chunks.pop(0)
 
         def close(self):
@@ -255,12 +273,15 @@ def test_run_job_cancels_kill_timer_on_exit(monkeypatch, tmp_path, caplog):
     }
     tracked: set[int] = set()
 
-    # Give the signal thread a beat to land the cancel + schedule the timer
-    # before stdout EOF lets run_job proceed to wait().
     job_worker.run_job(client, job, tracked)
 
-    # Whatever timers were scheduled must have been cancelled by run_job.
+    # The cancel armed exactly one kill timer, and run_job cancelled it.
+    assert len(captured_timers) == 1
+    # `finished` is the cancel itself; the thread exits a moment after it, so
+    # checking is_alive() without the join flaked under load (31 of 300 runs).
     for t in captured_timers:
+        assert t.finished.is_set()
+        t.join(timeout=5)
         assert not t.is_alive()
     # The run reached its terminal post cleanly. A fake response without a real
     # status_code made /complete raise, and run_job swallowed it (PR #194 review).
