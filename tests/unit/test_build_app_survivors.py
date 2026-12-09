@@ -222,6 +222,29 @@ def test_the_pool_size_and_overflow_follow_their_environment_variables(
     assert app.state.engine.pool.size() == 7
 
 
+@pytest.mark.parametrize(
+    "db_url",
+    ["sqlite://", "sqlite:///", "sqlite:///:memory:", "sqlite:///file:jobd?mode=memory&uri=true"],
+)
+def test_an_in_memory_database_is_refused_and_a_file_database_serves(tmp_path, config, db_url):
+    # SQLAlchemy gives each thread its own in-memory database, so ":memory:"
+    # built a broker whose every request failed with "no such table", and the
+    # other spellings died on the pool arguments with a TypeError.
+    with pytest.raises(ValueError) as refused:
+        build_app(db_url=db_url, logs_path=tmp_path / "logs", **config)
+    assert str(refused.value) == (
+        f"{db_url!r} is an in-memory SQLite database, which jobd cannot keep its jobs in. "
+        "Point JOBD_DB_URL at a file, e.g. sqlite:///$HOME/.local/share/jobd/jobd.db, "
+        "or unset it for the default."
+    )
+
+    # A file database, read from the request threads, holds what was sent.
+    app = build_app(db_url=f"sqlite:///{tmp_path}/jobd.db", logs_path=tmp_path / "logs", **config)
+    client = TestClient(app)
+    job_id = _submit(client)
+    assert client.get(f"/jobs/{job_id}").json()["state"] == "queued"
+
+
 def test_every_sqlite_connection_runs_in_wal_with_a_busy_timeout(tmp_path, config):
     app = build_app(db_url=f"sqlite:///{tmp_path}/jobd.db", logs_path=tmp_path / "logs", **config)
 
