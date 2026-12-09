@@ -1,5 +1,7 @@
 """Tests for jobd Pydantic models."""
 
+import typing
+
 import pytest
 from pydantic import ValidationError
 
@@ -151,3 +153,68 @@ def test_jobinfo_aware_datetime_preserves_offset():
     assert data["submitted_at"].endswith("+00:00")
     assert data["started_at"].endswith("+00:00")
     assert data["finished_at"].endswith("+00:00")
+
+
+def _datetime_fields(model) -> set[str]:
+    from datetime import datetime
+
+    return {
+        name
+        for name, f in model.model_fields.items()
+        if f.annotation is datetime or datetime in typing.get_args(f.annotation)
+    }
+
+
+@pytest.mark.parametrize(
+    ("model", "known", "base"),
+    [
+        (
+            "JobInfo",
+            {"submitted_at", "started_at", "finished_at", "not_before"},
+            dict(
+                id=1,
+                project="p",
+                profile=None,
+                host_pin="any",
+                priority=50,
+                state=JobState.QUEUED,
+                cmd=["true"],
+                cwd="/tmp",
+                preemptible=False,
+                worker=None,
+                exit_code=None,
+            ),
+        ),
+        (
+            "WorkerInfo",
+            {"last_heartbeat"},
+            dict(
+                host="w1",
+                host_aliases=[],
+                state="online",
+                free_vram_gb=0,
+                free_ram_gb=8,
+                idle_cpus=4,
+                arch="x86_64",
+                os="linux",
+                gpu=False,
+                tags=[],
+            ),
+        ),
+    ],
+    ids=["JobInfo", "WorkerInfo"],
+)
+def test_every_api_timestamp_is_sent_with_its_utc_offset(model, known, base):
+    """Each datetime field is found from the model, so a new one cannot be left
+    out of the UTC serializer: `not_before`, added after the first three, was,
+    and went out as a bare time that reads as local."""
+    from datetime import datetime
+
+    from jobd import models
+
+    cls = getattr(models, model)
+    fields = _datetime_fields(cls)
+    assert fields >= known  # the lookup finds the fields we know of
+    naive = datetime(2026, 4, 21, 14, 3, 13)  # as read back from the DateTime column
+    data = cls(**base, **dict.fromkeys(fields, naive)).model_dump(mode="json")
+    assert {f: data[f] for f in fields} == dict.fromkeys(fields, "2026-04-21T14:03:13+00:00")

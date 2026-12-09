@@ -109,8 +109,8 @@
      "jobd/broker/jobinfo.py:_to_info": 1,
      "jobd/broker/routes/jobs.py:build_router.<locals>.get_job": 1,
      "jobd/estimator.py:make_predict_cache": 1,
-     "jobd/models.py:JobInfo._ser_dt": 3,
-     "jobd/models.py:_as_utc_iso": 3
+     "jobd/models.py:JobInfo._ser_dt": 4,
+     "jobd/models.py:_as_utc_iso": 4
     },
     "sql": {
      "SELECT jobs": 3
@@ -118,7 +118,7 @@
    },
    "http": 1,
    "matcher_calls": 0,
-   "py_calls": 17,
+   "py_calls": 19,
    "sql": 3,
    "witness": {
     "exit": 0,
@@ -145,8 +145,8 @@
      "jobd/broker/routes/jobs.py:build_router.<locals>.list_jobs": 1,
      "jobd/config.py:canonical_project_name": 1,
      "jobd/estimator.py:make_predict_cache": 1,
-     "jobd/models.py:JobInfo._ser_dt": 6,
-     "jobd/models.py:_as_utc_iso": 6
+     "jobd/models.py:JobInfo._ser_dt": 8,
+     "jobd/models.py:_as_utc_iso": 8
     },
     "sql": {
      "SELECT jobs": 4
@@ -154,7 +154,7 @@
    },
    "http": 1,
    "matcher_calls": 0,
-   "py_calls": 27,
+   "py_calls": 31,
    "sql": 4,
    "witness": {
     "ids": [
@@ -189,8 +189,8 @@
      "jobd/estimator.py:predict_wall": 2,
      "jobd/estimator.py:queue_start_eta": 12,
      "jobd/estimator.py:queue_start_eta.<locals>.shares_pool": 132,
-     "jobd/models.py:JobInfo._ser_dt": 120,
-     "jobd/models.py:_as_utc_iso": 120
+     "jobd/models.py:JobInfo._ser_dt": 160,
+     "jobd/models.py:_as_utc_iso": 160
     },
     "sql": {
      "SELECT jobs": 6
@@ -198,7 +198,7 @@
    },
    "http": 1,
    "matcher_calls": 0,
-   "py_calls": 724,
+   "py_calls": 804,
    "sql": 6,
    "witness": {
     "ids": "4077514da5d5d808",
@@ -257,9 +257,9 @@
      "jobd/matcher.py:submit_preflight.<locals>.<genexpr>": 1,
      "jobd/matcher.py:vram_fit_warning": 1,
      "jobd/matcher.py:vram_fit_warning.<locals>.<genexpr>": 1,
-     "jobd/models.py:JobInfo._ser_dt": 3,
+     "jobd/models.py:JobInfo._ser_dt": 4,
      "jobd/models.py:JobSubmit._check_sweep": 1,
-     "jobd/models.py:_as_utc_iso": 3
+     "jobd/models.py:_as_utc_iso": 4
     },
     "sql": {
      "INSERT jobs": 1,
@@ -269,7 +269,7 @@
    },
    "http": 1,
    "matcher_calls": 51,
-   "py_calls": 92,
+   "py_calls": 94,
    "sql": 6,
    "witness": {
     "id": 41,
@@ -468,8 +468,8 @@
      "jobd/mcp/translate.py:wrap_jobs": 1,
      "jobd/mcp/translate.py:wrap_jobs.<locals>.<genexpr>": 1,
      "jobd/mcp/translate.py:xlate_job_info": 12,
-     "jobd/models.py:JobInfo._ser_dt": 36,
-     "jobd/models.py:_as_utc_iso": 36
+     "jobd/models.py:JobInfo._ser_dt": 48,
+     "jobd/models.py:_as_utc_iso": 48
     },
     "sql": {
      "SELECT jobs": 14
@@ -477,7 +477,7 @@
    },
    "http": 3,
    "matcher_calls": 0,
-   "py_calls": 557,
+   "py_calls": 581,
    "sql": 14,
    "witness": {
     "counts": {
@@ -538,8 +538,8 @@
      "jobd/mcp/translate.py:wrap_jobs": 1,
      "jobd/mcp/translate.py:wrap_jobs.<locals>.<genexpr>": 1,
      "jobd/mcp/translate.py:xlate_job_info": 2,
-     "jobd/models.py:JobInfo._ser_dt": 6,
-     "jobd/models.py:_as_utc_iso": 6
+     "jobd/models.py:JobInfo._ser_dt": 8,
+     "jobd/models.py:_as_utc_iso": 8
     },
     "sql": {
      "SELECT jobs": 4
@@ -547,7 +547,7 @@
    },
    "http": 1,
    "matcher_calls": 0,
-   "py_calls": 52,
+   "py_calls": 56,
    "sql": 4,
    "witness": {
     "counts": {
@@ -634,8 +634,8 @@
      "jobd/mcp/tools.py:jobd_status": 1,
      "jobd/mcp/translate.py:_parse_iso": 2,
      "jobd/mcp/translate.py:xlate_job_info": 1,
-     "jobd/models.py:JobInfo._ser_dt": 3,
-     "jobd/models.py:_as_utc_iso": 3
+     "jobd/models.py:JobInfo._ser_dt": 4,
+     "jobd/models.py:_as_utc_iso": 4
     },
     "sql": {
      "SELECT jobs": 3
@@ -643,7 +643,7 @@
    },
    "http": 1,
    "matcher_calls": 0,
-   "py_calls": 36,
+   "py_calls": 38,
    "sql": 3,
    "witness": {
     "host": "charlie",
@@ -718,9 +718,9 @@
      "jobd/mcp/translate.py:_parse_iso": 2,
      "jobd/mcp/translate.py:xlate_job_info": 1,
      "jobd/mcp/translate.py:xlate_submit_payload": 1,
-     "jobd/models.py:JobInfo._ser_dt": 3,
+     "jobd/models.py:JobInfo._ser_dt": 4,
      "jobd/models.py:JobSubmit._check_sweep": 1,
-     "jobd/models.py:_as_utc_iso": 3
+     "jobd/models.py:_as_utc_iso": 4
     },
     "sql": {
      "INSERT jobs": 1,
@@ -730,7 +730,7 @@
    },
    "http": 1,
    "matcher_calls": 23,
-   "py_calls": 84,
+   "py_calls": 86,
    "sql": 6,
    "witness": {
     "job_id": 41,
@@ -889,8 +889,8 @@
      "jobd/matcher.py:fits_on_worker": 13,
      "jobd/matcher.py:pick_next_job": 4,
      "jobd/matcher.py:pick_next_job.<locals>.<lambda>": 42,
-     "jobd/models.py:JobInfo._ser_dt": 12,
-     "jobd/models.py:_as_utc_iso": 12
+     "jobd/models.py:JobInfo._ser_dt": 16,
+     "jobd/models.py:_as_utc_iso": 16
     },
     "sql": {
      "SELECT jobs": 12,
@@ -900,7 +900,7 @@
    },
    "http": 4,
    "matcher_calls": 101,
-   "py_calls": 287,
+   "py_calls": 295,
    "sql": 20,
    "witness": [
     [

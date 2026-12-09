@@ -145,7 +145,10 @@ def _to_info(job: Job, eta_ctx: dict | None = None, *, redact_env: bool = True) 
         dispatch_seq=job.dispatch_seq or 0,
         max_retries=job.max_retries or 0,
         retry_delay_s=job.retry_delay_s or 0,
-        not_before=job.not_before,
+        # A retry's hold means something only while the job waits in the queue.
+        # A claim clears the column, but a cancel or a scheduling timeout during
+        # the hold leaves it, and `job status` then promised a next attempt.
+        not_before=job.not_before if job.state == JobState.QUEUED.value else None,
         termination_reason=job.termination_reason,
         signal=job.signal,
         adopt_pid=job.adopt_pid,
