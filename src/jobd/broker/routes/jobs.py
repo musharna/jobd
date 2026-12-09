@@ -275,6 +275,9 @@ def build_router(deps: BrokerDeps) -> APIRouter:
         attempt = (job.attempt or 0) + 1
         not_before = now + timedelta(seconds=job.retry_delay_s or 0)
         failed_on = job.worker
+        # ASSIGNED as well as RUNNING: a worker whose /started was lost still
+        # reports the exit. A cancel honoured below reports the state it found.
+        prior_state = job.state
         outcome = _requeue_or_honor_cancel(
             session,
             job.id,
@@ -302,7 +305,7 @@ def build_router(deps: BrokerDeps) -> APIRouter:
                 source="broker",
                 job_id=job.id,
                 project=job.project,
-                prior_state=JobState.RUNNING.value,
+                prior_state=prior_state,
                 by="user",
                 via="retry",
             )
