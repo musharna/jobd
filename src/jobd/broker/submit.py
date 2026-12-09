@@ -337,6 +337,11 @@ def submit_job(
                     toctou_sweeps.append((parent.id, parent.state, swept))
             if toctou_sweeps:
                 session.commit()
+                # The cascade cancels with a table-level CAS, not through the
+                # ORM, and expire_on_commit=False kept every object as it was
+                # read: members[0] still says QUEUED, and the response below is
+                # built from it. Expire them so it reads the committed rows.
+                session.expire_all()
 
         # Emit events from captured scalars (no post-commit ORM reload per
         # member — every member shares project/priority/host_pin/warning).

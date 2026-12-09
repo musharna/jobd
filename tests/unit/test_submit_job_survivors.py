@@ -850,6 +850,34 @@ def test_a_parent_that_fails_mid_submit_cancels_the_child_after_its_submit_event
     assert (kept.json()["state"], _row(client, kept.json()["id"]).state) == ("queued", "queued")
 
 
+def test_the_response_reports_the_child_the_sweep_cancelled(client, monkeypatch):
+    """The sweep cancels with a table-level CAS while the session keeps its
+    objects across commits (expire_on_commit=False), so the response, built
+    from the job as inserted, said QUEUED for a row that said CANCELLED. The
+    child of a live parent is the positive control."""
+    live = client.post("/submit", json=_plain()).json()["id"]
+    parent = client.post("/submit", json=_plain()).json()["id"]
+    kept = client.post("/submit", json=_plain(depends_on=[live]))
+    assert kept.status_code == 200, kept.text
+    assert kept.json()["state"] == "queued"
+    assert kept.json() == client.get(f"/jobs/{kept.json()['id']}").json()
+    fired = _mid_submit(client, monkeypatch, {parent: "failed"})
+
+    # One parent, the common shape: still the session's copy from the reject
+    # loop when the sweep reads it.
+    r = client.post("/submit", json=_plain(depends_on=[parent]))
+
+    assert fired
+    assert r.status_code == 200, r.text
+    info = r.json()
+    assert (info["state"], info["finished_at"], info["warning"]) == (
+        "cancelled",
+        T_ISO,
+        f"parent_failed: {parent} → failed",
+    )
+    assert info == client.get(f"/jobs/{info['id']}").json()
+
+
 def test_a_parent_pruned_mid_submit_does_not_end_the_sweep(client, logs_dir, monkeypatch):
     """Retention deletes `old` (completed long ago) while `parent` fails, both
     mid-submit: the sweep must pass over the missing parent and still cancel
