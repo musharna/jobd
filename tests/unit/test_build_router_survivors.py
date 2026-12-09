@@ -249,11 +249,15 @@ def _control_is_retried(client) -> None:
     assert _fields(job) == _requeued(attempt=1, not_before=None)
 
 
-def test_a_cancel_that_lands_before_the_requeue_cancels_and_cascades(client_logs):
+@pytest.mark.parametrize("prior", ["running", "assigned"])
+def test_a_cancel_that_lands_before_the_requeue_cancels_and_cascades(client_logs, prior):
+    """`assigned` is a job whose /started was lost: its worker still reports
+    the exit, and the retry takes it from either state. The cancel event names
+    the state the job was in, as the sweeper's and the heartbeat's do."""
     client, logs = client_logs
     jid = _submit(client, max_retries=1)
     child = _submit(client, cmd=["true"], depends_on=[jid])
-    claim = _claim(client, jid)
+    claim = _claim(client, jid, start=prior == "running")
     mark = len(_events(logs))
     hit = _before_first_update(client, CANCEL, jid)
 
@@ -282,7 +286,7 @@ def test_a_cancel_that_lands_before_the_requeue_cancels_and_cascades(client_logs
         T,
     )
     assert _events(logs, mark) == [
-        _event("job_cancelled", jid, "project-a", prior_state="running", by="user", via="retry"),
+        _event("job_cancelled", jid, "project-a", prior_state=prior, by="user", via="retry"),
         _event(
             "job_cancelled",
             child,
