@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import socket
+import sys
 from types import SimpleNamespace
 
 import psutil
@@ -272,6 +273,31 @@ class _RealPsutil:
         return read
 
 
+class _NoDriver:
+    """A `pynvml` with no driver behind it, noting every NVML call made to it.
+
+    Where the module is imported, in `job_worker` and in `capabilities` (whose detection probes
+    NVML of its own accord, whatever `_NVML_OK` says), it keeps a real or a hung driver out of a
+    test and shows the test never asked for one.
+    """
+
+    class NVMLError(Exception):
+        pass
+
+    def __init__(self) -> None:
+        self.called: list[str] = []
+
+    def __getattr__(self, name):
+        if not name.startswith("nvml"):
+            raise AttributeError(name)
+
+        def call(*args, **kwargs):
+            self.called.append(name)
+            raise self.NVMLError(name)
+
+        return call
+
+
 def test_against_the_real_psutil_the_real_registries_and_the_real_models(monkeypatch):
     for name in (
         "JOBD_WORKER_HOST",
@@ -280,8 +306,21 @@ def test_against_the_real_psutil_the_real_registries_and_the_real_models(monkeyp
         "JOBD_WORKER_MAX_CONCURRENT_JOBS",
     ):
         monkeypatch.delenv(name, raising=False)
-    # The driver is not asked: this host may have none, or one that hangs.
+    # The driver is not asked, and the test shows it: this host may have none, or one that hangs.
+    # `pynvml` is a recorder with no driver behind it wherever it is imported, the two NVML
+    # readings are off, and `_caps()`, whose detection probes NVML on its own, answers from its cache.
+    no_driver = _NoDriver()
+    monkeypatch.setitem(sys.modules, "pynvml", no_driver)
+    monkeypatch.setattr(jw, "pynvml", no_driver)
     monkeypatch.setattr(jw, "_NVML_OK", False)
+    monkeypatch.setattr(
+        jw, "_CAPS", Capabilities(arch="rig-arch", os="rig-os", gpu=False, tags=["rig-tag"])
+    )
+    # Positive control for the check at the end: a call that reaches the stand-in is noted, and fails.
+    with pytest.raises(_NoDriver.NVMLError):
+        no_driver.nvmlInit()
+    assert no_driver.called == ["nvmlInit"]
+    no_driver.called.clear()
     monkeypatch.setattr(jw._cgroup_walk, "resolve_user_scope_path", lambda _unit: None)
     meter = _RealPsutil()
     monkeypatch.setattr(jw, "psutil", meter)
@@ -300,12 +339,8 @@ def test_against_the_real_psutil_the_real_registries_and_the_real_models(monkeyp
         assert idle["version"] == jobd.__version__
         assert (idle["max_concurrent"], idle["running"]) == (1, 0)
         assert (idle["in_flight_job_ids"], idle["in_flight_pids"]) == ([], {})
-        assert (idle["arch"], idle["os"], idle["gpu"]) == (
-            jw._caps().arch,
-            jw._caps().os,
-            jw._caps().gpu,
-        )
-        assert idle["tags"] == [*jw._caps().tags, *jw._adopt_tags()]
+        assert (idle["arch"], idle["os"], idle["gpu"]) == ("rig-arch", "rig-os", False)
+        assert idle["tags"] == ["rig-tag", *jw._adopt_tags()]
         assert idle["mount_roots"] == jw._detect_mount_roots()
         assert (idle["free_vram_gb"], idle["unregistered_vram_gb"]) == (0.0, 0.0)
 
@@ -328,5 +363,8 @@ def test_against_the_real_psutil_the_real_registries_and_the_real_models(monkeyp
             assert WorkerHeartbeat(**snap).host == snap["host"]
             poll = {k: v for k, v in snap.items() if k != "host_aliases"}
             assert NextJobQuery(**poll).idle_cpus == snap["idle_cpus"]
+
+        # Neither snapshot, nor anything it reached, asked the driver.
+        assert no_driver.called == []
     finally:
         _reset_registries()
