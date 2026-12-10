@@ -26,8 +26,8 @@ identifiers:
 repository-code: "https://github.com/musharna/jobd"
 url: "https://pypi.org/project/jobd/"
 license: MIT
-version: 0.5.68
-date-released: "2026-12-08"
+version: 0.5.69
+date-released: "2026-12-10"
 keywords:
   - job-scheduler
   - job-queue

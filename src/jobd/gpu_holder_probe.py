@@ -87,11 +87,25 @@ def _nvidia_dev_nodes() -> list[str]:
     return sorted(glob("/dev/nvidia*"))
 
 
-_FUSER_PID_RE = re.compile(r"\b(\d+)\b")
+# `fuser -v` puts a PID in exactly two places. psmisc (23.7) writes the PID
+# column to stdout and the rest of the table to stderr, so with the two captured
+# apart stdout is a bare list of PIDs ("  8059  8059") and the table has an empty
+# cell where each PID would be. With the streams merged (a terminal, `2>&1`) the
+# PID sits in its cell of `[file:] USER PID ACCESS COMMAND`, ACCESS being five
+# characters. A number anywhere else (a command such as `python3.11`, a path, a
+# message naming /proc/<pid>/fd/<n>) is not a PID, and the /proc check below
+# cannot say so: a low PID such as 11 is normally a kernel thread, which always
+# exists.
+_FUSER_PID_RE = re.compile(
+    r"\s*(?:\S+:\s+)?[^\s:]+\s+(\d+)\s+[A-Za-z.]{5}(?:\s|$)"  # a row's PID cell
+    r"|\s*(\d+(?:\s+\d+)*)\s*$"  # a line of nothing but PIDs
+)
 
 
 def _fuser_nvidia_pids() -> set[int]:
     """Return PIDs holding any /dev/nvidia* device, per `fuser -v`.
+
+    Only a number in fuser's PID column is a PID (see `_FUSER_PID_RE`).
 
     Defensive: returns empty set if no devices exist, fuser is missing,
     fuser fails, or the output isn't parseable. The empty case isn't an
@@ -104,8 +118,9 @@ def _fuser_nvidia_pids() -> set[int]:
         log.debug("fuser binary not on PATH; skipping device probe")
         return set()
     try:
-        # fuser writes the table to stderr; PIDs land on stdout in some
-        # versions and inline in stderr in others. Capture both.
+        # Captured apart, psmisc puts the PIDs on stdout and the table on
+        # stderr; with the streams merged the PIDs are inline in the table.
+        # Read both.
         r = subprocess.run(
             ["fuser", "-v", *nodes],
             capture_output=True,
@@ -120,10 +135,10 @@ def _fuser_nvidia_pids() -> set[int]:
     pids: set[int] = set()
     text = (r.stderr or "") + "\n" + (r.stdout or "")
     for line in text.splitlines():
-        # Skip the header row that has "USER" + "PID" but no PID digit.
-        if "PID" in line and "ACCESS" in line:
+        m = _FUSER_PID_RE.match(line)
+        if m is None:
             continue
-        for tok in _FUSER_PID_RE.findall(line):
+        for tok in (m.group(1) or m.group(2)).split():
             try:
                 v = int(tok)
             except ValueError:
@@ -131,10 +146,10 @@ def _fuser_nvidia_pids() -> set[int]:
             # PID 1 is plausible. Cap at 2^22 to skip formatting/mask numbers.
             if 1 <= v < (1 << 22):
                 pids.add(v)
-    # Second-pass filter: require the PID to actually exist in /proc.
-    # Drops formatting/header artifacts that survived the regex. On hosts
-    # without /proc (non-Linux test environments) we fall back to the raw
-    # set so synthetic-output tests still pass.
+    # Second-pass filter: keep a PID only while it exists in /proc (a holder can
+    # exit between fuser's scan and now). On hosts without /proc (non-Linux test
+    # environments) we fall back to the raw set so synthetic-output tests still
+    # pass.
     real = set()
     for p in pids:
         try:
