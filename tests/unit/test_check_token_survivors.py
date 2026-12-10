@@ -25,13 +25,11 @@ import hmac
 
 import pytest
 from fastapi import HTTPException
-from fastapi.testclient import TestClient
 
-from jobd.app import build_app
 from jobd.auth import _check_token
 
 TOKEN = "Tok3n-for-the-unit-tests"
-TOKEN_BYTES = b"Tok3n-for-the-unit-tests"
+TOKEN_BYTES = TOKEN.encode("ascii")
 RIGHT = f"Bearer {TOKEN}"
 
 # What a caller reads for each of the four refusals: (status code, detail).
@@ -210,20 +208,11 @@ def test_the_token_is_compared_with_hmac_compare_digest_on_trimmed_utf8_bytes(mo
     assert seen == [(b"t\xc3\xb6k\xc3\xa9n", TOKEN_BYTES)]
 
 
-def test_each_refusal_reaches_an_http_client_as_its_status_and_json_detail(
-    monkeypatch, tmp_path, sample_projects_yaml, sample_profiles_yaml, sample_classifier_yaml
-):
-    """The boundary, driven for real: a broker app built by `build_app`, a request through
-    its ASGI stack, and what an HTTP client reads back. The detail is what `job` prints
-    after `broker refused (401): `, so its wording is part of the contract."""
-    app = build_app(
-        db_url=f"sqlite:///{tmp_path}/auth.db",
-        projects_path=sample_projects_yaml,
-        profiles_path=sample_profiles_yaml,
-        classifier_path=sample_classifier_yaml,
-        logs_path=tmp_path / "logs",
-    )
-    client = TestClient(app)
+def test_each_refusal_reaches_an_http_client_as_its_status_and_json_detail(monkeypatch, client):
+    """The boundary, driven for real: the suite's broker app (`build_app`, through the
+    `client` fixture in tests/conftest.py), a request through its ASGI stack, and what an
+    HTTP client reads back. The detail is what `job` prints after `broker refused (401): `,
+    so its wording is part of the contract."""
 
     def answer(authorization):
         headers = {} if authorization is None else {"Authorization": authorization}
@@ -234,7 +223,7 @@ def test_each_refusal_reaches_an_http_client_as_its_status_and_json_detail(
     assert answer("Basic Zm9vOmJhcg==") == (NOT_BEARER[0], {"detail": NOT_BEARER[1]})
     assert answer("Bearer wrong") == (BAD_TOKEN[0], {"detail": BAD_TOKEN[1]})
 
-    # Positive control: the token the app was built with opens the same route.
+    # Positive control: the configured token opens the same route.
     assert answer(RIGHT)[0] == 200
 
     # The variable is gone after the app was built, the case `assert_auth_configured()`
