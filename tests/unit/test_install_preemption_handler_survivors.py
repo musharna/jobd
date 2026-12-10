@@ -25,13 +25,27 @@ with a traceback that names the same error.
 Here the handler runs in the test process, through the registration `signal`
 reports, with `jobd.client`'s own `os.write` / `os._exit` and clock replaced by
 recorders, so each fd, each byte string, each exit code and each clock reading
-is compared exactly and in order. Two tests then drive the real thing, which the
-unit tests cannot: a real child, a real SIGTERM, stdout and stderr on separate
-pipes, the exact bytes on each and the exit status.
+is compared exactly and in order. Real children drive the real thing, which the
+unit tests cannot: a real SIGTERM, stdout and stderr on separate pipes, the exact
+bytes on each and the exit status.
+
+Mutants 25-28 and 32-35 make the handler's own `os.write` raise (arguments it
+rejects) and 29 aims it at fd 3, which a plain child has closed. Running a real
+process in that state showed the exit was not safe to rely on. The writes
+came before `os._exit`, so a line that could not be written (stderr closed,
+stdout's reader gone) or built (an error text holding a lone surrogate, which is
+what `os.fsdecode` gives for a file name that is not UTF-8; an exception whose
+`__str__` raises) raised out of the signal handler into the main thread. A main
+thread that catches Exception, as a retrying loop does, carried on past SIGTERM
+until the worker's SIGKILL, and the checkpoint's error was never logged. Five tests
+pin the fix, three in the test process and two real children: the exit is in a
+`finally`, and the line is encoded with `backslashreplace`, as `sys.stderr` is.
+Each has its healthy case beside it.
 """
 
 from __future__ import annotations
 
+import errno
 import os
 import selectors
 import signal
@@ -64,14 +78,19 @@ class _Exit(BaseException):
 
 class _Os:
     """`jobd.client`'s `os`: the real environment, and a `write` and `_exit` that
-    record, in order, instead of touching fds 1 and 2 or ending the test run."""
+    record, in order, instead of touching fds 1 and 2 or ending the test run.
+    `write_fails` maps an fd to what writing to it raises (after the attempt is
+    recorded), as a closed stream or a broken pipe would."""
 
     def __init__(self):
         self.environ = os.environ
         self.calls: list[tuple] = []
+        self.write_fails: dict[int, BaseException] = {}
 
     def write(self, fd, data, /):
         self.calls.append(("write", fd, data))
+        if fd in self.write_fails:
+            raise self.write_fails[fd]
         return len(data) if isinstance(data, bytes) else 0
 
     def _exit(self, code, /):
@@ -244,6 +263,98 @@ def test_the_error_line_is_the_exception_text_as_utf8(preempt_state, fake_os, fa
     assert fake_os.calls == [("write", 1, TOKEN_LINE), ("_exit", 0)]
 
 
+class _Mute(Exception):
+    """An exception that cannot be turned into text: its `__str__` raises."""
+
+    def __str__(self):
+        raise ValueError("no text for this one")
+
+
+def test_the_exit_follows_the_checkpoint_even_when_the_line_cannot_be_written(
+    preempt_state, fake_os, fake_clock
+):
+    """A stream that cannot take the line (closed, or its reader gone) must not turn
+    the end of the process into an exception that escapes the signal handler: the
+    main thread would get it, and a loop that catches Exception carries on past
+    SIGTERM. The exit code is the checkpoint's outcome, whatever the write did."""
+
+    def fails(_remaining):
+        raise RuntimeError("disk full")
+
+    def saves(_remaining):
+        pass
+
+    error_line = b"[jobd] checkpoint_fn raised: disk full\n"
+    closed = OSError(errno.EBADF, "Bad file descriptor")
+    broken = BrokenPipeError(errno.EPIPE, "Broken pipe")
+    for label, write_fails in [
+        ("stderr closed", {2: closed}),
+        ("stdout's reader gone", {1: broken}),
+        ("both unwritable", {1: broken, 2: closed}),
+        ("healthy (positive control)", {}),
+    ]:
+        fake_os.write_fails = write_fails
+
+        fake_os.calls.clear()
+        install_preemption_handler(fails)
+        assert _fire() == 1, label
+        assert fake_os.calls == [("write", 2, error_line), ("_exit", 1)], label
+
+        fake_os.calls.clear()
+        install_preemption_handler(saves)
+        assert _fire() == 0, label
+        assert fake_os.calls == [("write", 1, TOKEN_LINE), ("_exit", 0)], label
+
+
+def test_an_error_text_that_is_not_valid_utf8_is_logged_with_escapes_and_the_exit_follows(
+    preempt_state, fake_os, fake_clock
+):
+    """`os.fsdecode` turns a file name that is not UTF-8 into a lone surrogate, and
+    a message that holds one cannot be encoded as strict UTF-8. The line is logged
+    with the character escaped, as Python's own stderr does, not dropped."""
+    for text, line in [
+        ("cannot read /data/\udcff.bin", b"cannot read /data/\\udcff.bin"),
+        ("cannot read /data/ok.bin", b"cannot read /data/ok.bin"),  # positive control
+    ]:
+        fake_os.calls.clear()
+
+        def checkpoint(_remaining, text=text):
+            raise RuntimeError(text)
+
+        install_preemption_handler(checkpoint)
+        assert _fire() == 1, text
+        assert fake_os.calls == [
+            ("write", 2, b"[jobd] checkpoint_fn raised: " + line + b"\n"),
+            ("_exit", 1),
+        ], text
+
+
+def test_an_exception_that_cannot_be_turned_into_text_still_ends_in_the_exit(
+    preempt_state, fake_os, fake_clock
+):
+    """Nothing the logging does may stop the exit, building the line included: no
+    line is written (there is no text for it), and the process still exits 1."""
+
+    def mute(_remaining):
+        raise _Mute()
+
+    def disk_full(_remaining):
+        raise RuntimeError("disk full")
+
+    install_preemption_handler(mute)
+    assert _fire() == 1
+    assert fake_os.calls == [("_exit", 1)]
+
+    # Positive control: an exception that has text is logged on the same wiring.
+    fake_os.calls.clear()
+    install_preemption_handler(disk_full)
+    assert _fire() == 1
+    assert fake_os.calls == [
+        ("write", 2, b"[jobd] checkpoint_fn raised: disk full\n"),
+        ("_exit", 1),
+    ]
+
+
 # --- the real thing: a real child, a real SIGTERM, two pipes ------------------
 
 _CHILD = """\
@@ -259,14 +370,32 @@ os.write(1, b"READY\\n")
 time.sleep(120)
 """
 
+# A main thread that catches every Exception, as a retrying training loop does. A
+# handler that lets an exception escape lands it in the `except` here, and the
+# child says so at once with 99; a handler that ends the process itself never gets
+# there. No clock decides the outcome: the 120 s is the hang guard `_CHILD` has too.
+_SWALLOWING_CHILD = _CHILD.replace(
+    "time.sleep(120)\n",
+    """\
+for _ in range(2400):
+    try:
+        time.sleep(0.05)
+    except Exception:
+        os._exit(99)
+""",
+)
+assert _SWALLOWING_CHILD != _CHILD
 
-def _run_until_sigterm(tmp_path: Path, checkpoint: str, *, grace: str = "3600"):
+
+def _run_until_sigterm(
+    tmp_path: Path, checkpoint: str, *, grace: str = "3600", program: str = _CHILD
+):
     """Run a child that installs the handler with `checkpoint` (the source of a
     `def checkpoint(remaining)`), wait until it says READY, send it SIGTERM, and
     return (exit status, stdout after READY, stderr), each exactly as written."""
     src = Path(__file__).resolve().parents[2] / "src"
     script = tmp_path / "child.py"
-    script.write_text(_CHILD.format(checkpoint=textwrap.dedent(checkpoint)))
+    script.write_text(program.format(checkpoint=textwrap.dedent(checkpoint)))
     env = {k: v for k, v in os.environ.items() if k != "JOBD_CHECKPOINT_GRACE_S"}
     env["PYTHONPATH"] = str(src) + os.pathsep + env.get("PYTHONPATH", "")
     env["JOBD_CHECKPOINT_GRACE_S"] = grace
@@ -347,3 +476,62 @@ def test_a_real_process_sees_the_grace_decay_from_the_moment_sigterm_lands(tmp_p
     given, later = (float(x) for x in reported.split())
     assert given <= 3600.0
     assert 0.0 < later <= given - 0.25
+
+
+def test_a_real_process_that_catches_every_exception_still_exits_when_stderr_is_closed(
+    tmp_path,
+):
+    """The scenario the unit test above stands for, in a real child: the workload
+    closed stderr, the checkpoint fails, and the main thread is a retrying loop.
+    The handler's write raises (EBADF); the process must still be gone."""
+    closed = _run_until_sigterm(
+        tmp_path,
+        """
+        os.close(2)
+        def checkpoint(remaining):
+            raise RuntimeError("disk full")
+        """,
+        program=_SWALLOWING_CHILD,
+    )
+    assert closed == (1, b"", b"")
+
+    # Positive control: the same loop with healthy streams, a failing and a good checkpoint.
+    failed = _run_until_sigterm(
+        tmp_path,
+        """
+        def checkpoint(remaining):
+            raise RuntimeError("disk full")
+        """,
+        program=_SWALLOWING_CHILD,
+    )
+    assert failed == (1, b"", b"[jobd] checkpoint_fn raised: disk full\n")
+    saved = _run_until_sigterm(
+        tmp_path,
+        """
+        def checkpoint(remaining):
+            pass
+        """,
+        program=_SWALLOWING_CHILD,
+    )
+    assert saved == (0, TOKEN_LINE, b"")
+
+
+def test_a_real_sigterm_logs_an_error_text_that_is_not_valid_utf8_with_escapes(tmp_path):
+    escaped = _run_until_sigterm(
+        tmp_path,
+        """
+        def checkpoint(remaining):
+            raise RuntimeError("cannot read /data/\\udcff.bin")
+        """,
+    )
+    assert escaped == (1, b"", b"[jobd] checkpoint_fn raised: cannot read /data/\\udcff.bin\n")
+
+    # Positive control: text that is valid UTF-8 is logged as it always was.
+    plain = _run_until_sigterm(
+        tmp_path,
+        """
+        def checkpoint(remaining):
+            raise RuntimeError("cannot read /data/ok.bin")
+        """,
+    )
+    assert plain == (1, b"", b"[jobd] checkpoint_fn raised: cannot read /data/ok.bin\n")
