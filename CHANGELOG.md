@@ -4,6 +4,21 @@ All notable changes to jobd. Format roughly follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.5.69] — 2026-12-10
+
+### Fixed
+
+- **An adopted job is no longer reported failed while its process runs on, on a worker holding 1024 or more open files.** The worker waited for an adopted process to exit with `select()` on its pidfd, and `select()` refuses any fd numbered 1024 or higher. A worker with that many files open (possible wherever its open-files limit is above 1024) therefore crashed the watcher on its first wait: the job was posted `failed` / `worker_exec_error` and the process ran on with nothing watching it, so a later cancel never reached it. The wait now uses `poll()`, which has no such limit.
+- **An in-memory SQLite `JOBD_DB_URL` (`sqlite://`, `sqlite:///`, `sqlite:///:memory:`, a `mode=memory` URI) now stops the broker at startup with an error that says what to set instead.** `sqlite:///:memory:` started a broker that answered every request with a 500 (`no such table`: each thread serving requests opened an empty database of its own), and the other three died at startup with a `TypeError` about `max_overflow`. None of them could hold a job. They are now refused with a `ValueError` naming the URL and the fix; file databases and other backends start as before.
+- **A cancel that lands while a failed attempt is being requeued now reports the state the job was in.** For a job submitted with `max_retries`, a cancel that arrives while the broker puts a failed attempt back in the queue wins: the job is cancelled instead. Its `job_cancelled` event (`via: retry`) said `prior_state: running` even when the job was still `assigned`, which it is when the worker's `/started` report was lost. It now says `assigned` or `running`, as the sweeper's and the heartbeat's cancel events already do. Only that event's `prior_state` changes.
+- **`job status` no longer promises a next attempt to a job that will not run again.** A job waiting out its `retry_delay_s` kept its hold when it was cancelled or hit its `scheduling_timeout_s`, so `job status` printed "next attempt not before …" for a cancelled or timed-out job, and `GET /jobs/{id}` and the MCP tools returned that time in `not_before`. `not_before` is now reported only while the job is queued (null otherwise), and it carries its UTC offset (`+00:00`) like the job's other timestamps; before, it was a bare time that read as local.
+- **A submit no longer fails with a 500 when retention prunes a `depends_on` parent mid-submit.** With `JOBD_JOB_RETENTION_DAYS` set, a prune that deleted a long-finished parent between the submit's validation and its dependency sweep made `/submit` answer 500 although the job had been queued, so a retry queued it twice; its `job_submitted` event was never written, and a parent that failed in the same window left the child queued for good. The pruned parent is now passed over (it counts as satisfied, as at dispatch) and the submit answers normally.
+- **`job submit` reports a child that its parent's failure cancelled mid-submit as cancelled.** When a `depends_on` parent failed while the submit was in flight, the broker cancelled the new child, but `/submit` (and so `job submit` and the MCP `jobd_submit` tool) still answered `"state": "queued"` with no warning, while `job status` showed it cancelled. The response now carries what was committed: `cancelled`, its `finished_at`, and the `parent_failed: <id> → <state>` warning.
+
+### Changed
+
+- **jobd now excludes only `opentelemetry-api` 1.46.0, not every release from 1.46 on.** 1.46.1 (released the same day) accepts the positional `get_logger()` call again, and FastAPI 0.166 passes those arguments by keyword, so a fresh install can take current OpenTelemetry releases again. 1.46.0 stays excluded because jobd still allows FastAPI 0.165, and that pair is the one that returned 500 on every request.
+
 ## [0.5.68] — 2026-12-08
 
 ### Fixed
