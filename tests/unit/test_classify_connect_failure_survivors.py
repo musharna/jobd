@@ -90,7 +90,12 @@ def _connect_error(message: str, root: BaseException, *, link: str) -> Exception
 
 
 def _walk(exc: BaseException | None, depth: int = 8) -> Iterator[BaseException]:
-    """The chain by `__cause__`, else `__context__`: what a test can read a real one with."""
+    """The chain by `__cause__`, else `__context__`: what a test can read a real one with.
+
+    Written out here on purpose, not imported as `jobd.client._cause_chain`: it is
+    the oracle for the layering httpx raises (the TLS test asserts it), and an
+    oracle that is the walker under test would follow the walker's changes
+    instead of catching them."""
     while exc is not None and depth > 0:
         yield exc
         exc = exc.__cause__ or exc.__context__
@@ -159,12 +164,10 @@ CHAIN_ROOTS = [
 def test_the_cause_chain_names_the_kind_when_the_message_cannot(kind, make_root, link):
     # The root alone: the walk starts at the exception it was handed.
     assert classify_connect_failure(make_root()) == kind
-    # Behind two httpx/httpcore layers whose message is silent: only the walk can find it.
+    # Behind two httpx/httpcore layers whose message is silent: only the walk can
+    # find it. (That SILENT names nothing on its own is pinned once, with a positive
+    # control, by test_a_message_that_names_nothing_is_network_not_a_guess.)
     assert classify_connect_failure(_connect_error(SILENT, make_root(), link=link)) == kind
-
-    # Positive control for the above: with no cause the same silent message
-    # names nothing, so it was the chain that answered.
-    assert classify_connect_failure(httpx.ConnectError(SILENT)) == "network"
 
 
 @LINKS
@@ -176,9 +179,8 @@ def test_a_chain_without_one_of_the_four_errors_names_nothing(link):
         OSError(errno.ENETUNREACH, "unreachable"),
         RuntimeError("not a network error"),
     ):
-        assert classify_connect_failure(_connect_error(SILENT, root, link=link)) == "network", repr(
-            root
-        )
+        got = classify_connect_failure(_connect_error(SILENT, root, link=link))
+        assert got == "network", f"{root!r} was read as {got!r}"
 
     # Positive control: the refusal beside them in the same family is named.
     refusal = ConnectionRefusedError(errno.ECONNREFUSED, "nobody home")
@@ -213,9 +215,12 @@ TEXT_ROWS = [
     ("timeout-timeout-alone", "timeout", "connect timeout exceeded"),
 ]
 
-# Messages the OS or the event loop really produces that name none of the four
-# kinds: the classifier must not guess at them.
+# Messages that name none of the four kinds: the classifier must not guess at
+# them. SILENT is first because every chain row above is built on it, so it is
+# here, once, that it is shown to name nothing when no chain stands behind it;
+# the rest are what the OS or the event loop really produces.
 NAMELESS = [
+    SILENT,
     "All connection attempts failed",
     "[Errno 101] Network is unreachable",
     "[Errno 104] Connection reset by peer",
@@ -235,7 +240,8 @@ def test_the_message_names_the_kind_by_its_own_words_in_any_case(kind, message):
 
 def test_a_message_that_names_nothing_is_network_not_a_guess():
     for message in NAMELESS:
-        assert classify_connect_failure(httpx.ConnectError(message)) == "network", repr(message)
+        got = classify_connect_failure(httpx.ConnectError(message))
+        assert got == "network", f"{message!r} was read as {got!r}"
 
     # Positive control: the same exception type with a message that does name a
     # kind is answered, so the `network` above is the classifier declining.
