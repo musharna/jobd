@@ -1599,7 +1599,15 @@ def _render_dot(jobs: list[dict], orphan_ids: set[int]) -> str:
         cmd = " ".join(j["cmd"])
         if len(cmd) > 40:
             cmd = cmd[:37] + "..."
-        label = f"{j['id']}\\n{j['project']}\\n{j['state']}\\n{cmd}"
+        # `\` is the escape character of a DOT string. Left single, a trailing one
+        # escapes the closing quote (graphviz rejects the whole graph) and `\n`, `\l`
+        # or `\N` in a command is drawn as a break or as the node's id. Doubled,
+        # graphviz draws it as written. This comes after the cut, so the 40 characters
+        # are the ones the user wrote, and before the `\n` between the fields is added.
+        cmd = cmd.replace("\\", "\\\\")
+        project = j["project"].replace("\\", "\\\\")
+        state = j["state"].replace("\\", "\\\\")
+        label = f"{j['id']}\\n{project}\\n{state}\\n{cmd}"
         label = label.replace('"', "'")
         lines.append(f'  {j["id"]} [label="{label}", color={color}];')
     by_id = {j["id"] for j in jobs}
