@@ -371,7 +371,10 @@ def install_preemption_handler(checkpoint_fn: Callable[[float], None]) -> None:
     durably save state; it receives the remaining grace as a float so it
     can self-cap. Exceptions are logged and the process exits 1 without
     printing the sentinel — the broker won't fire the
-    `checkpoint_complete` observability event for failed checkpoints.
+    `checkpoint_complete` observability event for failed checkpoints. The exit
+    never depends on the logging: a line that cannot be written (stream closed,
+    reader gone) or built is dropped and the process still exits, and an error
+    text that is not valid UTF-8 is logged with backslash escapes.
 
     `checkpoint_fn` runs inside the SIGTERM handler, so it must use only
     async-signal-safe operations: prefer writing state to the
@@ -403,14 +406,30 @@ def install_preemption_handler(checkpoint_fn: Callable[[float], None]) -> None:
         # (write to the JOBD_CHECKPOINT_DIR, or use os.write) for the same
         # reason. The sentinel below is written directly to stdout (fd 1), where
         # the worker scans for it byte-for-byte.
+        #
+        # The exit is in a `finally` because nothing the writes do may stop it.
+        # An exception out of a signal handler lands in whatever the main thread
+        # is running, and a loop that catches Exception there carries on past
+        # SIGTERM until the worker's SIGKILL. A write fails when the stream is
+        # closed or its reader is gone; the line cannot be built when an
+        # exception's __str__ raises. The exit code is the checkpoint's outcome
+        # whether or not the line gets out.
         _preempt_state["sigterm_at"] = _time.monotonic()
         try:
             checkpoint_fn(time_remaining())
         except Exception as e:  # noqa: BLE001 — surface anything from user code
-            os.write(2, f"[jobd] checkpoint_fn raised: {e}\n".encode())
-            os._exit(1)
-        os.write(1, (CHECKPOINT_COMPLETE_TOKEN + "\n").encode())
-        os._exit(0)
+            try:
+                # backslashreplace, as sys.stderr's own handler is: a message
+                # holding a lone surrogate (a file name that is not UTF-8, as
+                # os.fsdecode returns it) cannot be encoded strictly, and is
+                # logged with that character escaped rather than lost.
+                os.write(2, f"[jobd] checkpoint_fn raised: {e}\n".encode(errors="backslashreplace"))
+            finally:
+                os._exit(1)
+        try:
+            os.write(1, (CHECKPOINT_COMPLETE_TOKEN + "\n").encode())
+        finally:
+            os._exit(0)
 
     _signal.signal(_signal.SIGTERM, _handler)
 
