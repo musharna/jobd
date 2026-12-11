@@ -90,6 +90,9 @@ def test_one_default_set_is_written_alone_under_its_own_key(name):
     [
         # False is a value, not "unset": it overrides a `_default` floor of true.
         ("preemptible", False, False),
+        # The same holds for escalate_to_arc (ProjectDefaults' docstring), which this
+        # function used to test for truth and so dropped when false.
+        ("escalate_to_arc", False, False),
         # 0 is the bottom of the defaults.priority bounds.
         ("priority", 0, 0),
         # An all-default `requires` is still a `requires`, and `gpu: null` is kept:
@@ -118,10 +121,17 @@ def test_roots_alone_are_written_without_a_defaults_block():
     [
         ProjectEntry(priority=55, defaults=ProjectDefaults(**EVERY_DEFAULT), roots=ROOTS),
         ProjectEntry(priority=55, defaults=ProjectDefaults(preemptible=False)),
+        ProjectEntry(priority=55, defaults=ProjectDefaults(escalate_to_arc=False)),
         ProjectEntry(priority=55, defaults=ProjectDefaults(requires=JobRequires())),
         ProjectEntry(priority=40),
     ],
-    ids=["everything", "preemptible-false", "requires-all-default", "bare"],
+    ids=[
+        "everything",
+        "preemptible-false",
+        "escalate-to-arc-false",
+        "requires-all-default",
+        "bare",
+    ],
 )
 def test_what_it_writes_is_read_back_by_the_real_loader_as_the_same_entry(tmp_path, entry):
     """The docstring calls this "the YAML on-disk shape": written through real YAML into a
@@ -153,6 +163,7 @@ def sample_projects_yaml(tmp_path):
         "      priority: 70\n"
         "      escalate_to_arc: true\n"
         "  bare: { priority: 30 }\n"
+        "  optout: { priority: 50, defaults: { escalate_to_arc: false } }\n"
     )
     return path
 
@@ -169,4 +180,25 @@ def test_get_projects_returns_each_entry_in_this_shape(client):
         },
         "alpha": {"priority": 55, "defaults": EVERY_DEFAULT_DUMPED, "roots": ROOTS},
         "bare": {"priority": 30},
+        "optout": {"priority": 50, "defaults": {"escalate_to_arc": False}},
     }
+
+
+def _resolved_escalate_to_arc(client, project):
+    response = client.post("/resolve", json={"cmd": ["true"], "cwd": "/tmp", "project": project})
+    assert response.status_code == 200, response.text
+    return response.json()["effective_escalate_to_arc"]["value"]
+
+
+def test_get_projects_shows_the_opt_out_that_resolution_applies(client):
+    """`_default` sets escalate_to_arc: true for every project; `optout` sets it false,
+    and `bare` says nothing. Resolution gives `optout` False and `bare` the floor's True.
+    `GET /projects` must tell them apart: it used to write neither, so `optout` read as
+    inheriting the floor it had opted out of."""
+    projects = client.get("/projects").json()
+
+    assert _resolved_escalate_to_arc(client, "optout") is False
+    assert projects["optout"] == {"priority": 50, "defaults": {"escalate_to_arc": False}}
+
+    assert _resolved_escalate_to_arc(client, "bare") is True
+    assert projects["bare"] == {"priority": 30}
