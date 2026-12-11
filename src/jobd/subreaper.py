@@ -148,15 +148,23 @@ def sweep_and_kill_reparented_orphans(
     """SIGTERM reparented orphans not in known_pids; SIGKILL survivors
     after escalate_after_s.
 
+    Every orphan is this process's child, so a dead one stays a zombie
+    (and keeps its ppid, so the next sweep would find it again) until it
+    is waited for. An orphan that has already exited is reaped and not
+    signaled; one that exits after SIGTERM is reaped at the escalation
+    check; one that needs SIGKILL is reaped by the next sweep.
+
     Returns the list of PIDs signaled. ESRCH (already-exited) is
-    swallowed silently; EPERM is logged but counted (we still got far
-    enough to attempt the signal).
+    swallowed silently; any other kill error (EPERM) is logged and the
+    PID is not counted.
     """
     orphans = sweep_reparented_orphans(known_pids)
     if not orphans:
         return []
     signaled: list[int] = []
     for pid in orphans:
+        if _reap_if_exited(pid):
+            continue
         try:
             os.kill(pid, signal_first)
             signaled.append(pid)
@@ -175,11 +183,10 @@ def sweep_and_kill_reparented_orphans(
     # Brief wait, then SIGKILL anything still around.
     time.sleep(max(0.0, float(escalate_after_s)))
     for pid in list(signaled):
-        try:
-            os.kill(pid, 0)
-        except OSError as e:
-            if e.errno == errno.ESRCH:
-                continue
+        # Not `kill(pid, 0)`: that succeeds on a zombie, so it took every
+        # orphan SIGTERM had killed for a survivor and left it unreaped.
+        if _reap_if_exited(pid):
+            continue
         # Still alive — escalate.
         try:
             os.kill(pid, signal.SIGKILL)
@@ -192,3 +199,16 @@ def sweep_and_kill_reparented_orphans(
                 e,
             )
     return signaled
+
+
+def _reap_if_exited(pid: int) -> bool:
+    """Reap `pid` if it has exited; True unless it is a live child of ours.
+
+    ECHILD means it is no longer ours to wait for (reaped elsewhere), and
+    its PID may already belong to another process, so it is not signaled.
+    """
+    try:
+        done, _status = os.waitpid(pid, os.WNOHANG)
+    except ChildProcessError:
+        return True
+    return done != 0

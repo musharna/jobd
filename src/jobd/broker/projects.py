@@ -21,10 +21,14 @@ projects_mutation_lock = threading.Lock()
 def _entry_to_yaml_dict(entry: ProjectEntry) -> dict:
     """Serialize one ProjectEntry to the YAML on-disk shape.
 
-    Critical: emit the ``defaults:`` block whenever it carries non-zero
-    values. Older code dropped defaults on every ``set_project_priority``
+    Critical: emit the ``defaults:`` block whenever any field in it is set.
+    Older code dropped defaults on every ``set_project_priority``
     or ``nudge_project_priority`` call, silently erasing them after one
     nudge — see docs/projects-yaml.md §8 round-trip canary test.
+
+    "Set" means "not None", for every field: ``False`` is a value (it
+    overrides a ``_default`` floor of true, see ProjectDefaults), so a key
+    left out here reads as "inherits the floor".
     """
     out: dict = {"priority": entry.priority}
     d = entry.defaults
@@ -43,7 +47,7 @@ def _entry_to_yaml_dict(entry: ProjectEntry) -> dict:
         defaults_dict["preemptible"] = d.preemptible
     if d.priority is not None:
         defaults_dict["priority"] = d.priority
-    if d.escalate_to_arc:
+    if d.escalate_to_arc is not None:
         defaults_dict["escalate_to_arc"] = d.escalate_to_arc
     if defaults_dict:
         out["defaults"] = defaults_dict
