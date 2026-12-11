@@ -33,6 +33,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -166,6 +167,39 @@ def sleeper() -> Iterator[subprocess.Popen]:
         if child.poll() is None:
             child.kill()
         child.wait(timeout=30)
+
+
+class SubprocessClock:
+    """The clock `subprocess` reads its deadlines from, made virtual.
+
+    `subprocess` takes `_time` (`time.monotonic`, bound at import) for every
+    deadline and waits with `time.sleep`. Before 3.13 the `TimeoutExpired` that
+    `run(..., timeout=5)` raises does not carry the 5 it was given: with no
+    pipes, `communicate` calls `wait(timeout=endtime - _time())` and `wait`
+    raises with that recomputed value, a hair under 5 on a real clock (3.13
+    puts the original back). Here time moves only when `subprocess` sleeps, so
+    nothing passes between the deadline and that subtraction: the value is
+    exactly 5.0 on every version, and the 5 s pass without a real wait.
+    """
+
+    START = 1000.0  # 1000.0 + 5 - 1000.0 is exactly 5.0 in binary floating point
+
+    def __init__(self) -> None:
+        self.now = self.START
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+        time.sleep(0)  # yield the CPU; no real time has to pass
+
+    def __getattr__(self, name: str):
+        return getattr(time, name)  # anything else subprocess asks of `time`
+
+    def install(self, patch: pytest.MonkeyPatch) -> None:
+        patch.setattr(subprocess, "_time", self.monotonic)
+        patch.setattr(subprocess, "time", self)
 
 
 def _stub_systemctl(bin_dir: Path, body: str) -> None:
@@ -337,8 +371,9 @@ def test_the_real_run_without_systemctl_or_with_a_hung_one_signals_the_real_chil
 ):
     """No `systemctl` on PATH: the real FileNotFoundError is logged whole and
     the real child is sent SIGTERM. A `systemctl` that hangs: the real run
-    gives up after exactly 5 s (the TimeoutExpired it raises carries its
-    timeout and the argv), and the child is still signalled. Beside them a
+    gives up after exactly 5 s of `subprocess`'s own clock, made virtual for
+    that call (`SubprocessClock`), the TimeoutExpired it raises carries that 5
+    and the argv, and the child is still signalled. Beside them a
     `systemctl` that answers: no line, and the child is left running."""
     sleep = shutil.which("sleep")
     assert sleep is not None
@@ -379,15 +414,23 @@ def test_the_real_run_without_systemctl_or_with_a_hung_one_signals_the_real_chil
         # exec: the stub becomes the sleep, so the run's kill on timeout ends it.
         _stub_systemctl(bin_dir, f"exec {sleep} 30\n")
         hung = child()
-        _run(hung, UNIT).signal_workload("TERM")
+        clock = SubprocessClock()
+        with monkeypatch.context() as during:
+            # Only for this call: the children's own waits keep the real clock.
+            clock.install(during)
+            _run(hung, UNIT).signal_workload("TERM")
         assert hung.wait(timeout=30) == -signal.SIGTERM
         [record] = records
         error = record.args[2]
         assert type(error) is subprocess.TimeoutExpired
         assert (error.cmd, error.timeout) == (_argv("TERM"), SYSTEMCTL_TIMEOUT_S)
+        # The deadline was the virtual one: the run waited on its own clock
+        # until 5 s had passed there, and gave up no earlier.
+        assert clock.now - SubprocessClock.START >= SYSTEMCTL_TIMEOUT_S
+        # error.timeout's own text: `5` on 3.13+, `5.0` before (see the clock).
         assert record.getMessage() == (
             f"systemctl kill {UNIT} TERM error: "
-            f"Command '{_argv('TERM')}' timed out after {SYSTEMCTL_TIMEOUT_S} seconds"
+            f"Command '{_argv('TERM')}' timed out after {error.timeout} seconds"
         )
     finally:
         for c in children:
