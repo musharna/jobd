@@ -461,3 +461,27 @@ def test_the_passthroughs_translate_errors_like_every_other_call(broker, client)
         assert (e.value.status_code, e.value.detail) == (409, "busy")
     broker.reply = httpx.Response(200, json={})
     assert client.get("/p").status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# list_jobs: each filter is sent under its own name, and only when it is set.
+# ---------------------------------------------------------------------------
+
+
+def test_list_jobs_with_no_filter_sends_no_params(broker, client) -> None:
+    broker.reply = httpx.Response(200, json={"jobs": [], "counts": {}})
+    assert client.list_jobs() == {"jobs": [], "counts": {}}
+    assert broker.last == _req("GET", "/jobs")
+
+
+def test_list_jobs_sends_every_filter_it_is_given(broker, client) -> None:
+    broker.reply = httpx.Response(200, json={"jobs": [1]})
+    assert client.list_jobs(state="queued", project="p", limit=5) == {"jobs": [1]}
+    assert broker.last == _req(
+        "GET", "/jobs", query=[("state_filter", "queued"), ("project", "p"), ("limit", "5")]
+    )
+
+
+def test_list_jobs_skips_empty_filters_but_sends_a_zero_limit(broker, client) -> None:
+    client.list_jobs(state="", project="", limit=0)
+    assert broker.last == _req("GET", "/jobs", query=[("limit", "0")])
