@@ -666,3 +666,21 @@ def test_vram_fit_warning_leaves_the_implicit_floor_alone():
     assert fit(req(needs=["cuda-0gb"]), "any", [zero], vram_gb=0.0) is None
     # Control: the same full worker is warned on for an explicit 2 GB.
     assert fit(req(gpu=True), "any", [full], vram_gb=2.0) == _vram_fit("2", "full -0.5 GB")
+
+
+# ---- pick_next_job --------------------------------------------------------
+
+
+def test_pick_next_job_highest_priority_then_oldest_that_fits():
+    w = snap(**EDGE)
+    low = Job(id=1, priority=50, submitted_at=T0)
+    high = Job(id=2, priority=80, submitted_at=T0.replace(second=1))
+    mid = Job(id=3, priority=70, submitted_at=T0.replace(hour=11, minute=59, second=55))
+    assert matcher.pick_next_job([low, high, mid], w) is high
+    newer = Job(id=4, priority=80, submitted_at=T0.replace(second=5))
+    older = Job(id=5, priority=80, submitted_at=T0)
+    assert matcher.pick_next_job([newer, older], w) is older
+    big = Job(id=6, priority=90, vram_gb=99)
+    assert matcher.pick_next_job([big, low, mid], w) is mid
+    assert matcher.pick_next_job([big], w) is None
+    assert matcher.pick_next_job([], w) is None
