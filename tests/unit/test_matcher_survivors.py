@@ -144,3 +144,13 @@ def test_vram_request_floor_only_for_gpu_true():
     assert matcher._vram_request_gb(0, req(gpu=None)) == 0.0
     assert matcher._vram_request_gb(0, None) == 0.0
     assert matcher._vram_request_gb(-3, None) == 0.0
+
+
+# ---- vram_request_gb ------------------------------------------------------
+
+
+def test_vram_request_gb_passes_both_fields_through():
+    tagged = req(needs=["cuda-12gb"])
+    assert matcher.vram_request_gb(0, tagged) == 12.0
+    assert matcher.vram_request_gb(5, tagged) == 5.0
+    assert matcher.vram_request_gb(0, None) == 0.0
