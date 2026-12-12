@@ -27,6 +27,7 @@ import pytest
 import respx
 
 from jobd.client import (
+    _UNREACHABLE_HINTS,
     BrokerRefusal,
     BrokerServerError,
     BrokerUnreachable,
@@ -243,3 +244,91 @@ def test_exit_closes_the_http_client(client) -> None:
     assert client._client.is_closed is True
     with JobdClient(URL) as c:
         assert c.__enter__() is c
+
+
+# ---------------------------------------------------------------------------
+# _request: what it sends, and which status becomes which error.
+# ---------------------------------------------------------------------------
+
+
+def test_a_request_goes_to_the_base_url_plus_path_with_its_arguments(broker, client) -> None:
+    r = client._request("PUT", "/a/b", params={"k": "v"}, json={"x": 1})
+    assert type(r) is httpx.Response
+    assert r.json() == {"ok": True}
+    assert broker.last == _req("PUT", "/a/b", query=[("k", "v")], body=_json({"x": 1}))
+    assert str(broker.requests[0].url) == "http://broker.test/a/b?k=v"
+
+
+@pytest.mark.parametrize("status", [200, 204, 399, 600])
+def test_a_status_outside_400_to_599_is_returned(broker, client, status) -> None:
+    broker.reply = httpx.Response(status, text="body")
+    r = client._request("GET", "/x")
+    assert (r.status_code, r.text) == (status, "body")
+
+
+@pytest.mark.parametrize("status", [500, 503, 599])
+def test_a_5xx_is_a_server_error_quoting_500_characters_of_the_body(broker, client, status) -> None:
+    broker.reply = httpx.Response(status, text="a" * 500 + "TAIL")
+    with pytest.raises(BrokerServerError) as e:
+        client._request("GET", "/x")
+    assert type(e.value) is BrokerServerError
+    assert str(e.value) == f"broker {status}: " + "a" * 500
+    assert e.value.status_code == status
+    # Positive control: the same request answered 200 returns.
+    broker.reply = httpx.Response(200, text="fine")
+    assert client._request("GET", "/x").text == "fine"
+
+
+@pytest.mark.parametrize("status", [400, 404, 499])
+def test_a_4xx_is_a_refusal_carrying_the_detail_field(broker, client, status) -> None:
+    broker.reply = httpx.Response(status, json={"detail": "no such job", "other": 1})
+    with pytest.raises(BrokerRefusal) as e:
+        client._request("GET", "/x")
+    assert type(e.value) is BrokerRefusal
+    assert (str(e.value), e.value.status_code, e.value.detail) == (
+        f"broker {status}",
+        status,
+        "no such job",
+    )
+    broker.reply = httpx.Response(200, json={"detail": "not an error"})
+    assert client._request("GET", "/x").json() == {"detail": "not an error"}
+
+
+@pytest.mark.parametrize(
+    ("reply", "detail"),
+    [
+        # JSON with no `detail`: the whole body text.
+        (httpx.Response(422, json={"error": "bad"}), '{"error":"bad"}'),
+        # Not JSON: the body text.
+        (httpx.Response(422, text="plain refusal"), "plain refusal"),
+        # JSON that is not an object (no .get): the body text.
+        (httpx.Response(422, json=["a", "b"]), '["a","b"]'),
+        # A null or empty detail, and an empty body: "" rather than None.
+        (httpx.Response(422, json={"detail": None}), ""),
+        (httpx.Response(422, json={"detail": ""}), ""),
+        (httpx.Response(422), ""),
+    ],
+)
+def test_a_refusal_without_a_usable_detail_falls_back_to_the_body(
+    broker, client, reply, detail
+) -> None:
+    broker.reply = reply
+    with pytest.raises(BrokerRefusal) as e:
+        client._request("GET", "/x")
+    assert (str(e.value), e.value.status_code, e.value.detail) == ("broker 422", 422, detail)
+
+
+def test_a_transport_failure_is_unreachable_raised_from_the_httpx_error(client) -> None:
+    err = httpx.ConnectError("[Errno 111] Connection refused")
+    with respx.mock(assert_all_called=False) as router:
+        router.route(host="broker.test", path="/down").mock(side_effect=err)
+        router.route(host="broker.test", path="/up").mock(return_value=httpx.Response(200))
+        with pytest.raises(BrokerUnreachable) as e:
+            client._request("GET", "/down")
+        assert e.value.__cause__ is err
+        assert (str(e.value), e.value.kind, e.value.hint) == (
+            "ConnectError: [Errno 111] Connection refused (JOBD_URL=http://broker.test)",
+            "refused",
+            _UNREACHABLE_HINTS["refused"],
+        )
+        assert client._request("GET", "/up").status_code == 200
