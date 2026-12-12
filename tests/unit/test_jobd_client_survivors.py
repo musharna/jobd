@@ -167,3 +167,79 @@ def test_a_cycle_is_walked_once() -> None:
     c = OSError("c")
     c.__cause__ = c
     assert list(_cause_chain(c)) == [c]
+
+
+# ---------------------------------------------------------------------------
+# JobdClient.__init__: the URL it resolves, the token, the header, the timeouts.
+# ---------------------------------------------------------------------------
+
+
+def _timeouts(c: JobdClient) -> tuple:
+    t = c._client.timeout
+    return (t.connect, t.read, t.write, t.pool)
+
+
+def test_the_url_given_wins_over_jobd_url_and_loses_its_trailing_slashes(monkeypatch) -> None:
+    monkeypatch.setenv("JOBD_URL", "http://from-env.example:1")
+    with JobdClient("http://given.example:2//") as c:
+        assert c.base_url == "http://given.example:2"
+    # Only slashes go: a URL ending in another character keeps it.
+    with JobdClient("http://BOX/") as c:
+        assert c.base_url == "http://BOX"
+
+
+def test_jobd_url_is_read_when_no_url_is_given(monkeypatch) -> None:
+    monkeypatch.setenv("JOBD_URL", "http://from-env.example:1/")
+    with JobdClient() as c:
+        assert c.base_url == "http://from-env.example:1"
+    # An empty url argument reads the environment too.
+    with JobdClient("") as c:
+        assert c.base_url == "http://from-env.example:1"
+
+
+def test_with_neither_the_client_dials_the_local_default(monkeypatch) -> None:
+    monkeypatch.delenv("JOBD_URL", raising=False)
+    with JobdClient() as c:
+        assert c.base_url == "http://127.0.0.1:8765"
+    monkeypatch.setenv("JOBD_URL", "")
+    with JobdClient() as c:
+        assert c.base_url == "http://127.0.0.1:8765"
+
+
+def test_the_token_is_stripped_and_sent_as_a_bearer_header(monkeypatch) -> None:
+    monkeypatch.setenv("JOBD_API_TOKEN", "  s3cret\n")
+    with JobdClient(URL) as c:
+        assert c.token == "s3cret"
+        assert c._client.headers.get("Authorization") == "Bearer s3cret"
+
+
+@pytest.mark.parametrize("raw", [None, "", "   "])
+def test_no_token_means_no_header_and_an_empty_token(monkeypatch, raw) -> None:
+    if raw is None:
+        monkeypatch.delenv("JOBD_API_TOKEN", raising=False)
+    else:
+        monkeypatch.setenv("JOBD_API_TOKEN", raw)
+    with JobdClient(URL) as c:
+        assert c.token == ""
+        assert "Authorization" not in c._client.headers
+    # Positive control: a real token in the same environment is sent.
+    monkeypatch.setenv("JOBD_API_TOKEN", "tok")
+    with JobdClient(URL) as c:
+        assert c._client.headers.get("Authorization") == "Bearer tok"
+
+
+def test_the_default_timeouts_are_five_to_connect_and_thirty_for_the_rest(client) -> None:
+    assert _timeouts(client) == (5.0, 30.0, 30.0, 30.0)
+
+
+def test_a_timeout_pair_sets_connect_then_the_other_three() -> None:
+    with JobdClient(URL, timeout=(1.5, 7.25)) as c:
+        assert _timeouts(c) == (1.5, 7.25, 7.25, 7.25)
+
+
+def test_exit_closes_the_http_client(client) -> None:
+    assert client._client.is_closed is False
+    client.__exit__(None, None, None)
+    assert client._client.is_closed is True
+    with JobdClient(URL) as c:
+        assert c.__enter__() is c
