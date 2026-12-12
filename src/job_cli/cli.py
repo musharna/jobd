@@ -374,6 +374,8 @@ def submit(
         )
         for w in resp.get("warnings") or []:
             typer.secho(f"  ⚠ {w}", fg="yellow", err=True)
+        if resp.get("vram_history"):
+            typer.echo(f"  {resp['vram_history']}", err=True)
         if wait:
             # Wait on EVERY member, then fail if any did (as `job status A<id>`
             # does). `_stream_wait` exits the process, so calling it here ended
@@ -389,6 +391,8 @@ def submit(
         # stderr, like every other human-facing line in this function: stdout
         # carries the submit JSON alone, so `job submit ... | jq .id` parses.
         typer.secho(note, err=True)
+    if resp.get("vram_history"):
+        typer.echo(resp["vram_history"], err=True)
     if eta:
         banner = _eta_banner_line(resp)
         if banner:
@@ -950,6 +954,9 @@ def _render_status(j: dict) -> str:
     if j.get("max_retries"):
         held = f"  next attempt not before {j['not_before']}" if j.get("not_before") else ""
         lines.append(f"  retries  ={j.get('attempt', 0)}/{j['max_retries']} used{held}")
+    if j.get("peak_vram_gb") is not None:
+        how = "whole card, upper bound" if j.get("peak_vram_method") == "card" else "per process"
+        lines.append(f"  peak_vram={j['peak_vram_gb']:g} GB ({how})")
     if j.get("warning"):
         lines.append(f"  ⚠ {j['warning']}")
     lines.extend(_eta_lines(j))

@@ -528,7 +528,11 @@ def test_adopted_vram_is_owned_not_unregistered_and_not_reserved_twice(
     """The crux. The process holds 4 GB and the job declares 6. Before adoption
     those 4 GB are foreign load. After: they are the job's, only the 2 GB it does
     not yet hold are reserved on top, and none of it is still 'unregistered'."""
-    monkeypatch.setattr(job_worker, "nvidia_processes", lambda: [(sleeper.pid, 4096)])
+    monkeypatch.setattr(
+        job_worker,
+        "gpu_sample",
+        lambda **_: job_worker.GpuSample(True, tuple([(sleeper.pid, 4096)])),
+    )
     monkeypatch.setattr(job_worker, "nvidia_free_vram_gb", lambda: 20.0)
     tracked: set[int] = set()
     before = job_worker.resource_snapshot(tracked)
@@ -560,6 +564,9 @@ def test_adopted_vram_is_owned_not_unregistered_and_not_reserved_twice(
                 "exit_code": None,
                 "final_state": "orphaned",
                 "termination_reason": "adopted_exit_unobserved",
+                # the 4 GB it held at the snapshot taken while it was watched (#271)
+                "peak_vram_gb": 4.0,
+                "peak_vram_method": "process",
             },
         )
     ]
@@ -574,7 +581,9 @@ def test_a_forked_child_of_the_adopted_process_is_owned_too(clean_worker_state, 
     try:
         assert _until(lambda: psutil.Process(parent.pid).children())
         child = psutil.Process(parent.pid).children()[0].pid
-        monkeypatch.setattr(job_worker, "nvidia_processes", lambda: [(child, 2048)])
+        monkeypatch.setattr(
+            job_worker, "gpu_sample", lambda **_: job_worker.GpuSample(True, tuple([(child, 2048)]))
+        )
         monkeypatch.setattr(job_worker, "nvidia_free_vram_gb", lambda: 20.0)
         tracked: set[int] = set()
         assert job_worker.resource_snapshot(tracked)["unregistered_vram_gb"] == 2.0

@@ -24,6 +24,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
@@ -574,6 +575,7 @@ def _watch_adopted_job(
     `_start_adopted_watchers`; this owns releasing it. Launches nothing."""
     job_id = int(job["id"])
     pid = int(job["adopt_pid"])
+    _vram_peak_begin(job_id)
     _tracked_pids_add(tracked_pids, pid)
     _register_in_flight_pid(job_id, pid)
     with _in_flight_pids_lock:
@@ -618,9 +620,11 @@ def _watch_adopted_job(
                     "exit_code": None,
                     "final_state": outcome.final_state,
                     "termination_reason": outcome.termination_reason,
+                    **_vram_peak_end(job_id),
                 },
             )
     finally:
+        _vram_peak_end(job_id)
         with _in_flight_lock:
             if outcome is not None:
                 _adopt_done.add(job_id)
@@ -720,20 +724,64 @@ def hostname() -> str:
     return os.environ.get("JOBD_WORKER_HOST", h)
 
 
-def nvidia_processes() -> list[tuple[int, int]]:
-    """Return [(pid, MiB)] for all CUDA processes."""
+_MIB = 1024 * 1024
+
+
+@dataclass(frozen=True)
+class GpuSample:
+    """One NVML reading: every CUDA process on every device, as (pid, MiB).
+
+    MiB is None where the driver reports the process's memory as unavailable
+    (`[N/A]`: every process under WSL). `card_used_mib` is the used memory of
+    all devices together, read only when some process is `[N/A]`. `error` names
+    a device whose process query failed, so the reading is partial. `nvml` is
+    False when NVML is not up and nothing was read."""
+
+    nvml: bool = False
+    procs: tuple[tuple[int, int | None], ...] = ()
+    card_used_mib: int | None = None
+    error: str | None = None
+
+    def mib(self) -> list[tuple[int, int]]:
+        """(pid, MiB) with an unavailable figure read as 0, as the VRAM sums take it."""
+        return [(pid, used or 0) for pid, used in self.procs]
+
+    @property
+    def per_process(self) -> bool:
+        """Whether every process's own figure is known."""
+        return all(used is not None for _, used in self.procs)
+
+
+def gpu_sample(*, card: bool = True) -> GpuSample:
+    """Read every CUDA process once, plus the card total if some figure is `[N/A]`
+    and `card` is set. A device whose process query fails is skipped, as it
+    always was, and named in `error`."""
     if not _nvml_ok():
-        return []
-    out: list[tuple[int, int]] = []
+        return GpuSample()
+    procs: list[tuple[int, int | None]] = []
+    handles = []
+    error: str | None = None
     for i in range(pynvml.nvmlDeviceGetCount()):
         handle = pynvml.nvmlDeviceGetHandleByIndex(i)
+        handles.append(handle)
         try:
-            procs = pynvml.nvmlDeviceGetComputeRunningProcesses(handle)
-            for p in procs:
-                out.append((p.pid, p.usedGpuMemory // (1024 * 1024) if p.usedGpuMemory else 0))
-        except pynvml.NVMLError:
-            pass
-    return out
+            for p in pynvml.nvmlDeviceGetComputeRunningProcesses(handle):
+                used = p.usedGpuMemory
+                procs.append((p.pid, None if used is None else used // _MIB))
+        except pynvml.NVMLError as e:
+            error = error or f"device {i} process query failed: {e}"
+    card_used_mib: int | None = None
+    if card and any(used is None for _, used in procs):
+        try:
+            card_used_mib = sum(pynvml.nvmlDeviceGetMemoryInfo(h).used for h in handles) // _MIB
+        except pynvml.NVMLError as e:
+            error = error or f"memory info query failed: {e}"
+    return GpuSample(True, tuple(procs), card_used_mib, error)
+
+
+def nvidia_processes() -> list[tuple[int, int]]:
+    """Return [(pid, MiB)] for all CUDA processes; an `[N/A]` figure reads as 0."""
+    return gpu_sample(card=False).mib()
 
 
 def nvidia_free_vram_gb() -> float:
@@ -763,6 +811,123 @@ def compute_owned_vram(nvidia_procs: Iterable[tuple[int, int]], owned_pids: set[
     on top (M6)."""
     mib = sum(used for pid, used in nvidia_procs if pid in owned_pids)
     return round(mib / 1024.0, 2)
+
+
+# Issue #271 (observe only): the most GPU memory each in-flight job held, over
+# the samples `resource_snapshot` already takes (every heartbeat and /next-job
+# poll), reported with the job's /complete. Nothing on the worker or the broker
+# routes on it. A peak is the max over samples, so a spike shorter than the
+# sampling interval is missed.
+#
+# "process": the sum of the figures NVML gives for the job's own pids.
+# "card": NVML gives no per-process figure (`[N/A]`, as under WSL), so the
+#   whole card's used memory, which is an upper bound on the job's. Taken only
+#   while the job is alone on the card: this worker's sole in-flight job, and
+#   every process NVML lists there is the job's. One card sample taken with
+#   another job in flight, or another process on the card, voids the peak,
+#   since the card total then includes that memory (a `sleep` job on a WSL
+#   card other sessions were using read 22.7 GB).
+# A failed sample voids the peak too: a reading that missed part of the run is
+# not a peak. A void or never-sampled peak is reported as nothing, not a guess.
+@dataclass
+class _VramPeak:
+    peak_mib: int | None = None
+    card: bool = False
+    void: str | None = None
+
+
+_vram_peaks: dict[int, _VramPeak] = {}
+_vram_peaks_lock = threading.Lock()
+
+
+def _vram_peak_begin(job_id: int) -> None:
+    with _vram_peaks_lock:
+        _vram_peaks[job_id] = _VramPeak()
+
+
+def _vram_peak_end(job_id: int) -> dict:
+    """Stop tracking `job_id`; return the /complete fields for its peak, or {}."""
+    with _vram_peaks_lock:
+        peak = _vram_peaks.pop(job_id, None)
+    if peak is None:
+        return {}
+    if peak.void is not None:
+        log.warning("job %s: no GPU memory peak recorded: %s", job_id, peak.void)
+        return {}
+    if peak.peak_mib is None:
+        return {}
+    return {
+        "peak_vram_gb": round(peak.peak_mib / 1024.0, 2),
+        "peak_vram_method": "card" if peak.card else "process",
+    }
+
+
+def _void_vram_peaks(reason: str) -> None:
+    """Void the peak of every tracked job: a sample was lost."""
+    with _vram_peaks_lock:
+        for job_id, peak in _vram_peaks.items():
+            if peak.void is None:
+                peak.void = reason
+                log.error("job %s: GPU memory peak voided: %s", job_id, reason)
+
+
+def _job_gpu_pids(pids: list[int]) -> set[int]:
+    """A job's pids (top-level pid first, then its scope's) plus every live
+    descendant of the top-level pid, which covers a job with no scope cgroup
+    (fast path, adopted) whose CUDA context lives in a forked child."""
+    out = set(pids)
+    if pids:
+        with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied):
+            out.update(c.pid for c in psutil.Process(pids[0]).children(recursive=True))
+    return out
+
+
+def _observe_vram_peaks(
+    sample: GpuSample, pid_map: dict[str, list[int]], ids_before: list[int]
+) -> None:
+    """Fold one GPU sample into the peak of every tracked job. `pid_map` is the
+    heartbeat's {job_id: [pids]}; `ids_before` is the in-flight id list read
+    before the sample was taken, so a job counts as alone on the card only if
+    it was alone both before and after."""
+    if not sample.nvml:
+        return
+    with _vram_peaks_lock:
+        tracked = list(_vram_peaks)
+    if not tracked:
+        return
+    if sample.error is not None:
+        _void_vram_peaks(sample.error)
+        return
+    ids_after = _in_flight_ids()
+    held: dict[int, int] = {}
+    alone: dict[int, bool] = {}
+    for job_id in tracked:
+        pids = _job_gpu_pids(pid_map.get(str(job_id), []))
+        held[job_id] = sum(used or 0 for pid, used in sample.procs if pid in pids)
+        alone[job_id] = all(pid in pids for pid, _ in sample.procs)
+    with _vram_peaks_lock:
+        for job_id in tracked:
+            peak = _vram_peaks.get(job_id)
+            if peak is None or peak.void is not None:
+                continue
+            if sample.per_process:
+                mib = held[job_id]
+            elif ids_before != [job_id] or ids_after != [job_id]:
+                peak.void = "per-process GPU memory unavailable and the card was shared"
+                log.info("job %s: GPU memory peak voided: %s", job_id, peak.void)
+                continue
+            elif not alone[job_id]:
+                peak.void = "per-process GPU memory unavailable and another process is on the card"
+                log.info("job %s: GPU memory peak voided: %s", job_id, peak.void)
+                continue
+            elif sample.card_used_mib is None:
+                peak.void = "per-process GPU memory unavailable and no card total read"
+                log.error("job %s: GPU memory peak voided: %s", job_id, peak.void)
+                continue
+            else:
+                mib = sample.card_used_mib
+                peak.card = True
+            peak.peak_mib = mib if peak.peak_mib is None else max(peak.peak_mib, mib)
 
 
 def gpu_admission_check(required_gb: float, tracked_pids: set[int]) -> dict:
@@ -935,7 +1100,19 @@ def resource_snapshot(tracked_pids: set[int]) -> dict:
     # the full reservation so a second big job can't overcommit; a steady job
     # reserves ~0 because NVML already covers it. The live admission gate at
     # /next-job (#41) remains the safety net for overstated ads.
-    nvidia_procs = nvidia_processes()
+    ids_before = _in_flight_ids()
+    try:
+        # The card total is read only for a tracked peak that may need it.
+        with _vram_peaks_lock:
+            want_card = bool(_vram_peaks)
+        sample = gpu_sample(card=want_card)
+    except Exception as e:
+        _void_vram_peaks(f"GPU sample failed: {e!r}")
+        raise
+    nvidia_procs = sample.mib()
+    in_flight_pids = _in_flight_pid_map()
+    # The same sample feeds each in-flight job's GPU memory peak (#271).
+    _observe_vram_peaks(sample, in_flight_pids, ids_before)
     owned_pids = _effective_owned_pids(tracked_pids)
     alloc_vram, alloc_ram, alloc_cpus = _allocations_total()
     owned_vram = compute_owned_vram(nvidia_procs, owned_pids)
@@ -958,7 +1135,7 @@ def resource_snapshot(tracked_pids: set[int]) -> dict:
         "max_concurrent": _max_concurrent_jobs(),
         "running": _running_count(),
         "in_flight_job_ids": _in_flight_ids(),
-        "in_flight_pids": _in_flight_pid_map(),
+        "in_flight_pids": in_flight_pids,
         "version": _jobd_version,
     }
 
@@ -1728,6 +1905,7 @@ def run_job(client: httpx.Client, job: dict, tracked_pids: set[int]) -> None:
     # cgroup. Without it, a multi-process GPU job inflated unregistered_vram_gb
     # (spurious contention) and, at max_concurrent>1, made the worker refuse its
     # own second job. (RTX 5090 verified, 2026-06-01.)
+    _vram_peak_begin(job_id)
     _tracked_pids_add(tracked_pids, proc.pid)
     _register_in_flight_pid(job_id, proc.pid)
     # Tell the broker the subprocess is live: assigned -> running. Best-effort:
@@ -1787,6 +1965,7 @@ def run_job(client: httpx.Client, job: dict, tracked_pids: set[int]) -> None:
         complete_payload = {"exit_code": rc, "final_state": run.final_state(rc)}
         if run.termination_reason is not None:
             complete_payload["termination_reason"] = run.termination_reason
+        complete_payload.update(_vram_peak_end(job_id))
         _terminal_posted = True
         _post_complete_with_retry(client, job_id, complete_payload)
     except Exception as _exc:
@@ -1825,6 +2004,7 @@ def run_job(client: httpx.Client, job: dict, tracked_pids: set[int]) -> None:
                         "exit_code": None,
                         "final_state": "failed",
                         "termination_reason": "worker_exec_error",
+                        **_vram_peak_end(job_id),
                     },
                 )
             except Exception as _pe:

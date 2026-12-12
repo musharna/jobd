@@ -18,6 +18,8 @@ description: Use before submitting work to jobd with jobd_submit, and when a job
   equals a card's size (`cuda-24gb` on a 24 GB card) can never dispatch even
   on an idle machine. Pass `extra.vram_gb` with the real need, or `gpu=true`
   alone, which asks for a 2 GB floor.
+  The submit reply's `vram_history`, when present, is the project's recent
+  measured GPU memory peaks; size the next request from it.
 - **CPUs come only from a profile.** Without `extra.profile` a job declares
   1 CPU. A multi-process job should name a profile that matches its worker
   count.

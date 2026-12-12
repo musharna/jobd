@@ -62,7 +62,7 @@ class _Rig:
             ),
         )
         monkeypatch.setattr(jw, "nvidia_free_vram_gb", lambda: self.driver_free_gb)
-        monkeypatch.setattr(jw, "nvidia_processes", lambda: self.procs)
+        monkeypatch.setattr(jw, "gpu_sample", lambda **_: jw.GpuSample(True, tuple(self.procs)))
         monkeypatch.setattr(jw, "_allocations_total", lambda: self.ads)
         monkeypatch.setattr(jw, "_effective_owned_pids", self._owned)
         monkeypatch.setattr(jw, "hostname", lambda: "rig-host")
