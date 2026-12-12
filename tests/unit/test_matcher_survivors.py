@@ -183,3 +183,49 @@ def test_gpu_opt_out_blocks_only_a_gpu_ask_on_an_opted_out_worker():
     # A worker that opted in is never blocked by this.
     assert matcher._gpu_opt_out_blocks(8.0, "any-gpu", on) is False
     assert matcher._gpu_opt_out_blocks(8.0, "any", on) is False
+
+
+# ---- fits_on_worker -------------------------------------------------------
+
+# 10.5 GB free -> 9.5 usable; 8 GB RAM free -> 7 usable; 4 idle CPUs -> 6 allowed.
+EDGE = dict(host="desk", aliases=("pool",), free_vram=10.5, free_ram=8.0, cpus=4)
+
+
+def test_fits_on_worker_at_each_resource_boundary():
+    w = snap(**EDGE)
+    assert matcher.fits_on_worker(Job(host_pin="desk", vram_gb=9.5, ram_gb=7.0, cpus=6), w) is True
+    assert matcher.fits_on_worker(Job(host_pin="desk", vram_gb=9.6, ram_gb=7.0, cpus=6), w) is False
+    assert matcher.fits_on_worker(Job(host_pin="desk", vram_gb=9.5, ram_gb=7.1, cpus=6), w) is False
+    assert matcher.fits_on_worker(Job(host_pin="desk", vram_gb=9.5, ram_gb=7.0, cpus=7), w) is False
+
+
+def test_fits_on_worker_host_pin_is_the_host_an_alias_or_any():
+    w = snap(**EDGE)  # no "any" among its aliases: "any" matches every worker anyway
+    assert matcher.fits_on_worker(Job(host_pin="desk"), w) is True
+    assert matcher.fits_on_worker(Job(host_pin="pool"), w) is True
+    assert matcher.fits_on_worker(Job(host_pin="any"), w) is True
+    assert matcher.fits_on_worker(Job(host_pin="other"), w) is False
+
+
+def test_fits_on_worker_skips_the_vram_check_only_without_a_request():
+    full = snap(free_vram=0.5)  # usable -0.5
+    assert matcher.fits_on_worker(Job(vram_gb=0), full) is True
+    assert matcher.fits_on_worker(Job(vram_gb=0, requires=req(gpu=True)), full) is False
+    nearly = snap(free_vram=1.25)  # usable 0.25: a 0.5 GB request does not fit
+    assert matcher.fits_on_worker(Job(vram_gb=0.5), nearly) is False
+    assert matcher.fits_on_worker(Job(vram_gb=0.25), nearly) is True
+
+
+def test_fits_on_worker_selectors_and_gpu_opt_out():
+    w = snap(arch="x86_64")
+    assert matcher.fits_on_worker(Job(requires=req(arch="x86_64")), w) is True
+    assert matcher.fits_on_worker(Job(requires=req(arch="arm64")), w) is False
+    off = snap(gpu=False, aliases=("any-gpu",))
+    assert matcher.fits_on_worker(Job(host_pin="any"), off) is True
+    assert matcher.fits_on_worker(Job(host_pin="any-gpu"), off) is False
+    assert matcher.fits_on_worker(Job(vram_gb=1.0), off) is False
+    # A tier tag alone is a VRAM request, so it is a GPU ask too.
+    assert matcher.fits_on_worker(Job(requires=req(needs=["cuda-8gb"])), snap(gpu=False)) is False
+    tagged = snap(gpu=False, tags=("cuda-8gb",))
+    assert matcher.fits_on_worker(Job(requires=req(needs=["cuda-8gb"])), tagged) is False
+    assert matcher.fits_on_worker(Job(requires=req(needs=["cuda-8gb"])), snap(tags=("cuda-8gb",)))
