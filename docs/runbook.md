@@ -86,15 +86,19 @@ back):
 ```bash
 sudo jobd-deploy            # newest published release
 sudo jobd-deploy 0.5.16     # an exact version — this is the rollback path
-DRY_RUN=1 sudo jobd-deploy  # say what it would do, change nothing
+sudo DRY_RUN=1 jobd-deploy  # say what it would do, change nothing
 job ping                    # confirm the version that is actually serving
 ```
+
+`DRY_RUN=1` goes after `sudo`: sudo's default `env_reset` drops a variable set
+before it, so `DRY_RUN=1 sudo jobd-deploy` runs a real deploy.
 
 By hand, without the script:
 
 ```bash
-# Pin the version you want in .env, then pull and restart.
-sed -i 's/^JOBD_TAG=.*/JOBD_TAG=0.5.17/' .env
+# Pin the version you want in .env (a .env made from .env.example has no
+# JOBD_TAG line, so add one rather than sed nothing), then pull and restart.
+grep -q '^JOBD_TAG=' .env && sed -i 's/^JOBD_TAG=.*/JOBD_TAG=0.5.17/' .env || echo 'JOBD_TAG=0.5.17' >> .env
 docker compose pull && docker compose up -d
 job ping        # confirm the new version is serving — do not skip this
 ```
