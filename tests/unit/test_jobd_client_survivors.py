@@ -20,7 +20,10 @@ the wire.
 
 from __future__ import annotations
 
+import json
+import threading
 from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
 import pytest
@@ -640,3 +643,96 @@ def test_it_floors_at_zero_and_reaches_zero_exactly_at_the_grace(preempt) -> Non
     # One step inside the grace is still positive.
     client_mod._preempt_state["sigterm_at"] = 70.25
     assert client_mod.time_remaining() == 0.25
+
+
+# ---------------------------------------------------------------------------
+# The real thing: a JobdClient against an HTTP server on loopback.
+# ---------------------------------------------------------------------------
+
+
+class _Recorder(BaseHTTPRequestHandler):
+    seen: list[dict] = []
+
+    def _handle(self) -> None:
+        n = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(n) if n else b""
+        self.seen.append(
+            {
+                "method": self.command,
+                "target": self.path,
+                "body": body,
+                "auth": self.headers.get("Authorization"),
+            }
+        )
+        if self.path.startswith("/refuse"):
+            status, payload = 409, {"detail": "busy"}
+        elif self.path.startswith("/fail"):
+            status, payload = 503, {"detail": "down"}
+        else:
+            status, payload = 200, [{"job_id": 1}]
+        data = json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("X-Total-Count", "41")
+        self.end_headers()
+        self.wfile.write(data)
+
+    do_GET = do_POST = do_DELETE = _handle
+
+    def log_message(self, *_a) -> None:
+        pass
+
+
+@pytest.fixture
+def real_broker() -> Iterator[tuple[str, list[dict]]]:
+    seen: list[dict] = []
+    handler = type("Recorder", (_Recorder,), {"seen": seen})
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}", seen
+    finally:
+        server.shutdown()
+        server.server_close()
+        t.join(timeout=5)
+
+
+def test_a_real_broker_sees_the_requests_the_unit_tests_compare(real_broker, monkeypatch) -> None:
+    url, seen = real_broker
+    monkeypatch.setenv("JOBD_API_TOKEN", " tok ")
+    with JobdClient(url + "/") as c:
+        assert c.list_jobs_with_total(state="queued", limit=2, offset=4) == ([{"job_id": 1}], 41)
+        assert c.events(project="p q", job_id=3) == {"events": [{"job_id": 1}]}
+        assert c.cancel(9, reason="r") == [{"job_id": 1}]
+        assert c.delete_worker("h/1#x") == [{"job_id": 1}]
+        with pytest.raises(BrokerRefusal) as refused:
+            c.get("/refuse")
+        with pytest.raises(BrokerServerError) as failed:
+            c.post("/fail", json={"a": 1})
+    assert (refused.value.status_code, refused.value.detail) == (409, "busy")
+    assert (failed.value.status_code, str(failed.value)) == (503, 'broker 503: {"detail": "down"}')
+    assert seen == [
+        {
+            "method": "GET",
+            "target": "/jobs?state_filter=queued&limit=2&offset=4",
+            "body": b"",
+            "auth": "Bearer tok",
+        },
+        {
+            "method": "GET",
+            "target": "/events?limit=200&project=p+q&job_id=3",
+            "body": b"",
+            "auth": "Bearer tok",
+        },
+        {
+            "method": "POST",
+            "target": "/jobs/9/cancel",
+            "body": _json({"reason": "r"}),
+            "auth": "Bearer tok",
+        },
+        {"method": "DELETE", "target": "/workers/h%2F1%23x", "body": b"", "auth": "Bearer tok"},
+        {"method": "GET", "target": "/refuse", "body": b"", "auth": "Bearer tok"},
+        {"method": "POST", "target": "/fail", "body": _json({"a": 1}), "auth": "Bearer tok"},
+    ]
