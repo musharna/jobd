@@ -124,3 +124,26 @@ def test_parse_ts_refuses_what_fromisoformat_refuses_and_accepts_the_rest():
     assert events._parse_ts(1748736300) is None
     # Positive control, same shape as the refused lower-case form.
     assert events._parse_ts("2026-06-01T00:05:00Z") == datetime(2026, 6, 1, 0, 5, tzinfo=UTC)
+
+
+# ---- _iter_lines_reverse ----
+
+
+@pytest.mark.parametrize("chunk_size", range(1, 9))
+def test_iter_lines_reverse_is_the_same_for_every_chunk_size(tmp_path, chunk_size):
+    # 7 bytes, so with chunk_size 2 (and 3, 6) the last read starts one byte
+    # from the start of the file: that byte holds the first line's first char.
+    p = tmp_path / "f.txt"
+    p.write_bytes(b"AB\nC\nDE")
+    assert list(events._iter_lines_reverse(p, chunk_size=chunk_size)) == ["DE", "C", "AB"]
+
+
+def test_iter_lines_reverse_replaces_bytes_that_are_not_utf8(tmp_path):
+    # The first line comes out of the held-back buffer after the loop; the
+    # second from inside the loop. Both decode with "replace", never raise.
+    p = tmp_path / "f.txt"
+    p.write_bytes(b"\xffA\nB\xfe\n")
+    assert list(events._iter_lines_reverse(p)) == ["B�", "�A"]
+    # Positive control: valid multi-byte UTF-8 is decoded, not replaced.
+    p.write_bytes("µs\nσ\n".encode())
+    assert list(events._iter_lines_reverse(p)) == ["σ", "µs"]
