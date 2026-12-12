@@ -229,3 +229,20 @@ def test_fits_on_worker_selectors_and_gpu_opt_out():
     tagged = snap(gpu=False, tags=("cuda-8gb",))
     assert matcher.fits_on_worker(Job(requires=req(needs=["cuda-8gb"])), tagged) is False
     assert matcher.fits_on_worker(Job(requires=req(needs=["cuda-8gb"])), snap(tags=("cuda-8gb",)))
+
+
+# ---- explain_skip ---------------------------------------------------------
+
+
+def test_explain_skip_lists_each_job_that_does_not_fit_with_its_reason():
+    w = snap(**EDGE)
+    jobs = [
+        Job(id=11, host_pin="desk"),
+        Job(id=12, host_pin="other"),
+        Job(id=13, vram_gb=20),
+        Job(id=14),
+        Job(id=15, cpus=7),
+    ]
+    assert matcher.explain_skip(jobs, w) == [(12, "host_pin"), (13, "vram"), (15, "cpus")]
+    assert matcher.explain_skip([Job(id=11), Job(id=14)], w) == []
+    assert matcher.explain_skip([], w) == []
