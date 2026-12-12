@@ -60,7 +60,8 @@ def test_default_policy_needs_every_parent_completed(db, frozen):
     running = db.add_job(state="running")
     pruned = 999_999  # no such row: a parent removed by retention
     free = db.add_job()
-    free_null = db.add_job(depends_on_json=None)
+    # `depends_on_json` is NOT NULL; "" is the falsy value a row can hold.
+    free_null = db.add_job(depends_on_json="")
     ok = db.add_job(depends_on=[done])
     ok_two = db.add_job(depends_on=[done, done2])
     ok_pruned = db.add_job(depends_on=[pruned])
