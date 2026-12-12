@@ -246,3 +246,56 @@ def test_explain_skip_lists_each_job_that_does_not_fit_with_its_reason():
     assert matcher.explain_skip(jobs, w) == [(12, "host_pin"), (13, "vram"), (15, "cpus")]
     assert matcher.explain_skip([Job(id=11), Job(id=14)], w) == []
     assert matcher.explain_skip([], w) == []
+
+
+# ---- _first_failing_predicate ---------------------------------------------
+
+
+def test_first_failing_predicate_names_each_reason():
+    w = snap(**EDGE, arch="x86_64", os="linux", gpu=True, tags=("R", "python3"))
+    first = matcher._first_failing_predicate
+    assert first(Job(host_pin="desk", vram_gb=9.5, ram_gb=7.0, cpus=6), w) is None
+    assert first(Job(requires=req()), w) is None
+    assert first(Job(requires=req(arch="x86_64", os="linux", gpu=True, needs=["R"])), w) is None
+    assert first(Job(requires=req(arch="arm64")), w) == "arch_mismatch"
+    assert first(Job(requires=req(os="darwin")), w) == "os_mismatch"
+    assert first(Job(requires=req(gpu=False)), w) == "no_gpu"
+    assert first(Job(requires=req(needs=["julia"])), w) == "tags"
+    # A missing tag after a present one is still found.
+    assert first(Job(requires=req(needs=["R", "python3", "julia"])), w) == "tags"
+    assert first(Job(host_pin="other"), w) == "host_pin"
+    assert first(Job(host_pin="pool"), w) is None
+    assert first(Job(host_pin="any"), w) is None
+    assert first(Job(host_pin="desk", vram_gb=9.6), w) == "vram"
+    assert first(Job(host_pin="desk", ram_gb=7.1), w) == "ram"
+    assert first(Job(host_pin="desk", cpus=7), w) == "cpus"
+
+
+def test_first_failing_predicate_the_order_of_the_checks():
+    w = snap(**EDGE, arch="x86_64", os="linux", gpu=True)
+    first = matcher._first_failing_predicate
+    both = req(arch="arm64", os="darwin", gpu=False, needs=["julia"])
+    assert first(Job(host_pin="other", vram_gb=99, ram_gb=99, cpus=99, requires=both), w) == (
+        "arch_mismatch"
+    )
+    no_arch = req(os="darwin", gpu=False, needs=["julia"])
+    assert first(Job(host_pin="other", requires=no_arch), w) == "os_mismatch"
+    assert first(Job(host_pin="other", requires=req(gpu=False, needs=["julia"])), w) == "no_gpu"
+    assert first(Job(host_pin="other", requires=req(needs=["julia"])), w) == "tags"
+    assert first(Job(host_pin="other", vram_gb=99, ram_gb=99, cpus=99), w) == "host_pin"
+    assert first(Job(vram_gb=99, ram_gb=99, cpus=99), w) == "vram"
+    assert first(Job(ram_gb=99, cpus=99), w) == "ram"
+
+
+def test_first_failing_predicate_vram_and_the_gpu_opt_out():
+    first = matcher._first_failing_predicate
+    full = snap(free_vram=0.5)
+    assert first(Job(vram_gb=0), full) is None
+    assert first(Job(requires=req(gpu=True)), full) == "vram"
+    nearly = snap(free_vram=1.25)
+    assert first(Job(vram_gb=0.5), nearly) == "vram"
+    assert first(Job(vram_gb=0.25), nearly) is None
+    off = snap(gpu=False, aliases=("any-gpu",))
+    assert first(Job(host_pin="any-gpu"), off) == "no_gpu"
+    assert first(Job(vram_gb=1.0), off) == "no_gpu"
+    assert first(Job(host_pin="any"), off) is None
