@@ -485,3 +485,52 @@ def test_list_jobs_sends_every_filter_it_is_given(broker, client) -> None:
 def test_list_jobs_skips_empty_filters_but_sends_a_zero_limit(broker, client) -> None:
     client.list_jobs(state="", project="", limit=0)
     assert broker.last == _req("GET", "/jobs", query=[("limit", "0")])
+
+
+# ---------------------------------------------------------------------------
+# list_jobs_with_total: the page, and the size of the whole filtered set.
+# ---------------------------------------------------------------------------
+
+
+def test_with_total_sends_every_filter_and_the_offset(broker, client) -> None:
+    broker.reply = httpx.Response(200, json=[{"job_id": 1}], headers={"X-Total-Count": "40"})
+    assert client.list_jobs_with_total(state="done", project="p", limit=1, offset=3) == (
+        [{"job_id": 1}],
+        40,
+    )
+    assert broker.last == _req(
+        "GET",
+        "/jobs",
+        query=[("state_filter", "done"), ("project", "p"), ("limit", "1"), ("offset", "3")],
+    )
+
+
+def test_with_total_sends_no_param_for_an_unset_or_empty_filter(broker, client) -> None:
+    broker.reply = httpx.Response(200, json=[], headers={"X-Total-Count": "0"})
+    assert client.list_jobs_with_total() == ([], 0)
+    assert broker.last == _req("GET", "/jobs")
+    broker.requests.clear()
+    assert client.list_jobs_with_total(state="", project="", limit=0, offset=0) == ([], 0)
+    assert broker.last == _req("GET", "/jobs", query=[("limit", "0")])
+
+
+def test_with_total_reads_the_rows_of_an_object_reply(broker, client) -> None:
+    broker.reply = httpx.Response(
+        200, json={"jobs": [{"job_id": 2}]}, headers={"X-Total-Count": "9"}
+    )
+    assert client.list_jobs_with_total() == ([{"job_id": 2}], 9)
+    # An object with no `jobs` is an empty page.
+    broker.reply = httpx.Response(200, json={"counts": {}}, headers={"X-Total-Count": "0"})
+    assert client.list_jobs_with_total() == ([], 0)
+
+
+@pytest.mark.parametrize("header", [None, "", "many"])
+def test_with_total_counts_the_page_when_the_header_is_missing_or_bad(
+    broker, client, header
+) -> None:
+    headers = {} if header is None else {"X-Total-Count": header}
+    broker.reply = httpx.Response(200, json=[{"a": 1}, {"b": 2}, {"c": 3}], headers=headers)
+    assert client.list_jobs_with_total() == ([{"a": 1}, {"b": 2}, {"c": 3}], 3)
+    # Positive control: a readable header is the total, not the page size.
+    broker.reply = httpx.Response(200, json=[{"a": 1}], headers={"X-Total-Count": "12"})
+    assert client.list_jobs_with_total() == ([{"a": 1}], 12)
