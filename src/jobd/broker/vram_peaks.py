@@ -54,8 +54,10 @@ def vram_history_line(session, project: str, requested_gb: float) -> str | None:
             Job.finished_at.is_not(None),
         )
         .order_by(Job.finished_at.desc(), Job.id.desc())
-        .limit(HISTORY_WINDOW * 4)
+        .execution_options(yield_per=HISTORY_WINDOW * 4)
     )
+    # Streamed, not capped: a CPU job on an NVML worker records a 0.0 peak, so
+    # a run of newer CPU jobs must not hide the GPU jobs behind it.
     peaks: list[float] = []
     upper_bounds = 0
     for job in session.execute(stmt).scalars():

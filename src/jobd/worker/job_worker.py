@@ -911,7 +911,7 @@ def _observe_vram_peaks(
             if peak is None or peak.void is not None:
                 continue
             if sample.per_process:
-                mib = held[job_id]
+                mib, card = held[job_id], False
             elif ids_before != [job_id] or ids_after != [job_id]:
                 peak.void = "per-process GPU memory unavailable and the card was shared"
                 log.info("job %s: GPU memory peak voided: %s", job_id, peak.void)
@@ -925,9 +925,16 @@ def _observe_vram_peaks(
                 log.error("job %s: GPU memory peak voided: %s", job_id, peak.void)
                 continue
             else:
-                mib = sample.card_used_mib
-                peak.card = True
-            peak.peak_mib = mib if peak.peak_mib is None else max(peak.peak_mib, mib)
+                mib, card = sample.card_used_mib, True
+            # The method is the one that measured the maximum, so a card sample
+            # that is not the peak cannot label a per-process peak an upper bound.
+            # A tie goes to the per-process figure, the exact one.
+            if (
+                peak.peak_mib is None
+                or mib > peak.peak_mib
+                or (mib == peak.peak_mib and not card)
+            ):
+                peak.peak_mib, peak.card = mib, card
 
 
 def gpu_admission_check(required_gb: float, tracked_pids: set[int]) -> dict:

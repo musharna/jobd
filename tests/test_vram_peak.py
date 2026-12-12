@@ -273,6 +273,38 @@ def test_a_lone_job_without_per_process_figures_records_the_card_as_an_upper_bou
     assert gpu.mem_calls == 4
 
 
+def test_the_method_is_the_one_that_measured_the_peak(gpu, worker):
+    """A card sample that is not the maximum must not label a per-process peak
+    as a card upper bound, and a card sample that is the maximum must."""
+    c = worker.start(202, forked=True)
+    gpu.procs = [(c.gpu_pid, None)]
+    gpu.used_mib = 3000
+    worker.sample()  # card, 3000
+    gpu.procs = [(c.gpu_pid, 5000)]
+    worker.sample()  # process, 5000: the peak
+    c.stop()
+    assert worker.peak(202) == {"peak_vram_gb": 4.88, "peak_vram_method": "process"}
+
+    d = worker.start(203, forked=True)
+    gpu.procs = [(d.gpu_pid, 5000)]
+    worker.sample()  # process, 5000
+    gpu.procs = [(d.gpu_pid, None)]
+    gpu.used_mib = 6000
+    worker.sample()  # card, 6000: the peak
+    d.stop()
+    assert worker.peak(203) == {"peak_vram_gb": 5.86, "peak_vram_method": "card"}
+
+    # A tie goes to the per-process figure, whichever sample came first.
+    for job_id, order in ((204, (None, 5000)), (205, (5000, None))):
+        e = worker.start(job_id, forked=True)
+        gpu.used_mib = 5000
+        for used in order:
+            gpu.procs = [(e.gpu_pid, used)]
+            worker.sample()
+        e.stop()
+        assert worker.peak(job_id) == {"peak_vram_gb": 4.88, "peak_vram_method": "process"}
+
+
 def test_a_shared_card_without_per_process_figures_records_no_peak(gpu, worker):
     a = worker.start(301)
     gpu.procs = [(a.gpu_pid, None)]
@@ -609,6 +641,34 @@ def test_the_line_reads_only_the_latest_twenty_gpu_jobs(client):
         s.commit()
     line = client.post("/submit", json=ASK).json()["vram_history"]
     assert line == "project project-a: last 20 GPU jobs peaked at 5.2 GB (p90 5.2); you asked 7 GB"
+
+
+def test_the_line_reaches_past_many_newer_jobs_that_used_no_gpu(client):
+    """Every job on an NVML worker records a peak, 0.0 for a CPU job. Those
+    must not crowd the project's real GPU jobs out of the line."""
+    from datetime import timedelta
+
+    t0 = jw_now() - timedelta(days=1)
+    with client.app.state.SessionLocal() as s:
+        for i in range(120):
+            gpu_job = i < 20  # the 20 oldest are the GPU jobs
+            s.add(
+                Job(
+                    project="project-a",
+                    priority=50,
+                    state="completed",
+                    cmd_json='["python", "t.py"]',
+                    cwd="/tmp",
+                    vram_gb=6.0 if gpu_job else 0.0,
+                    submitted_at=t0,
+                    finished_at=t0 + timedelta(minutes=i),
+                    peak_vram_gb=5.0 if gpu_job else 0.0,
+                    peak_vram_method="process",
+                )
+            )
+        s.commit()
+    line = client.post("/submit", json=ASK).json()["vram_history"]
+    assert line == "project project-a: last 20 GPU jobs peaked at 5.0 GB (p90 5.0); you asked 7 GB"
 
 
 def test_the_cli_and_the_mcp_tool_show_the_line(client, monkeypatch):
