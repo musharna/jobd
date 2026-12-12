@@ -154,3 +154,13 @@ def test_vram_request_gb_passes_both_fields_through():
     assert matcher.vram_request_gb(0, tagged) == 12.0
     assert matcher.vram_request_gb(5, tagged) == 5.0
     assert matcher.vram_request_gb(0, None) == 0.0
+
+
+# ---- effective_vram_request_gb --------------------------------------------
+
+
+def test_effective_vram_request_gb_reads_the_jobs_two_fields():
+    tagged = req(needs=["cuda-12gb"])
+    assert matcher.effective_vram_request_gb(Job(vram_gb=0, requires=tagged)) == 12.0
+    assert matcher.effective_vram_request_gb(Job(vram_gb=5, requires=tagged)) == 5.0
+    assert matcher.effective_vram_request_gb(Job(vram_gb=0, requires=None)) == 0.0
