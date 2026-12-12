@@ -563,3 +563,30 @@ def test_mnt_c_pin_error_needs_a_pin_to_exactly_one_known_host():
     assert err("/mnt/cdrom/x", "any", fleet) is None
     assert err("/mnt/c", "any", fleet) is None
     assert err("/mnt/c/", "any", fleet) == _mnt_c("/mnt/c/", "any")
+
+
+# ---- gpu_contention_warning -----------------------------------------------
+
+
+def test_gpu_contention_warning_names_every_saturated_host():
+    # 3.0 GB free -> 2.0 usable: exactly the floor, not saturated.
+    a = snap("a", free_vram=0.5, unreg=15.4)
+    b = snap("b", free_vram=2.9, unreg=3.0)
+    edge = snap("edge", free_vram=3.0, unreg=12.0)
+    cpu = snap("cpu", gpu=False, free_vram=0.0)
+    warn = matcher.gpu_contention_warning
+    gpu = req(gpu=True)
+    assert warn(gpu, "any", [a, b, cpu]) == (
+        "GPU contention: all eligible workers saturated — "
+        "a (15 GB held by foreign processes), b (3 GB held by foreign processes)"
+    )
+    assert warn(gpu, "any", [a, b, edge]) is None
+    assert warn(gpu, "a", [a, edge]) == (
+        "GPU contention: all eligible workers saturated — a (15 GB held by foreign processes)"
+    )
+    # Quiet when the job asks for no GPU, or no worker is eligible.
+    assert warn(None, "any", [a, b]) is None
+    assert warn(req(gpu=None), "any", [a, b]) is None
+    assert warn(req(gpu=False), "any", [cpu]) is None
+    assert warn(gpu, "any", [cpu]) is None
+    assert warn(gpu, "any", []) is None
