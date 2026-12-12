@@ -451,3 +451,15 @@ def test_preflight_os_alone():
     assert matcher.submit_preflight(req(os="linux", arch="x86_64"), "any", mixed, vram_gb=0) == (
         "unsatisfiable: no known worker for any worker matches requires"
     )
+
+
+# ---- _covers --------------------------------------------------------------
+
+
+def test_covers_needs_an_advertised_root_that_prefixes_the_cwd():
+    w = snap(roots=("/data", "/home"))
+    assert matcher._covers(w, "/home/u/p") is True
+    assert matcher._covers(w, "/data") is True
+    assert matcher._covers(w, "/scratch/run1") is False
+    assert matcher._covers(snap(roots=()), "/home/u/p") is False
+    assert matcher._covers(snap(roots=()), "") is False
