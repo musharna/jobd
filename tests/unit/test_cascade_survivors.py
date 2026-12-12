@@ -88,7 +88,7 @@ def test_only_queued_default_policy_children_are_cancelled(db, frozen):
     any_exit = db.add_job(depends_on=[a], depends_on_any_exit=True)
     running = db.add_job(state="running", depends_on=[a])
     unrelated = db.add_job(depends_on=[])
-    null_deps = db.add_job(depends_on_json=None)
+    null_deps = db.add_job(depends_on_json="")  # NOT NULL column: "" is its falsy value
     hit = db.add_job(depends_on=[a])
     assert _cascade(db, a) == [(hit, "proj")]
     assert db.row(any_exit, *_COLS) == QUEUED
@@ -262,3 +262,12 @@ def test_nothing_to_restore_is_an_empty_list(db, frozen):
     assert _restore(db, p) == []
     kid = _cascaded(db, p, "orphaned", depends_on=[p])
     assert _restore(db, p) == [(kid, "proj")]
+
+
+def test_a_stamped_child_with_an_empty_depends_list_is_restored(db, frozen):
+    """`depends_on_json` is NOT NULL, so "" is the one falsy value a row holds:
+    it reads as no other parents, and the child comes back."""
+    p = db.add_job(state="running")
+    kid = _cascaded(db, p, "orphaned", depends_on_json="")
+    assert _restore(db, p) == [(kid, "proj")]
+    assert db.row(kid, *_COLS) == RESTORED
