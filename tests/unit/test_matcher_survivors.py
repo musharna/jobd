@@ -314,3 +314,26 @@ def test_selectors_only_match_ignores_load_and_pin_but_not_the_gpu_opt_out():
     assert matcher.selectors_only_match(Job(vram_gb=1.0), off) is False
     assert matcher.selectors_only_match(Job(requires=req(needs=["cuda-8gb"])), off) is False
     assert matcher.selectors_only_match(Job(host_pin="any-gpu"), off) is False
+
+
+# ---- eligible_workers -----------------------------------------------------
+
+
+def test_eligible_workers_keeps_order_and_skips_each_kind_of_mismatch():
+    arm = snap("arm", arch="arm64")
+    pinned_away = snap("away", aliases=("other-pool",))
+    off = snap("off", gpu=False, aliases=("pool",))
+    ok1 = snap("ok1", aliases=("pool",))
+    ok2 = snap("ok2", aliases=("pool",))
+    fleet = [arm, pinned_away, off, ok1, ok2]
+    got = matcher.eligible_workers(req(arch="x86_64"), "pool", fleet, vram_gb=1.0)
+    assert [w.host for w in got] == ["ok1", "ok2"]
+    assert got[0] is ok1
+    # "any" pins every worker, with or without an "any" alias.
+    got = matcher.eligible_workers(None, "any", fleet, vram_gb=0.0)
+    assert [w.host for w in got] == ["arm", "away", "off", "ok1", "ok2"]
+    # The request is read from the tier tag when vram_gb is 0.
+    tag = req(needs=["cuda-8gb"])
+    tagged = [snap("off", gpu=False, tags=("cuda-8gb",)), snap("on", tags=("cuda-8gb",))]
+    assert [w.host for w in matcher.eligible_workers(tag, "any", tagged, vram_gb=0.0)] == ["on"]
+    assert matcher.eligible_workers(None, "any", [], vram_gb=0.0) == []
