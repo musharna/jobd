@@ -77,3 +77,31 @@ def test_effective_vram_is_free_minus_the_one_gb_margin():
     assert matcher._effective_vram_gb(snap(free_vram=8.5, unreg=22.9)) == 7.5
     assert matcher._effective_vram_gb(snap(free_vram=0.25)) == -0.75
     assert matcher.SAFETY_MARGIN_VRAM_GB == 1.0
+
+
+# ---- _selectors_match -----------------------------------------------------
+
+
+def test_selectors_match_each_selector_alone_both_ways():
+    w = snap(arch="x86_64", os="linux", gpu=True, tags=("R", "python3"))
+    assert matcher._selectors_match(None, w) is True
+    assert matcher._selectors_match(req(), w) is True
+    # arch: "any" passes a worker of any arch; a named arch must equal it.
+    assert matcher._selectors_match(req(arch="any"), snap(arch="arm64")) is True
+    assert matcher._selectors_match(req(arch="x86_64"), w) is True
+    assert matcher._selectors_match(req(arch="arm64"), w) is False
+    # os, the same.
+    assert matcher._selectors_match(req(os="any"), snap(os="darwin")) is True
+    assert matcher._selectors_match(req(os="linux"), w) is True
+    assert matcher._selectors_match(req(os="darwin"), w) is False
+    # gpu: None is "either"; True and False must each equal the worker's.
+    assert matcher._selectors_match(req(gpu=None), snap(gpu=False)) is True
+    assert matcher._selectors_match(req(gpu=True), w) is True
+    assert matcher._selectors_match(req(gpu=True), snap(gpu=False)) is False
+    assert matcher._selectors_match(req(gpu=False), snap(gpu=False)) is True
+    assert matcher._selectors_match(req(gpu=False), w) is False
+    # needs: every tag, not some.
+    assert matcher._selectors_match(req(needs=["R", "python3"]), w) is True
+    assert matcher._selectors_match(req(needs=["R"]), w) is True
+    assert matcher._selectors_match(req(needs=["R", "julia"]), w) is False
+    assert matcher._selectors_match(req(needs=["julia"]), w) is False
