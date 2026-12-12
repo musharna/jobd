@@ -39,3 +39,32 @@ def test_max_bytes_reads_the_override_or_falls_back(monkeypatch, raw, expected):
 def test_max_bytes_unset_is_the_50_mb_default(monkeypatch):
     monkeypatch.delenv("JOBD_EVENTS_MAX_BYTES", raising=False)
     assert events.max_bytes() == events.DEFAULT_MAX_BYTES == 50 * 1024 * 1024
+
+
+# ---- _maybe_rotate ----
+
+
+def test_maybe_rotate_moves_the_live_file_when_it_reaches_the_threshold_exactly(
+    tmp_path, monkeypatch
+):
+    live = tmp_path / events.EVENTS_FILENAME
+    backup = tmp_path / events.ROTATED_FILENAME
+    live.write_bytes(b"x" * 10)
+
+    # One byte under the threshold: left in place.
+    monkeypatch.setenv("JOBD_EVENTS_MAX_BYTES", "11")
+    events._maybe_rotate(tmp_path)
+    assert live.read_bytes() == b"x" * 10
+    assert not backup.exists()
+
+    # Exactly at the threshold: rotated whole into the backup.
+    monkeypatch.setenv("JOBD_EVENTS_MAX_BYTES", "10")
+    events._maybe_rotate(tmp_path)
+    assert not live.exists()
+    assert backup.read_bytes() == b"x" * 10
+
+
+def test_maybe_rotate_without_a_live_file_is_a_no_op(tmp_path, monkeypatch):
+    monkeypatch.setenv("JOBD_EVENTS_MAX_BYTES", "1")
+    events._maybe_rotate(tmp_path)
+    assert list(tmp_path.iterdir()) == []
