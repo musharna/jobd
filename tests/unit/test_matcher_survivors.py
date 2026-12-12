@@ -105,3 +105,42 @@ def test_selectors_match_each_selector_alone_both_ways():
     assert matcher._selectors_match(req(needs=["R"]), w) is True
     assert matcher._selectors_match(req(needs=["R", "julia"]), w) is False
     assert matcher._selectors_match(req(needs=["julia"]), w) is False
+
+
+# ---- _vram_request_gb -----------------------------------------------------
+
+
+def test_vram_request_explicit_wins_at_any_positive_size():
+    gpu_tagged = req(gpu=True, needs=["cuda-8gb"])
+    assert matcher._vram_request_gb(24, gpu_tagged) == 24.0
+    assert type(matcher._vram_request_gb(24, gpu_tagged)) is float
+    # 0.5 GB is still an explicit request: it is not rounded away below 1.
+    assert matcher._vram_request_gb(0.5, None) == 0.5
+    # Zero is not a request: the tier tag, then the floor, decide.
+    assert matcher._vram_request_gb(0, gpu_tagged) == 8.0
+    assert matcher._vram_request_gb(0, req(gpu=True)) == 2.0
+
+
+def test_vram_request_tier_tags_take_the_largest_well_formed_one():
+    many = req(needs=["cuda-8gb", "cuda-16gb", "cuda-12gb"])
+    assert matcher._vram_request_gb(0, many) == 16.0
+    assert matcher._vram_request_gb(0, req(needs=["cuda-16gb", "cuda-8gb"])) == 16.0
+    # A 1 GB tier is a tier: it is above zero.
+    assert matcher._vram_request_gb(0, req(needs=["cuda-1gb"])) == 1.0
+    # A malformed tier is skipped, and the tags after it still count.
+    assert matcher._vram_request_gb(0, req(needs=["cuda-bigboygb", "cuda-12gb"])) == 12.0
+    # Both ends of the pattern are required: no "cuda-" prefix, no "gb" suffix.
+    assert matcher._vram_request_gb(0, req(needs=["foo-12gb"])) == 0.0
+    assert matcher._vram_request_gb(0, req(needs=["cuda-12"])) == 0.0
+    assert matcher._vram_request_gb(0, req(needs=["cuda", "python3"])) == 0.0
+    # A zero tier is no tier: the floor of gpu=True decides, else nothing.
+    assert matcher._vram_request_gb(0, req(gpu=True, needs=["cuda-0gb"])) == 2.0
+    assert matcher._vram_request_gb(0, req(needs=["cuda-0gb"])) == 0.0
+
+
+def test_vram_request_floor_only_for_gpu_true():
+    assert matcher._vram_request_gb(0, req(gpu=True)) == matcher.GPU_IMPLICIT_FLOOR_GB == 2.0
+    assert matcher._vram_request_gb(0, req(gpu=False)) == 0.0
+    assert matcher._vram_request_gb(0, req(gpu=None)) == 0.0
+    assert matcher._vram_request_gb(0, None) == 0.0
+    assert matcher._vram_request_gb(-3, None) == 0.0
