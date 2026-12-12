@@ -26,6 +26,7 @@ import httpx
 import pytest
 import respx
 
+import jobd.client as client_mod
 from jobd.client import (
     _UNREACHABLE_HINTS,
     BrokerRefusal,
@@ -332,3 +333,33 @@ def test_a_transport_failure_is_unreachable_raised_from_the_httpx_error(client) 
             _UNREACHABLE_HINTS["refused"],
         )
         assert client._request("GET", "/up").status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# _unreachable: the message names the error type, its text and the URL.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("err", "kind"),
+    [
+        (httpx.ConnectTimeout("timed out"), "timeout"),
+        (httpx.ReadTimeout("read"), "read_timeout"),
+        (httpx.RemoteProtocolError("closed"), "protocol"),
+        (httpx.ConnectError("odd"), "network"),
+    ],
+)
+def test_unreachable_names_the_error_the_url_and_the_hint_for_its_kind(client, err, kind) -> None:
+    e = client._unreachable(err)
+    assert type(e) is BrokerUnreachable
+    assert str(e) == f"{type(err).__name__}: {err} (JOBD_URL=http://broker.test)"
+    assert (e.kind, e.hint) == (kind, _UNREACHABLE_HINTS[kind])
+
+
+def test_a_kind_with_no_hint_gets_an_empty_hint(client, monkeypatch) -> None:
+    monkeypatch.setattr(client_mod, "classify_connect_failure", lambda _e: "unlisted")
+    e = client._unreachable(httpx.ConnectError("x"))
+    assert (e.kind, e.hint) == ("unlisted", "")
+    # A listed kind still gets its hint.
+    monkeypatch.setattr(client_mod, "classify_connect_failure", lambda _e: "dns")
+    assert client._unreachable(httpx.ConnectError("x")).hint == _UNREACHABLE_HINTS["dns"]
