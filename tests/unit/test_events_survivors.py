@@ -68,3 +68,27 @@ def test_maybe_rotate_without_a_live_file_is_a_no_op(tmp_path, monkeypatch):
     monkeypatch.setenv("JOBD_EVENTS_MAX_BYTES", "1")
     events._maybe_rotate(tmp_path)
     assert list(tmp_path.iterdir()) == []
+
+
+# ---- append_event ----
+
+
+def test_append_event_writes_values_json_cannot_encode_as_their_str(tmp_path):
+    from datetime import UTC, datetime
+    from pathlib import PurePosixPath
+
+    row = {
+        "ts": "2026-06-01T00:00:00+00:00",
+        "event": "job_submitted",
+        "payload": {
+            "when": datetime(2026, 6, 1, 12, 30, tzinfo=UTC),
+            "where": PurePosixPath("runs/a"),
+            "n": 3,
+        },
+    }
+    events.append_event(tmp_path, row)
+    text = (tmp_path / events.EVENTS_FILENAME).read_text()
+    assert text == (
+        '{"ts": "2026-06-01T00:00:00+00:00", "event": "job_submitted", '
+        '"payload": {"when": "2026-06-01 12:30:00+00:00", "where": "runs/a", "n": 3}}\n'
+    )
