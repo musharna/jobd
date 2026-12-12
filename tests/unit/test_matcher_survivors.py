@@ -299,3 +299,18 @@ def test_first_failing_predicate_vram_and_the_gpu_opt_out():
     assert first(Job(host_pin="any-gpu"), off) == "no_gpu"
     assert first(Job(vram_gb=1.0), off) == "no_gpu"
     assert first(Job(host_pin="any"), off) is None
+
+
+# ---- selectors_only_match -------------------------------------------------
+
+
+def test_selectors_only_match_ignores_load_and_pin_but_not_the_gpu_opt_out():
+    w = snap(free_vram=0.0, free_ram=0.0, cpus=0)
+    huge = Job(host_pin="elsewhere", vram_gb=100, ram_gb=1000, cpus=500)
+    assert matcher.selectors_only_match(huge, w) is True
+    assert matcher.selectors_only_match(Job(requires=req(arch="arm64")), w) is False
+    off = snap(gpu=False)
+    assert matcher.selectors_only_match(Job(), off) is True
+    assert matcher.selectors_only_match(Job(vram_gb=1.0), off) is False
+    assert matcher.selectors_only_match(Job(requires=req(needs=["cuda-8gb"])), off) is False
+    assert matcher.selectors_only_match(Job(host_pin="any-gpu"), off) is False
