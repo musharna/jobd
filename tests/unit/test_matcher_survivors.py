@@ -337,3 +337,117 @@ def test_eligible_workers_keeps_order_and_skips_each_kind_of_mismatch():
     tagged = [snap("off", gpu=False, tags=("cuda-8gb",)), snap("on", tags=("cuda-8gb",))]
     assert [w.host for w in matcher.eligible_workers(tag, "any", tagged, vram_gb=0.0)] == ["on"]
     assert matcher.eligible_workers(None, "any", [], vram_gb=0.0) == []
+
+
+# ---- submit_preflight -----------------------------------------------------
+
+GPU_OFF = (
+    "unsatisfiable: every known worker for {scope} that matches has GPU work "
+    "switched off (gpu: false), and this job asks for a GPU (VRAM, a cuda-Ngb "
+    "tag, or host any-gpu)"
+)
+
+
+def test_preflight_unknown_host_pin_lists_every_known_name():
+    fleet = [snap("desk", aliases=("any-gpu", "box")), snap("lap", gpu=False)]
+    assert matcher.submit_preflight(None, "desk-vm", fleet, vram_gb=0) == (
+        "unsatisfiable host_pin 'desk-vm': not in known workers ['any-gpu', 'box', 'desk', 'lap']"
+    )
+    # Every known name, host or alias, is a pin the fleet can satisfy.
+    for pin in ("desk", "box", "any-gpu", "lap", "any"):
+        assert matcher.submit_preflight(None, pin, fleet, vram_gb=0) is None
+
+
+def test_preflight_with_no_known_worker():
+    assert matcher.submit_preflight(None, "desk", [], vram_gb=0) == (
+        "unsatisfiable host_pin 'desk': no known workers"
+    )
+    # "any" on an empty fleet is a fleet not yet up, not a typo: nothing to say.
+    assert matcher.submit_preflight(None, "any", [], vram_gb=0) is None
+    assert matcher.submit_preflight(req(needs=["julia"]), "any", [], vram_gb=0) is None
+
+
+def test_preflight_gpu_opt_out_is_named_for_its_scope():
+    fleet = [snap("cpu1", gpu=False), snap("cpu2", gpu=False, aliases=("any-gpu",))]
+    pre = matcher.submit_preflight
+    assert pre(None, "any", fleet, vram_gb=4) == GPU_OFF.format(scope="any worker")
+    assert pre(None, "cpu1", fleet, vram_gb=4) == GPU_OFF.format(scope="host_pin='cpu1'")
+    assert pre(None, "any-gpu", fleet, vram_gb=0) == GPU_OFF.format(scope="host_pin='any-gpu'")
+    # A tier tag is a VRAM request when vram_gb is 0.
+    tagged = [snap("cpu1", gpu=False, tags=("cuda-8gb",))]
+    assert pre(req(needs=["cuda-8gb"]), "any", tagged, vram_gb=0) == GPU_OFF.format(
+        scope="any worker"
+    )
+    # Positive controls: no GPU ask, or one worker that takes GPU work.
+    assert pre(None, "any", fleet, vram_gb=0) is None
+    assert pre(None, "cpu1", fleet, vram_gb=0) is None
+    mixed = [snap("cpu1", gpu=False), snap("gpu1", gpu=True)]
+    assert pre(None, "any", mixed, vram_gb=4) is None
+    # Only the pinned host is a candidate: gpu1 does not rescue a pin to cpu1.
+    assert pre(None, "cpu1", mixed, vram_gb=4) == GPU_OFF.format(scope="host_pin='cpu1'")
+
+
+def test_preflight_names_every_missing_capability():
+    fleet = [
+        snap("a", gpu=False, arch="x86_64", os="linux", tags=("R",)),
+        snap("b", gpu=False, arch="arm64", os="linux", tags=("python3",)),
+    ]
+    pre = matcher.submit_preflight
+    everything = req(arch="riscv", os="darwin", gpu=True, needs=["R", "julia", "python3", "cuda"])
+    assert pre(everything, "any", fleet, vram_gb=0) == (
+        "unsatisfiable: no known worker for any worker provides "
+        "tag 'julia', tag 'cuda', gpu=True, arch='riscv', os='darwin'"
+    )
+    # One missing tag alone: arch "any", os "any" and gpu None add nothing.
+    assert pre(req(needs=["julia"]), "any", fleet, vram_gb=0) == (
+        "unsatisfiable: no known worker for any worker provides tag 'julia'"
+    )
+    assert pre(req(needs=["julia"]), "b", fleet, vram_gb=0) == (
+        "unsatisfiable: no known worker for host_pin='b' provides tag 'julia'"
+    )
+    # Positive control: what the fleet has, it is not said to lack.
+    assert pre(req(arch="arm64", os="linux", needs=["python3"]), "any", fleet, vram_gb=0) is None
+
+
+def test_preflight_a_capability_every_candidate_has_is_not_listed():
+    # Every candidate has R, arm64 and linux: only the tag nobody has is named.
+    fleet = [
+        snap("a", gpu=False, arch="arm64", os="linux", tags=("R",)),
+        snap("b", gpu=False, arch="arm64", os="linux", tags=("R",)),
+    ]
+    want = req(arch="arm64", os="linux", needs=["R", "julia"])
+    assert matcher.submit_preflight(want, "any", fleet, vram_gb=0) == (
+        "unsatisfiable: no known worker for any worker provides tag 'julia'"
+    )
+    assert matcher.submit_preflight(req(arch="arm64", needs=["R"]), "any", fleet, vram_gb=0) is None
+
+
+def test_preflight_when_each_capability_exists_but_on_no_single_worker():
+    fleet = [snap("g", gpu=True, arch="arm64"), snap("x", gpu=False, arch="x86_64")]
+    pre = matcher.submit_preflight
+    split = req(gpu=True, arch="x86_64")
+    assert pre(split, "any", fleet, vram_gb=0) == (
+        "unsatisfiable: no known worker for any worker matches requires"
+    )
+    assert pre(split, "g", fleet, vram_gb=0) == (
+        "unsatisfiable: no known worker for host_pin='g' provides arch='x86_64'"
+    )
+    # gpu=False is never a bit: a fleet of GPU workers lacks nothing nameable.
+    assert pre(req(gpu=False), "g", fleet, vram_gb=0) == (
+        "unsatisfiable: no known worker for host_pin='g' matches requires"
+    )
+    assert pre(req(gpu=False), "x", fleet, vram_gb=0) is None
+    assert pre(req(gpu=True, arch="arm64"), "any", fleet, vram_gb=0) is None
+
+
+def test_preflight_os_alone():
+    fleet = [snap("m", os="darwin"), snap("n", os="darwin")]
+    assert matcher.submit_preflight(req(os="linux"), "any", fleet, vram_gb=0) == (
+        "unsatisfiable: no known worker for any worker provides os='linux'"
+    )
+    assert matcher.submit_preflight(req(os="darwin"), "any", fleet, vram_gb=0) is None
+    # os is checked against every candidate, not just the first.
+    mixed = [snap("m", os="darwin"), snap("l", os="linux", arch="arm64")]
+    assert matcher.submit_preflight(req(os="linux", arch="x86_64"), "any", mixed, vram_gb=0) == (
+        "unsatisfiable: no known worker for any worker matches requires"
+    )
