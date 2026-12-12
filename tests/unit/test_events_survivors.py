@@ -92,3 +92,35 @@ def test_append_event_writes_values_json_cannot_encode_as_their_str(tmp_path):
         '{"ts": "2026-06-01T00:00:00+00:00", "event": "job_submitted", '
         '"payload": {"when": "2026-06-01 12:30:00+00:00", "where": "runs/a", "n": 3}}\n'
     )
+
+
+# ---- _parse_ts ----
+
+
+def test_parse_ts_reads_z_offset_and_naive_stamps_as_aware_instants():
+    from datetime import UTC, datetime, timedelta, timezone
+
+    assert events._parse_ts("2026-06-01T00:05:00Z") == datetime(2026, 6, 1, 0, 5, tzinfo=UTC)
+    assert events._parse_ts("2026-06-01T00:05:00+00:00") == datetime(2026, 6, 1, 0, 5, tzinfo=UTC)
+
+    # An explicit offset is kept, not overwritten with UTC.
+    plus2 = events._parse_ts("2026-06-01T00:05:00+02:00")
+    assert plus2 == datetime(2026, 6, 1, 0, 5, tzinfo=timezone(timedelta(hours=2)))
+    assert plus2.utcoffset() == timedelta(hours=2)
+
+    # A naive stamp is read as UTC.
+    naive = events._parse_ts("2026-06-01T00:05:00")
+    assert naive == datetime(2026, 6, 1, 0, 5, tzinfo=UTC)
+    assert naive.tzinfo is UTC
+
+
+def test_parse_ts_refuses_what_fromisoformat_refuses_and_accepts_the_rest():
+    from datetime import UTC, datetime
+
+    # Lower-case "z" is not ISO-8601 to fromisoformat; it is not rewritten.
+    assert events._parse_ts("2026-06-01T00:05:00z") is None
+    assert events._parse_ts("not a time") is None
+    assert events._parse_ts(None) is None
+    assert events._parse_ts(1748736300) is None
+    # Positive control, same shape as the refused lower-case form.
+    assert events._parse_ts("2026-06-01T00:05:00Z") == datetime(2026, 6, 1, 0, 5, tzinfo=UTC)
