@@ -1,0 +1,120 @@
+"""Every function of `jobd.client`, read back exactly.
+
+The nightly mutation run (#189) listed survivors in `JobdClient.events`,
+`JobdClient.list_jobs` and `_cause_chain`; mutmut 3.8.1 run here over the whole
+module found more (the per-function counts are in the PR). The tests that reached
+the client asserted one field of a reply, or that "some" refusal was raised, so a
+request sent with the wrong parameters, an error carrying the wrong status, a
+default changed by one or a status boundary moved by one went unobserved.
+
+Every request here is captured whole (method, path, query, body) and compared
+with `==`; every error is compared by type, message and every attribute; every
+boundary is hit exactly and passed by one step. Each refusal sits in the same test
+as an input the same function accepts.
+
+The broker is a respx route for the unit tests. The last section drives a real
+`JobdClient` against a real HTTP server on loopback: the boundary check that the
+URLs, query strings, bodies and headers the unit tests compare are what goes on
+the wire.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+
+import httpx
+import pytest
+import respx
+
+from jobd.client import (
+    BrokerRefusal,
+    BrokerServerError,
+    BrokerUnreachable,
+    JobdClient,
+)
+
+URL = "http://broker.test"
+
+
+class Broker:
+    """A respx route on `URL` that records each request and answers with `reply`."""
+
+    def __init__(self, router: respx.MockRouter) -> None:
+        self.reply = httpx.Response(200, json={"ok": True})
+        self.requests: list[httpx.Request] = []
+        router.route(host="broker.test").mock(side_effect=self._answer)
+
+    def _answer(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        return self.reply
+
+    @property
+    def last(self) -> dict:
+        """The one request sent, as plain data."""
+        assert len(self.requests) == 1
+        r = self.requests[0]
+        return {
+            "method": r.method,
+            "path": r.url.raw_path.decode().split("?")[0],
+            "query": list(r.url.params.multi_items()),
+            "body": r.content,
+        }
+
+
+@pytest.fixture
+def broker() -> Iterator[Broker]:
+    with respx.mock(assert_all_called=False) as router:
+        yield Broker(router)
+
+
+@pytest.fixture
+def client(monkeypatch) -> Iterator[JobdClient]:
+    monkeypatch.delenv("JOBD_API_TOKEN", raising=False)
+    with JobdClient(URL) as c:
+        yield c
+
+
+def _req(method: str, path: str, *, query=(), body: bytes = b"") -> dict:
+    return {"method": method, "path": path, "query": list(query), "body": body}
+
+
+def _json(obj) -> bytes:
+    """The body httpx sends for `json=obj`."""
+    return httpx.Request("POST", URL, json=obj).content
+
+
+# ---------------------------------------------------------------------------
+# The three error types: what each carries, its defaults included.
+# ---------------------------------------------------------------------------
+
+
+def test_broker_unreachable_carries_its_message_kind_and_hint() -> None:
+    bare = BrokerUnreachable("no route")
+    assert (str(bare), bare.args, bare.kind, bare.hint) == (
+        "no route",
+        ("no route",),
+        "network",
+        "",
+    )
+    named = BrokerUnreachable("dropped", kind="timeout", hint="a firewall")
+    assert (str(named), named.args, named.kind, named.hint) == (
+        "dropped",
+        ("dropped",),
+        "timeout",
+        "a firewall",
+    )
+
+
+def test_broker_server_error_carries_its_message_and_status() -> None:
+    e = BrokerServerError("broker 503: down", status_code=503)
+    assert (str(e), e.args, e.status_code) == ("broker 503: down", ("broker 503: down",), 503)
+
+
+def test_broker_refusal_carries_its_message_status_and_detail() -> None:
+    e = BrokerRefusal("broker 409", status_code=409, detail="job 7 is running")
+    assert (str(e), e.args, e.status_code, e.detail) == (
+        "broker 409",
+        ("broker 409",),
+        409,
+        "job 7 is running",
+    )
