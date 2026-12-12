@@ -43,11 +43,32 @@ def test_a_window_is_its_timedelta(since: str, window: timedelta) -> None:
     assert _parse_since(since) == window
 
 
+def usage_error(message: str, width: int = 200) -> str:
+    """Typer's usage error for `job graph`, drawn on the rig's pinned terminal."""
+    inner = width - 2
+    return (
+        "Usage: root graph [OPTIONS]\n"
+        "Try 'root graph --help' for help.\n"
+        + "╭─ Error "
+        + "─" * (inner - len("─ Error "))
+        + "╮\n"
+        + "│ "
+        + message.ljust(inner - 2)
+        + " │\n"
+        + "╰"
+        + "─" * inner
+        + "╯\n"
+    )
+
+
 def test_the_command_prints_the_refusal_and_asks_nothing(monkeypatch) -> None:
     broker = use(monkeypatch, Broker({("GET", "/jobs"): ok([])}))
     refused = run(["graph", "--since", "5m"])
-    assert refused.exit_code == 2
-    assert "--since must look like Nh|Nd|Nw (got '5m')" in refused.stderr
+    assert (refused.exit_code, refused.stdout, refused.stderr) == (
+        2,
+        "",
+        usage_error("Invalid value: --since must look like Nh|Nd|Nw (got '5m')"),
+    )
     assert broker.requests == []
 
     accepted = run(["graph", "--since", "5h"])

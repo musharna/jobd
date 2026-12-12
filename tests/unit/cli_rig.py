@@ -19,6 +19,7 @@ from typing import Any
 
 import httpx
 import pytest
+from typer import rich_utils
 from typer.testing import CliRunner
 
 import job_cli.cli as cli_mod
@@ -112,8 +113,44 @@ def use(monkeypatch: pytest.MonkeyPatch, broker: Broker) -> Broker:
     return broker
 
 
+# The terminal every CLI test runs in, whatever the host's. Click's own colour is
+# forced on by `color=True` and reads none of these; rich, which Typer uses for a
+# usage error, reads them all when it builds its console. On CI `GITHUB_ACTIONS`
+# makes Typer force a terminal, so rich drew the panel in colour there and wrapped
+# it to the runner's width, and a test that passed here failed there (#266).
+# `TERM=dumb` turns rich's colour off even on a forced terminal, `COLUMNS` fixes
+# its width, and the rest are removed so that none of them can turn it back on.
+TERMINAL: dict[str, str | None] = {
+    "TERM": "dumb",
+    "COLUMNS": "200",
+    "LINES": "50",
+    "NO_COLOR": None,
+    "FORCE_COLOR": None,
+    "PY_COLORS": None,
+    "CLICOLOR_FORCE": None,
+    "COLORTERM": None,
+    "TTY_COMPATIBLE": None,
+    "TTY_INTERACTIVE": None,
+    "JUPYTER_COLUMNS": None,
+    "JUPYTER_LINES": None,
+}
+
+
+@contextmanager
+def pinned_terminal() -> Iterator[None]:
+    """Typer reads `FORCE_TERMINAL` and `MAX_WIDTH` from the environment once, at
+    import, so the environment a test sets comes too late for them: they are held
+    at their unset values while a command runs. A Typer that renames them fails
+    here (`raising=True`) rather than quietly reading the host again."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(rich_utils, "FORCE_TERMINAL", None, raising=True)
+        mp.setattr(rich_utils, "MAX_WIDTH", None, raising=True)
+        yield
+
+
 def run(args: list[str], *, input: str | None = None) -> Result:
-    r = CliRunner().invoke(cli_mod.app, args, input=input, color=True)
+    with pinned_terminal():
+        r = CliRunner().invoke(cli_mod.app, args, input=input, color=True, env=TERMINAL)
     if r.exception is not None and not isinstance(r.exception, SystemExit):
         raise r.exception
     return Result(r.exit_code, r.stdout, r.stderr)
@@ -125,5 +162,5 @@ def captured() -> Iterator[Callable[[], tuple[str, str]]]:
 
     Yields a function that returns (stdout, stderr) as written so far.
     """
-    with CliRunner().isolation(color=True) as (out, err, _):
+    with pinned_terminal(), CliRunner().isolation(color=True, env=TERMINAL) as (out, err, _):
         yield lambda: (out.getvalue().decode(), err.getvalue().decode())
