@@ -1912,7 +1912,9 @@ def main():
     # designed state here — polled forever in total silence. Log the first one
     # and then at most once a minute, with the suppressed count, so a permanent
     # lockout is obvious in the journal without flooding it during an outage.
-    last_reject_log = 0.0
+    # None, not 0.0: time.monotonic() counts from boot, so a worker started in
+    # the first minute after boot would otherwise not report its first refusal.
+    last_reject_log: float | None = None
     rejects_since_log = 0
 
     while not stop_event.is_set():
@@ -1990,7 +1992,7 @@ def main():
                 if r.status_code != 200:
                     rejects_since_log += 1
                     now_m = time.monotonic()
-                    if now_m - last_reject_log > 60:
+                    if last_reject_log is None or now_m - last_reject_log > 60:
                         log.warning(
                             "/next-job refused this worker: HTTP %s %s "
                             "(%d since last report) — this worker is registered but "

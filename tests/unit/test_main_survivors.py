@@ -655,3 +655,23 @@ def test_the_dispatch_thread_runs_the_job_then_releases_everything_it_held(
         (logging.ERROR, "run_job error: %s", (err,), "run_job error: boom")
     ]
     assert list(jw._drain_hooks) == list(jw._in_flight_pids) == list(jw._in_flight) == [12]
+
+
+def test_a_worker_started_within_a_minute_of_boot_reports_its_first_refused_claim(
+    world, worker_records
+):
+    """`time.monotonic()` counts from boot (it equals /proc/uptime on Linux),
+    so a worker systemd starts at boot polls for the first time with the
+    clock well under 60. The first refused claim is reported at once there
+    too, and the next one inside the minute is still only counted."""
+    world.now = 20.0
+    world.script = [_Resp(422, None, "schema"), _Resp(422, None, "schema"), "stop"]
+    world.run()
+    assert (
+        worker_records
+        == _start_records()
+        + [
+            (logging.WARNING, REJECT_MSG, (422, "schema", 1), REJECT_MSG % (422, "schema", 1)),
+        ]
+        + END_RECORDS
+    )
