@@ -526,3 +526,40 @@ def test_cwd_routability_any_pin():
     assert route("/scratch/run1", "any", fleet) == _anywhere_deny("/scratch/run1")
     assert route("/home/u/p", "any", fleet) is None
     assert route("/data/x", "any", fleet) is None
+
+
+# ---- mnt_c_pin_error ------------------------------------------------------
+
+
+def _mnt_c(cwd: str, pin: str) -> str:
+    return (
+        f"cwd {cwd!r} is under /mnt/c/ (a Windows mount: each WSL host has its own) "
+        f"but host_pin={pin!r} can route to more than one host. Pass --host "
+        "<the machine whose C: drive holds it>, or stage the data under a "
+        "cross-host path like /tmp or a project-scoped dir."
+    )
+
+
+def test_mnt_c_pin_error_needs_a_pin_to_exactly_one_known_host():
+    fleet = [
+        snap("lap", aliases=("any-gpu",)),
+        snap("desk", aliases=("any-gpu", "desk-wsl")),
+        snap("third", aliases=("trio",)),
+    ]
+    cwd = "/mnt/c/Users/u/proj"
+    err = matcher.mnt_c_pin_error
+    assert err(cwd, "any", fleet) == _mnt_c(cwd, "any")
+    assert err(cwd, "any-gpu", fleet) == _mnt_c(cwd, "any-gpu")
+    # One known host, by name or alias.
+    for pin in ("lap", "desk", "desk-wsl", "trio"):
+        assert err(cwd, pin, fleet) is None
+    # A pin no known worker has is left to routing.
+    assert err(cwd, "nobody", fleet) is None
+    # "any" is refused even when it matches one worker, or none.
+    assert err(cwd, "any", [snap("solo")]) == _mnt_c(cwd, "any")
+    assert err(cwd, "any", [snap("solo", aliases=("any",))]) == _mnt_c(cwd, "any")
+    # Only paths under /mnt/c/ are in scope.
+    assert err("/home/u/proj", "any", fleet) is None
+    assert err("/mnt/cdrom/x", "any", fleet) is None
+    assert err("/mnt/c", "any", fleet) is None
+    assert err("/mnt/c/", "any", fleet) == _mnt_c("/mnt/c/", "any")
