@@ -585,3 +585,58 @@ def test_events_sends_an_empty_or_zero_filter_and_skips_only_none(broker, client
     broker.requests.clear()
     client.events(event="cancelled")
     assert broker.last == _req("GET", "/events", query=[("limit", "200"), ("event", "cancelled")])
+
+
+# ---------------------------------------------------------------------------
+# time_remaining: the grace before SIGTERM, then the grace minus the elapsed.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def preempt(monkeypatch):
+    """`_preempt_state` restored after the test; the clock pinned at 100.0."""
+    for k in ("sigterm_at", "grace_s", "fn"):
+        monkeypatch.setitem(client_mod._preempt_state, k, None)
+    clock = {"now": 100.0}
+
+    class _Clock:
+        @staticmethod
+        def monotonic() -> float:
+            return clock["now"]
+
+    monkeypatch.setattr(client_mod, "_time", _Clock)
+    return clock
+
+
+def test_before_sigterm_the_whole_grace_remains(preempt) -> None:
+    client_mod._preempt_state["grace_s"] = 90
+    out = client_mod.time_remaining()
+    assert (type(out), out) == (float, 90.0)
+
+
+def test_with_no_grace_recorded_it_is_sixty_seconds(preempt) -> None:
+    out = client_mod.time_remaining()
+    assert (type(out), out) == (float, 60.0)
+    # After SIGTERM the 60 s decays too.
+    client_mod._preempt_state["sigterm_at"] = 99.5
+    assert client_mod.time_remaining() == 59.5
+
+
+def test_after_sigterm_the_elapsed_time_is_taken_off(preempt) -> None:
+    client_mod._preempt_state.update(grace_s=30.0, sigterm_at=92.5)
+    assert client_mod.time_remaining() == 22.5
+    # A grace stored as an int, and a stamp as an int, are read as floats.
+    client_mod._preempt_state.update(grace_s=30, sigterm_at=90)
+    out = client_mod.time_remaining()
+    assert (type(out), out) == (float, 20.0)
+
+
+def test_it_floors_at_zero_and_reaches_zero_exactly_at_the_grace(preempt) -> None:
+    client_mod._preempt_state.update(grace_s=30.0, sigterm_at=70.0)
+    assert client_mod.time_remaining() == 0.0
+    client_mod._preempt_state["sigterm_at"] = 50.0
+    out = client_mod.time_remaining()
+    assert (type(out), out) == (float, 0.0)
+    # One step inside the grace is still positive.
+    client_mod._preempt_state["sigterm_at"] = 70.25
+    assert client_mod.time_remaining() == 0.25
