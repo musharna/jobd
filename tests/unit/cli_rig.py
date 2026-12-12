@@ -12,7 +12,8 @@ answered by accident.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -116,3 +117,13 @@ def run(args: list[str], *, input: str | None = None) -> Result:
     if r.exception is not None and not isinstance(r.exception, SystemExit):
         raise r.exception
     return Result(r.exit_code, r.stdout, r.stderr)
+
+
+@contextmanager
+def captured() -> Iterator[Callable[[], tuple[str, str]]]:
+    """Run a CLI helper outside a command, its stdout and stderr kept apart, colour on.
+
+    Yields a function that returns (stdout, stderr) as written so far.
+    """
+    with CliRunner().isolation(color=True) as (out, err, _):
+        yield lambda: (out.getvalue().decode(), err.getvalue().decode())
