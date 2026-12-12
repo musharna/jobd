@@ -102,7 +102,10 @@ pin a slot indefinitely.
 
 Each fire writes a JSON line to `<broker logs_dir>/events.jsonl`:
 
-- `auto_preempt` — broker signaled SIGTERM (sweeper or manual).
+- `auto_preempt` — broker signaled SIGTERM to free a slot for a queued job,
+  from the sweeper (`cause: sweeper`) or `job preempt-blockers`
+  (`cause: manual`). A direct `job preempt <id>` writes no event of its own;
+  the job's `job_completed` (`final_state: preempted`) records it.
 - `checkpoint_complete` — worker saw the sentinel before the grace
   expired.
 
@@ -111,8 +114,7 @@ grep '"checkpoint_complete"' ~/jobd/logs/events.jsonl | jq
 ```
 
 A successful path-B preemption looks like one `auto_preempt` followed
-by a matching `checkpoint_complete` event for the same `job` /
-`candidate_job` ID.
+by a `checkpoint_complete` event with the same `job_id`.
 
 ## Checkpoint directory contract
 

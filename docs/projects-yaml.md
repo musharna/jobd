@@ -86,8 +86,8 @@ set-default` command in this iteration — hand-edit is sufficient and keeps
 the CLI surface small. A `POST /reload` call or broker restart picks up
 edits.
 
-For programmatic updates (future scripts), `job reload` sends `POST /reload`
-(existing endpoint, `app.py:526`).
+The `job reload` command this plan proposed (a wrapper for `POST /reload`)
+was never shipped; call the endpoint directly or restart the broker.
 
 ### Versioning
 
@@ -363,9 +363,9 @@ if requires is None and profile_spec and profile_spec.requires:
 No change needed — the updated `load_projects` returning
 `dict[str, ProjectEntry]` is picked up automatically.
 
-The broker does NOT watch file mtime. Reload requires `job reload` (new
-one-line CLI command calling `POST /reload`) or broker restart. Both are
-acceptable; mtime-watching is not worth the complexity for a config that
+The broker does NOT watch file mtime. Reload requires `POST /reload` or a
+broker restart (the planned `job reload` CLI wrapper was not shipped). Both
+are acceptable; mtime-watching is not worth the complexity for a config that
 changes rarely.
 
 ---
@@ -612,8 +612,8 @@ None`. CLI must omit the field when the flag is not explicitly passed.
 - Auto-preempt opt-in defaults: `preemptible: true` here means "jobs in
   this project are preemptible by default." The auto-preempt-by-default
   policy migration is a separate BACKLOG item (#8 in work order).
-- `job projects set-default` CLI mutation commands: hand-edit + `job
-reload` is sufficient.
+- `job projects set-default` CLI mutation commands: hand-edit + `POST
+/reload` is sufficient.
 - Per-host project override: no per-machine copy.
 - Priority duplication: `priority` under `defaults` is accepted in the
   schema (symmetry with other fields) but the loader uses the top-level
@@ -767,7 +767,8 @@ debugging:
   Job row. It is computed at resolution time and surfaced in three
   places: the `POST /resolve` response (so `job submit --explain` prints
   it, alongside the typed label), the `validation.effective_matched_root`
-  field of a `job submit --dry-run` plan, and the `cwd_identity_applied`
+  field of a dry-run plan (`POST /submit` with `"dry_run": true`, or the MCP
+  `jobd_submit` tool with `dry_run=true`), and the `cwd_identity_applied`
   event recorded when rule 2 fires. It is `None`/absent whenever cwd was
   not consulted. The roots a broker has loaded are listed by
   `GET /projects` / `job projects list`.
