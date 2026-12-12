@@ -31,6 +31,7 @@ from jobd.client import (
     BrokerServerError,
     BrokerUnreachable,
     JobdClient,
+    _cause_chain,
 )
 
 URL = "http://broker.test"
@@ -118,3 +119,51 @@ def test_broker_refusal_carries_its_message_status_and_detail() -> None:
         409,
         "job 7 is running",
     )
+
+
+# ---------------------------------------------------------------------------
+# _cause_chain: which links it follows, in what order, and where it stops.
+# ---------------------------------------------------------------------------
+
+
+def _linked(n: int, *, via: str) -> list[BaseException]:
+    """n exceptions, each linked to the next by `__cause__` or `__context__`."""
+    chain: list[BaseException] = [OSError(f"e{i}") for i in range(n)]
+    for a, b in zip(chain, chain[1:], strict=False):
+        setattr(a, via, b)
+    return chain
+
+
+@pytest.mark.parametrize("via", ["__cause__", "__context__"])
+def test_the_chain_follows_either_link_in_order(via: str) -> None:
+    chain = _linked(3, via=via)
+    assert list(_cause_chain(chain[0])) == chain
+
+
+def test_a_cause_is_followed_before_a_context() -> None:
+    top, cause, context = OSError("top"), OSError("cause"), OSError("context")
+    top.__cause__, top.__context__ = cause, context
+    assert list(_cause_chain(top)) == [top, cause]
+    # With no cause, the context is the next link.
+    top.__cause__ = None
+    assert list(_cause_chain(top)) == [top, context]
+
+
+def test_the_walk_stops_at_eight_links_by_default_and_at_the_depth_given() -> None:
+    chain = _linked(10, via="__cause__")
+    assert list(_cause_chain(chain[0])) == chain[:8]
+    assert list(_cause_chain(chain[0], depth=3)) == chain[:3]
+    assert list(_cause_chain(chain[0], depth=1)) == chain[:1]
+    assert list(_cause_chain(chain[0], depth=0)) == []
+    # A chain shorter than the depth is walked to its end.
+    assert list(_cause_chain(chain[7])) == chain[7:]
+
+
+def test_a_cycle_is_walked_once() -> None:
+    a, b = OSError("a"), OSError("b")
+    a.__context__, b.__context__ = b, a
+    assert list(_cause_chain(a)) == [a, b]
+    # A self-loop yields the one exception.
+    c = OSError("c")
+    c.__cause__ = c
+    assert list(_cause_chain(c)) == [c]
