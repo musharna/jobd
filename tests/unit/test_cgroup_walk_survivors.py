@@ -32,6 +32,7 @@ import signal
 import subprocess
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -303,3 +304,86 @@ def test_kill_scope_reaps_real_children_with_the_signal_given(tmp_path, records)
                 with contextlib.suppress(ProcessLookupError):
                     p.kill()
                 p.wait(timeout=30)
+
+
+# --------------------------------------------------------------------------
+# resolve_user_scope_path
+# --------------------------------------------------------------------------
+
+UID = 4242
+UNIT = "jobd-9.scope"
+
+
+@pytest.fixture
+def cgroup_root(monkeypatch, tmp_path) -> tuple[Path, list[str]]:
+    """Points the module's `/sys/fs/cgroup` at a directory of this test's own
+    and its uid at UID. Every string the module turns into a Path is recorded,
+    so the base it asks for is compared too."""
+    root = tmp_path / "sys-fs-cgroup"
+    seen: list[str] = []
+
+    def fake_path(arg):
+        seen.append(arg)
+        return root
+
+    monkeypatch.setattr(cgroup_walk, "Path", fake_path)
+    monkeypatch.setattr(cgroup_walk, "os", SimpleNamespace(getuid=lambda: UID))
+    return root, seen
+
+
+def test_resolve_user_scope_path_is_none_without_a_cgroup_fs(cgroup_root):
+    root, seen = cgroup_root
+    assert cgroup_walk.resolve_user_scope_path(UNIT) is None
+    assert seen == ["/sys/fs/cgroup"]
+    # Positive control: the same call once the fs and the scope exist.
+    (root / UNIT).mkdir(parents=True)
+    assert cgroup_walk.resolve_user_scope_path(UNIT) == root / UNIT
+    assert seen == ["/sys/fs/cgroup", "/sys/fs/cgroup"]
+
+
+def test_resolve_user_scope_path_prefers_app_slice_then_the_user_service_then_the_root(cgroup_root):
+    root, seen = cgroup_root
+    service = root / "user.slice" / f"user-{UID}.slice" / f"user@{UID}.service"
+    app_slice = service / "app.slice" / UNIT
+    in_service = service / UNIT
+    at_root = root / UNIT
+
+    root.mkdir()
+    # The fs exists but holds no such scope: None.
+    assert cgroup_walk.resolve_user_scope_path(UNIT) is None
+    # Another uid's scope of the same name is not ours.
+    other = (
+        root
+        / "user.slice"
+        / f"user-{UID + 1}.slice"
+        / f"user@{UID + 1}.service"
+        / "app.slice"
+        / UNIT
+    )
+    other.mkdir(parents=True)
+    assert cgroup_walk.resolve_user_scope_path(UNIT) is None
+
+    at_root.mkdir()
+    assert cgroup_walk.resolve_user_scope_path(UNIT) == at_root
+    in_service.mkdir(parents=True)
+    assert cgroup_walk.resolve_user_scope_path(UNIT) == in_service
+    app_slice.mkdir(parents=True)
+    assert cgroup_walk.resolve_user_scope_path(UNIT) == app_slice
+    # Another unit's name does not resolve to this one's.
+    assert cgroup_walk.resolve_user_scope_path("jobd-10.scope") is None
+    assert seen == ["/sys/fs/cgroup"] * 6
+
+
+def test_resolve_user_scope_path_finds_a_real_cgroup_under_sys_fs_cgroup():
+    """Real execution, read-only: the real base, the real uid. This process's
+    own cgroup v2 directory, named by its path below /sys/fs/cgroup, is found
+    there (no `user-<uid>.slice` holds a unit of that name); a unit that does
+    not exist is not."""
+    found = _own_cgroup_v2_dir()
+    if found is None:
+        pytest.skip("no cgroup v2 hierarchy under /sys/fs/cgroup")
+    own_dir, rel = found
+    if rel in ("", "."):
+        pytest.skip("this process sits in the root cgroup at /sys/fs/cgroup")
+    assert cgroup_walk.resolve_user_scope_path(rel) == own_dir
+    assert cgroup_walk.resolve_user_scope_path(f"jobd-absent-{os.getpid()}.scope") is None
