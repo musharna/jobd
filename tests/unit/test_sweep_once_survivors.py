@@ -19,7 +19,9 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import os
 import sqlite3
+import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -353,6 +355,142 @@ def test_a_bad_stale_threshold_falls_back_to_the_default(rig, monkeypatch):
 
     assert rig.get_worker("quiet").state == "stale"
     assert rig.get_worker("chatty").state == "online"
+
+
+# The guarded UPDATEs re-check both halves of their SELECT. A write landing
+# between the two that leaves the worker on the wrong side of either half must
+# win: the heartbeat moved to exactly the cutoff (`<` is strict), or the row
+# already in the state the UPDATE checks against. In each test the other worker
+# is the positive control that the same UPDATE goes through.
+
+
+def _heartbeat_at(when: datetime) -> str:
+    return f"UPDATE workers SET last_heartbeat = '{when.strftime(FMT)}' WHERE host = ?"
+
+
+def _state_to(state: str) -> str:
+    return f"UPDATE workers SET state = '{state}' WHERE host = ?"
+
+
+def test_offline_spares_a_heartbeat_that_lands_exactly_on_the_cutoff(rig):
+    rig.worker("w1", 300)
+    rig.worker("w2", 200)
+    hit = rig.race("workers", {"w1", "w2"}, _heartbeat_at(_ago(120)))
+
+    rig.sweep()
+
+    assert len(hit) == 1
+    spared, other = hit[0], ({"w1", "w2"} - set(hit)).pop()
+    # Not offline on the edge; 120 s of silence is still past the stale window.
+    assert rig.get_worker(spared).state == "stale"
+    assert rig.get_worker(spared).last_heartbeat == _ago(120)
+    assert rig.get_worker(other).state == "offline"
+    silent = {"w1": 300, "w2": 200}[other]
+    assert rig.events("worker_offline", "worker_stale") == [
+        _event("worker_offline", host=other, last_heartbeat=_ago(silent).isoformat()),
+        _event("worker_stale", host=spared, last_heartbeat=_ago(120).isoformat()),
+    ]
+
+
+def test_offline_does_not_re_announce_a_worker_already_offline(rig):
+    rig.worker("w1", 300)
+    rig.worker("w2", 200)
+    hit = rig.race("workers", {"w1", "w2"}, _state_to("offline"))
+
+    rig.sweep()
+
+    assert len(hit) == 1
+    already, other = hit[0], ({"w1", "w2"} - set(hit)).pop()
+    assert rig.get_worker(already).state == "offline"
+    assert rig.get_worker(other).state == "offline"
+    silent = {"w1": 300, "w2": 200}[other]
+    assert rig.events("worker_offline", "worker_stale") == [
+        _event("worker_offline", host=other, last_heartbeat=_ago(silent).isoformat())
+    ]
+
+
+def test_stale_spares_a_heartbeat_that_lands_exactly_on_the_cutoff(rig):
+    rig.worker("w1", 90)
+    rig.worker("w2", 80)
+    hit = rig.race("workers", {"w1", "w2"}, _heartbeat_at(_ago(60)))
+
+    rig.sweep()
+
+    assert len(hit) == 1
+    spared, other = hit[0], ({"w1", "w2"} - set(hit)).pop()
+    assert rig.get_worker(spared).state == "online"
+    assert rig.get_worker(other).state == "stale"
+    silent = {"w1": 90, "w2": 80}[other]
+    assert rig.events("worker_stale", "worker_offline") == [
+        _event("worker_stale", host=other, last_heartbeat=_ago(silent).isoformat())
+    ]
+
+
+def test_stale_does_not_overwrite_a_worker_that_left_online_mid_sweep(rig):
+    rig.worker("w1", 90)
+    rig.worker("w2", 80)
+    hit = rig.race("workers", {"w1", "w2"}, _state_to("offline"))
+
+    rig.sweep()
+
+    assert len(hit) == 1
+    gone, other = hit[0], ({"w1", "w2"} - set(hit)).pop()
+    assert rig.get_worker(gone).state == "offline"
+    assert rig.get_worker(other).state == "stale"
+    silent = {"w1": 90, "w2": 80}[other]
+    assert rig.events("worker_stale", "worker_offline") == [
+        _event("worker_stale", host=other, last_heartbeat=_ago(silent).isoformat())
+    ]
+
+
+@pytest.fixture
+def local_clock_14h_ahead_of_utc():
+    """Move the process's local zone to UTC+14 (POSIX names it Etc/GMT-14), so
+    a clock that reads local time is told apart from one that reads UTC. In UTC
+    (as in CI) the two are the same clock."""
+    saved = os.environ.get("TZ")
+    os.environ["TZ"] = "Etc/GMT-14"
+    time.tzset()
+    try:
+        yield
+    finally:
+        if saved is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = saved
+        time.tzset()
+
+
+def test_the_sweep_reads_the_utc_clock(app, tmp_path, monkeypatch, local_clock_14h_ahead_of_utc):
+    """The real clock, not the rig's: the conftest recorded the previous sweep a
+    moment ago on the UTC clock, so a sweep on a local clock 14 h ahead would
+    also see a 14 h gap and suppress reclaim."""
+    monkeypatch.delenv("JOBD_STALE_WORKER_THRESHOLD_S", raising=False)
+    utc_now = datetime.now(UTC).replace(tzinfo=None)
+    # The setup took: local time really is 14 h ahead of UTC here.
+    assert round((datetime.now() - utc_now).total_seconds() / 3600) == 14
+    rig = Rig(app, tmp_path / "logs")
+    with rig.session_local() as s:
+        for host, silent in (("fresh", 5), ("quiet", 90), ("gone", 400)):
+            s.add(
+                Worker(
+                    host=host,
+                    last_heartbeat=utc_now - timedelta(seconds=silent),
+                    state="online",
+                    version=broker_version,
+                )
+            )
+        s.commit()
+
+    rig.sweep()
+
+    assert {h: rig.get_worker(h).state for h in ("fresh", "quiet", "gone")} == {
+        "fresh": "online",
+        "quiet": "stale",
+        "gone": "offline",
+    }
+    assert [e["event"] for e in rig.events()] == ["worker_offline", "worker_stale"]
+    assert rig.wakes == 0
 
 
 # --- ASSIGNED reclaim ------------------------------------------------------------
