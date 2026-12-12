@@ -24,9 +24,12 @@ this test (never anything else) and reads back how each one died.
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import logging
 import os
+import signal
+import subprocess
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -173,3 +176,130 @@ def test_list_scope_pids_reads_this_process_from_its_real_cgroup(records):
     # Positive control for the empty path: a sibling name that is no cgroup.
     assert cgroup_walk.list_scope_pids(own_dir / "jobd-no-such-unit.scope") == []
     assert records == []
+
+
+# --------------------------------------------------------------------------
+# kill_scope
+# --------------------------------------------------------------------------
+
+EPERM_MSG = "cgroup_walk: EPERM signaling pid=%d in %s (not owned by this uid?)"
+KILL_FAILED_MSG = "cgroup_walk: kill(%d, %d) failed: %s"
+
+
+class _FakeOs:
+    """Stands in for the module's `os` (only that module's name is replaced, so
+    no other code in the process sees a fake `os.kill`). Records each call and
+    raises the OSError scripted for its PID, if any."""
+
+    def __init__(self, errors: dict[int, OSError] | None = None) -> None:
+        self.calls: list[tuple] = []
+        self.errors = errors or {}
+
+    def kill(self, *args, **kwargs):
+        self.calls.append((args, kwargs))
+        err = self.errors.get(args[0]) if args else None
+        if err is not None:
+            raise err
+
+
+@pytest.fixture
+def fake_os(monkeypatch) -> _FakeOs:
+    fake = _FakeOs()
+    monkeypatch.setattr(cgroup_walk, "os", fake)
+    return fake
+
+
+def test_kill_scope_signals_every_pid_once_with_sigkill_by_default(tmp_path, fake_os, records):
+    scope = _scope(tmp_path, "11\n22\n33\n")
+    assert cgroup_walk.kill_scope(scope) == [11, 22, 33]
+    assert fake_os.calls == [
+        ((11, signal.SIGKILL), {}),
+        ((22, signal.SIGKILL), {}),
+        ((33, signal.SIGKILL), {}),
+    ]
+    assert all(args[1] == 9 for args, _kw in fake_os.calls)
+    assert records == []
+
+
+def test_kill_scope_sends_the_signal_it_is_given(tmp_path, fake_os, records):
+    scope = _scope(tmp_path, "11\n22\n")
+    assert cgroup_walk.kill_scope(scope, signal.SIGTERM) == [11, 22]
+    assert cgroup_walk.kill_scope(str(scope), sig=signal.SIGUSR1) == [11, 22]
+    assert fake_os.calls == [
+        ((11, signal.SIGTERM), {}),
+        ((22, signal.SIGTERM), {}),
+        ((11, signal.SIGUSR1), {}),
+        ((22, signal.SIGUSR1), {}),
+    ]
+    assert records == []
+
+
+def test_kill_scope_does_nothing_for_an_empty_or_missing_scope(tmp_path, fake_os, records):
+    assert cgroup_walk.kill_scope(tmp_path / "gone.scope") == []
+    empty = _scope(tmp_path, "", "drained.scope")
+    assert cgroup_walk.kill_scope(empty) == []
+    assert fake_os.calls == []
+    # Positive control: the same scope once it names a PID is signalled.
+    (empty / "cgroup.procs").write_text("5\n")
+    assert cgroup_walk.kill_scope(empty) == [5]
+    assert fake_os.calls == [((5, signal.SIGKILL), {})]
+    assert records == []
+
+
+def test_kill_scope_counts_each_failed_signal_and_logs_all_but_esrch(tmp_path, fake_os, records):
+    """ESRCH (already gone) is silent; EPERM gets its own WARNING naming the PID
+    and the scope; any other errno gets the generic WARNING naming the PID, the
+    signal and the error. Every PID is returned either way, in file order, and
+    a failure does not stop the PIDs after it from being signalled."""
+    esrch = OSError(errno.ESRCH, "No such process")
+    eperm = OSError(errno.EPERM, "Operation not permitted")
+    einval = OSError(errno.EINVAL, "Invalid argument")
+    fake_os.errors = {22: esrch, 33: eperm, 44: einval}
+    scope = _scope(tmp_path, "11\n22\n33\n44\n55\n")
+
+    assert cgroup_walk.kill_scope(scope, signal.SIGTERM) == [11, 22, 33, 44, 55]
+
+    assert fake_os.calls == [((pid, signal.SIGTERM), {}) for pid in (11, 22, 33, 44, 55)]
+    assert records == [
+        (
+            LOGGER,
+            logging.WARNING,
+            EPERM_MSG,
+            (33, scope),
+            f"cgroup_walk: EPERM signaling pid=33 in {scope} (not owned by this uid?)",
+        ),
+        (
+            LOGGER,
+            logging.WARNING,
+            KILL_FAILED_MSG,
+            (44, signal.SIGTERM, einval),
+            "cgroup_walk: kill(44, 15) failed: [Errno 22] Invalid argument",
+        ),
+    ]
+
+
+def test_kill_scope_reaps_real_children_with_the_signal_given(tmp_path, records):
+    """Real execution: real `sleep` children of this test, named in a
+    `cgroup.procs` file, are signalled by the real `os.kill`; a PID above the
+    kernel's pid_max (which no process can hold) comes back ESRCH, silently."""
+    pid_max = int(Path("/proc/sys/kernel/pid_max").read_text())
+    procs: list[subprocess.Popen] = []
+    try:
+        term = subprocess.Popen(["sleep", "300"])
+        procs.append(term)
+        scope = _scope(tmp_path, f"{term.pid}\n{pid_max + 1}\n", "term.scope")
+        assert cgroup_walk.kill_scope(scope, signal.SIGTERM) == [term.pid, pid_max + 1]
+        assert term.wait(timeout=30) == -signal.SIGTERM
+
+        default = subprocess.Popen(["sleep", "300"])
+        procs.append(default)
+        scope = _scope(tmp_path, f"{default.pid}\n", "default.scope")
+        assert cgroup_walk.kill_scope(scope) == [default.pid]
+        assert default.wait(timeout=30) == -signal.SIGKILL
+        assert records == []
+    finally:
+        for p in procs:
+            if p.poll() is None:
+                with contextlib.suppress(ProcessLookupError):
+                    p.kill()
+                p.wait(timeout=30)
