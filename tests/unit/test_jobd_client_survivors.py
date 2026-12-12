@@ -363,3 +363,62 @@ def test_a_kind_with_no_hint_gets_an_empty_hint(client, monkeypatch) -> None:
     # A listed kind still gets its hint.
     monkeypatch.setattr(client_mod, "classify_connect_failure", lambda _e: "dns")
     assert client._unreachable(httpx.ConnectError("x")).hint == _UNREACHABLE_HINTS["dns"]
+
+
+# ---------------------------------------------------------------------------
+# The one-call endpoints: each sends exactly one request and returns its JSON.
+# ---------------------------------------------------------------------------
+
+REPLY = {"job_id": 7, "state": "queued"}
+
+
+@pytest.mark.parametrize(
+    ("call", "sent"),
+    [
+        (
+            lambda c: c.submit({"command": "x"}),
+            _req("POST", "/submit", body=_json({"command": "x"})),
+        ),
+        (lambda c: c.adopt({"pid": 12}), _req("POST", "/adopt", body=_json({"pid": 12}))),
+        (lambda c: c.status(7), _req("GET", "/jobs/7")),
+        (lambda c: c.preempt(7), _req("POST", "/jobs/7/preempt")),
+        (lambda c: c.checkpoint_complete(7), _req("POST", "/jobs/7/checkpoint-complete")),
+        (lambda c: c.workers(), _req("GET", "/workers")),
+    ],
+    ids=["submit", "adopt", "status", "preempt", "checkpoint_complete", "workers"],
+)
+def test_each_endpoint_sends_its_request_and_returns_the_reply(broker, client, call, sent) -> None:
+    broker.reply = httpx.Response(200, json=REPLY)
+    assert call(client) == REPLY
+    assert broker.last == sent
+
+
+def test_cancel_sends_the_reason_only_when_there_is_one(broker, client) -> None:
+    broker.reply = httpx.Response(200, json=REPLY)
+    assert client.cancel(7, reason="superseded") == REPLY
+    assert broker.last == _req("POST", "/jobs/7/cancel", body=_json({"reason": "superseded"}))
+    for reason in (None, ""):
+        broker.requests.clear()
+        assert client.cancel(7, reason=reason) == REPLY
+        assert broker.last == _req("POST", "/jobs/7/cancel")
+    broker.requests.clear()
+    assert client.cancel(7) == REPLY
+    assert broker.last == _req("POST", "/jobs/7/cancel")
+
+
+def test_logs_asks_for_8192_bytes_unless_told(broker, client) -> None:
+    broker.reply = httpx.Response(200, json={"tail": "hi"})
+    assert client.logs(7) == {"tail": "hi"}
+    assert broker.last == _req("GET", "/jobs/7/output", query=[("tail", "8192")])
+    broker.requests.clear()
+    assert client.logs(7, tail_bytes=10) == {"tail": "hi"}
+    assert broker.last == _req("GET", "/jobs/7/output", query=[("tail", "10")])
+
+
+def test_delete_worker_encodes_every_reserved_character_of_the_host(broker, client) -> None:
+    broker.reply = httpx.Response(200, json={"deleted": "x"})
+    assert client.delete_worker("a/b#c?d e") == {"deleted": "x"}
+    assert broker.last == _req("DELETE", "/workers/a%2Fb%23c%3Fd%20e")
+    broker.requests.clear()
+    client.delete_worker("plain-host")
+    assert broker.last == _req("DELETE", "/workers/plain-host")
