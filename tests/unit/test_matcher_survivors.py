@@ -463,3 +463,66 @@ def test_covers_needs_an_advertised_root_that_prefixes_the_cwd():
     assert matcher._covers(w, "/scratch/run1") is False
     assert matcher._covers(snap(roots=()), "/home/u/p") is False
     assert matcher._covers(snap(roots=()), "") is False
+
+
+# ---- cwd_routability ------------------------------------------------------
+
+
+def _pinned_deny(cwd: str, pin: str, roots: list[str]) -> tuple[bool, str]:
+    return (
+        True,
+        f"cwd {cwd!r} is under no mount_root of host_pin={pin!r} (roots: {roots}). "
+        "Pass --host <a-host-that-has-it>, or stage the data under a path that host "
+        "advertises.",
+    )
+
+
+def _anywhere_deny(cwd: str) -> tuple[bool, str]:
+    return (
+        True,
+        f"cwd {cwd!r} is under no known worker's mount_roots; no host can run it. "
+        "Pass --host <the-host-that-has-it>, or stage under a shared path (e.g. /tmp).",
+    )
+
+
+def test_cwd_routability_pinned_deny_lists_the_pinned_hosts_roots():
+    desk = snap("desk", aliases=("pool",), roots=("/tmp", "/home"))
+    lap = snap("lap", aliases=("pool",), roots=("/home", "/data"))
+    far = snap("far", roots=("/scratch",))
+    fleet = [desk, lap, far]
+    route = matcher.cwd_routability
+    assert route("/scratch/x", "desk", fleet) == _pinned_deny(
+        "/scratch/x", "desk", ["/home", "/tmp"]
+    )
+    assert route("/mnt/d/x", "pool", fleet) == _pinned_deny(
+        "/mnt/d/x", "pool", ["/data", "/home", "/tmp"]
+    )
+    # Positive controls: a root of the pinned host, by name or by alias.
+    assert route("/home/u/p", "desk", fleet) is None
+    assert route("/data/set", "pool", fleet) is None
+    assert route("/scratch/x", "far", fleet) is None
+
+
+def test_cwd_routability_defers_what_it_cannot_decide():
+    legacy = snap("legacy", roots=())
+    desk = snap("desk", roots=("/home",))
+    route = matcher.cwd_routability
+    # Nobody advertises: nothing to assert.
+    assert route("/anything", "any", [legacy]) is None
+    assert route("/anything", "legacy", [legacy]) is None
+    # The pinned host does not advertise (or is unknown): defer, even though
+    # another worker advertises a root that does not cover the cwd.
+    assert route("/scratch/x", "legacy", [legacy, desk]) is None
+    assert route("/scratch/x", "nobody", [legacy, desk]) is None
+    # Control: the same cwd pinned to the advertising host is refused.
+    assert route("/scratch/x", "desk", [legacy, desk]) == _pinned_deny(
+        "/scratch/x", "desk", ["/home"]
+    )
+
+
+def test_cwd_routability_any_pin():
+    fleet = [snap("legacy", roots=()), snap("a", roots=("/home",)), snap("b", roots=("/data",))]
+    route = matcher.cwd_routability
+    assert route("/scratch/run1", "any", fleet) == _anywhere_deny("/scratch/run1")
+    assert route("/home/u/p", "any", fleet) is None
+    assert route("/data/x", "any", fleet) is None
