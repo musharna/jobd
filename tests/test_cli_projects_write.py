@@ -66,6 +66,21 @@ def test_nudging_by_a_folded_spelling_does_not_crash_and_names_what_it_wrote(cli
     assert "85" in out
 
 
+def test_a_negative_nudge_is_the_delta_not_an_option(cli):
+    """`job projects nudge NAME DELTA` says DELTA "may be negative", but Click
+    read `-5` as an unknown short option and exited 2 ("No such option: -5"),
+    so lowering a priority took `nudge NAME -- -5`, which nothing documents."""
+    out = _run(cli, "nudge", "project-b", "-5")
+    assert "project-b -> 75" in out, f"80 nudged by -5 must be 75: {out!r}"
+    # Positive control in the same test: a positive delta still lands.
+    out = _run(cli, "nudge", "project-b", "5")
+    assert "project-b -> 80" in out, out
+    # A dash-prefixed DELTA that is not a number is still refused, not sent.
+    bad = cli.invoke(cli_mod.app, ["projects", "nudge", "project-b", "-x"])
+    assert bad.exit_code == 2, bad.output
+    assert "project-b -> 80" in _run(cli, "nudge", "project-b", "0")
+
+
 def test_a_folded_write_says_the_name_moved(cli):
     """Naming the resolved project is necessary but not sufficient: silently
     swapping it would leave an operator believing `PROJECT_B` is registered.
