@@ -189,6 +189,24 @@ def _parse_roots(raw: object, project_name: str) -> list[str]:
     return out
 
 
+def _section(data: dict, key: str, kind: type[dict] | type[list], where: str):
+    """`data[key]` as a `kind`, where absent or null is an empty one.
+
+    Null matters: `projects:` with every entry commented out is the YAML
+    `{"projects": None}`, and a `.get(key, {})` default applies only to an
+    ABSENT key, so that file crashed the broker at boot. Nothing else is
+    coalesced: `x or {}` would also read a typo such as `rules: no` (False) as
+    "no rules" and boot without them, so any other non-`kind` value is refused.
+    """
+    value = data.get(key)
+    if value is None:
+        return kind()
+    if not isinstance(value, kind):
+        expected = "mapping" if kind is dict else "list"
+        raise ValueError(f"{where}: `{key}:` must be a {expected}, got {type(value).__name__}")
+    return value
+
+
 def load_projects(path: Path | str) -> dict[str, ProjectEntry]:
     """Load projects.yaml into {name: ProjectEntry}.
 
@@ -205,9 +223,7 @@ def load_projects(path: Path | str) -> dict[str, ProjectEntry]:
         return {"_default": ProjectEntry(priority=40)}
 
     data = yaml.safe_load(text) or {}
-    # `or`, not a .get default: `projects:` with every entry commented out is
-    # present-and-None, and the default applies only to an absent key.
-    projects = data.get("projects") or {}
+    projects = _section(data, "projects", dict, Path(path).name)
     out: dict[str, ProjectEntry] = {}
     for name, cfg in projects.items():
         if not isinstance(cfg, dict):
@@ -380,7 +396,7 @@ def load_profiles(path: Path | str) -> dict[str, ProfileSpec]:
         log.info("no usable profiles.yaml at %s (%s); no profiles defined", path, e)
         return {}
     data = yaml.safe_load(text) or {}
-    profiles = data.get("profiles") or {}  # present-but-empty is None: see load_projects
+    profiles = _section(data, "profiles", dict, Path(path).name)
     out: dict[str, ProfileSpec] = {}
     for name, cfg in profiles.items():
         out[name] = ProfileSpec(name=name, **cfg)
@@ -399,12 +415,12 @@ def load_classifier_rules(path: Path | str) -> list[ClassifierRule]:
         log.info("no usable classifier.yaml at %s (%s); no classifier rules", path, e)
         return []
     data = yaml.safe_load(text) or {}
-    rules = data.get("rules") or []  # present-but-empty is None: see load_projects
+    rules = _section(data, "rules", list, Path(path).name)
     out: list[ClassifierRule] = []
     for r in rules:
         match_regexes: list[str] = []
         match_contains: list[str] = []
-        for m in r.get("match") or []:
+        for m in _section(r, "match", list, f"{Path(path).name} rule {r.get('id')!r}"):
             if "command_regex" in m:
                 match_regexes.append(m["command_regex"])
             if "command_contains" in m:

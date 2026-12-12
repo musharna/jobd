@@ -15,6 +15,7 @@ which still loads.
 
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 
 from jobd.app import build_app
@@ -105,3 +106,83 @@ def test_the_broker_boots_and_resolves_with_every_section_empty(tmp_path):
     assert client.post("/reload").status_code == 200
     r = client.post("/resolve", json={"cmd": ["true"], "cwd": "/tmp", "project": "anything"})
     assert r.json()["effective_priority"] == {"value": 77, "source": "project_default"}
+
+
+# --- a section of the wrong type is refused, not read as empty ----------------
+#
+# The first fix read each section as `data.get(key) or {}`. `or` cannot tell
+# None from any other falsy value, so a typo such as `rules: no` (YAML false) or
+# `projects: 0` -- which crashed loudly before -- loaded silently as "no rules"
+# and the broker booted looking healthy without them (PR #282 review). Only
+# None is an empty section; anything else that is not the section's type is a
+# config error, refused with its file, key and type.
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("projects: 0\n", "projects.yaml: `projects:` must be a mapping, got int"),
+        ("projects: false\n", "projects.yaml: `projects:` must be a mapping, got bool"),
+        ("projects: ''\n", "projects.yaml: `projects:` must be a mapping, got str"),
+        ("projects: [alpha]\n", "projects.yaml: `projects:` must be a mapping, got list"),
+    ],
+)
+def test_a_projects_section_of_the_wrong_type_is_refused(tmp_path, text, message):
+    path = tmp_path / "projects.yaml"
+    path.write_text(text)
+    with pytest.raises(ValueError) as exc:
+        load_projects(path)
+    assert str(exc.value) == message
+    path.write_text("projects: {alpha: {priority: 7}}\n")
+    assert load_projects(path)["alpha"] == ProjectEntry(priority=7)
+
+
+def test_a_local_projects_section_of_the_wrong_type_is_refused_naming_its_file(tmp_path):
+    path = tmp_path / "projects.local.yaml"
+    path.write_text("projects: no\n")
+    with pytest.raises(ValueError) as exc:
+        load_local_projects(path)
+    assert str(exc.value) == "projects.local.yaml: `projects:` must be a mapping, got bool"
+    path.write_text("projects: {alpha: {priority: 7}}\n")
+    assert load_local_projects(path) == {"alpha": ProjectEntry(priority=7)}
+
+
+@pytest.mark.parametrize(
+    ("value", "type_name"), [("no", "bool"), ("0", "int"), ("[small]", "list")]
+)
+def test_a_profiles_section_of_the_wrong_type_is_refused(tmp_path, value, type_name):
+    path = tmp_path / "profiles.yaml"
+    path.write_text(f"profiles: {value}\n")
+    with pytest.raises(ValueError) as exc:
+        load_profiles(path)
+    assert str(exc.value) == f"profiles.yaml: `profiles:` must be a mapping, got {type_name}"
+    path.write_text("profiles: {small: {cpus: 2}}\n")
+    assert load_profiles(path) == {"small": ProfileSpec(name="small", cpus=2)}
+
+
+@pytest.mark.parametrize(("value", "type_name"), [("no", "bool"), ("0", "int"), ("{a: 1}", "dict")])
+def test_a_rules_section_of_the_wrong_type_is_refused(tmp_path, value, type_name):
+    path = tmp_path / "classifier.yaml"
+    path.write_text(f"rules: {value}\n")
+    with pytest.raises(ValueError) as exc:
+        load_classifier_rules(path)
+    assert str(exc.value) == f"classifier.yaml: `rules:` must be a list, got {type_name}"
+    path.write_text("rules: []\n")
+    assert load_classifier_rules(path) == []
+
+
+@pytest.mark.parametrize(
+    ("value", "type_name"), [("0", "int"), ("''", "str"), ("{command_regex: x}", "dict")]
+)
+def test_a_rule_match_of_the_wrong_type_is_refused_naming_its_rule(tmp_path, value, type_name):
+    path = tmp_path / "classifier.yaml"
+    path.write_text(
+        f"rules:\n  - {{id: r1, match: {value}, suggest_profile: s, confidence: low}}\n"
+    )
+    with pytest.raises(ValueError) as exc:
+        load_classifier_rules(path)
+    assert str(exc.value) == f"classifier.yaml rule 'r1': `match:` must be a list, got {type_name}"
+    path.write_text(
+        "rules:\n  - {id: r1, match: [{command_regex: x}], suggest_profile: s, confidence: low}\n"
+    )
+    assert load_classifier_rules(path)[0].match_regexes == ["x"]
