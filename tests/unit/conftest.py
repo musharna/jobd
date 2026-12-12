@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 from starlette.testclient import TestClient
 
@@ -50,3 +52,41 @@ def rooted_client(rooted_app):
 def rooted_logs(rooted_client, tmp_path):
     """(client, logs_dir), mirroring the shared `client_logs` pair."""
     return rooted_client, tmp_path / "logs"
+
+
+class _WorkerRecords(logging.Handler):
+    """Every record `jobd.worker` emits, as (level, format string, args, rendered).
+
+    A format string that does not fit its arguments is recorded, not raised, so
+    the comparison is what fails on it rather than pytest re-raising a format
+    error from its own capture handler.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(level=logging.DEBUG)
+        self.seen: list[tuple] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            rendered = record.getMessage()
+        except Exception as e:
+            rendered = f"<unformattable: {e!r}>"
+        self.seen.append((record.levelno, record.msg, record.args, rendered))
+
+
+@pytest.fixture
+def worker_records():
+    """The records `jobd.worker` emits during the test, taken by a handler of
+    its own at DEBUG with propagation off (so pytest never formats them)."""
+    logger = logging.getLogger("jobd.worker")
+    handler = _WorkerRecords()
+    level, propagate = logger.level, logger.propagate
+    logger.addHandler(handler)
+    logger.setLevel(logging.DEBUG)
+    logger.propagate = False
+    try:
+        yield handler.seen
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(level)
+        logger.propagate = propagate
