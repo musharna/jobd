@@ -290,6 +290,13 @@ class JobInfo(BaseModel):
     dispatch_seq: int = 0
     not_before: datetime | None = None
     termination_reason: str | None = None
+    # Issue #271: GPU memory peak the worker measured, and how ('process' or
+    # 'card', an upper bound). None when not measured.
+    peak_vram_gb: float | None = None
+    peak_vram_method: str | None = None
+    # Submit responses only: the project's recent measured peaks beside this
+    # request's vram_gb. Informational; None elsewhere or without history.
+    vram_history: str | None = None
     # A cancel/preempt the worker has not honoured yet ('cancel' | 'preempt');
     # None once it completes the job or when nothing is pending.
     signal: str | None = None
@@ -432,6 +439,12 @@ class CompletePayload(BaseModel):
     exit_code: int | None = None
     final_state: str | None = None
     termination_reason: str | None = None
+    # Issue #271: the job's GPU memory peak and how it was measured ('process'
+    # or 'card'). Absent from an older worker's report. Not validated here: a
+    # bad pair is dropped by the handler, because refusing the report would
+    # lose the job's outcome (a 4xx is never retried).
+    peak_vram_gb: float | None = None
+    peak_vram_method: str | None = None
 
 
 class ClassifyRequest(BaseModel):

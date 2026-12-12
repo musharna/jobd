@@ -150,6 +150,8 @@ def _to_info(job: Job, eta_ctx: dict | None = None, *, redact_env: bool = True) 
         # the hold leaves it, and `job status` then promised a next attempt.
         not_before=job.not_before if job.state == JobState.QUEUED.value else None,
         termination_reason=job.termination_reason,
+        peak_vram_gb=job.peak_vram_gb,
+        peak_vram_method=job.peak_vram_method,
         signal=job.signal,
         adopt_pid=job.adopt_pid,
         adopt_start_ticks=job.adopt_start_ticks,

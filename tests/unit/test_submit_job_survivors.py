@@ -198,6 +198,9 @@ def test_a_plain_submit_stores_and_returns_every_field_it_was_given(client, logs
         "dispatch_seq": 0,
         "not_before": None,
         "termination_reason": None,
+        "peak_vram_gb": None,
+        "peak_vram_method": None,
+        "vram_history": None,
         "signal": None,
         "adopt_pid": None,
         "adopt_start_ticks": None,
@@ -386,6 +389,7 @@ def _plan(would_route_to, would_use_worker, *, array_count=1, **validation) -> d
         "would_route_to": would_route_to,
         "would_use_worker": would_use_worker,
         "array_count": array_count,
+        "vram_history": None,
         "validation": {
             "effective_project": "project-a",
             "effective_matched_root": None,
@@ -535,7 +539,13 @@ def test_count_two_is_an_array_of_two_members(client, logs_dir):
 
     assert r.status_code == 200, r.text
     first, second = r.json()["job_ids"]
-    assert r.json() == {"array_id": first, "count": 2, "job_ids": [first, second], "warnings": []}
+    assert r.json() == {
+        "array_id": first,
+        "count": 2,
+        "job_ids": [first, second],
+        "warnings": [],
+        "vram_history": None,
+    }
     assert _members(client, [first, second]) == [
         (first, 0, 2, ["run", "--fold", "0"], {"FOLD": "0"}),
         (first, 1, 2, ["run", "--fold", "1"], {"FOLD": "1"}),
@@ -562,7 +572,13 @@ def test_a_sweep_is_an_array_over_the_product_of_its_axes(client):
 
     assert r.status_code == 200, r.text
     first, second = r.json()["job_ids"]
-    assert r.json() == {"array_id": first, "count": 2, "job_ids": [first, second], "warnings": []}
+    assert r.json() == {
+        "array_id": first,
+        "count": 2,
+        "job_ids": [first, second],
+        "warnings": [],
+        "vram_history": None,
+    }
     assert _members(client, [first, second]) == [
         (first, 0, 2, ["train", "--lr", "0.1", "--seed", "1", "--out", "o0"], {}),
         (first, 1, 2, ["train", "--lr", "0.01", "--seed", "1", "--out", "o1"], {}),
@@ -583,6 +599,7 @@ def test_an_array_publishes_its_warnings_and_warns_once_per_member(client, logs_
         "count": 2,
         "job_ids": [first, second],
         "warnings": [UNKNOWN],
+        "vram_history": None,
     }
     for jid in (first, second):
         assert (_row(client, jid).warning, _row(client, jid).warning_at) == (UNKNOWN, T)
@@ -621,7 +638,13 @@ def test_a_single_submit_is_not_an_array(client):
     )
     assert one.status_code == 200, one.text
     (only,) = one.json()["job_ids"]
-    assert one.json() == {"array_id": only, "count": 1, "job_ids": [only], "warnings": []}
+    assert one.json() == {
+        "array_id": only,
+        "count": 1,
+        "job_ids": [only],
+        "warnings": [],
+        "vram_history": None,
+    }
     assert _members(client, [only]) == [(only, 0, 1, ["run", "0.5"], {})]
 
 

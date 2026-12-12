@@ -227,6 +227,8 @@
      "jobd/broker/scheduling.py:_build_snapshots": 2,
      "jobd/broker/scheduling.py:_serialization_warning": 1,
      "jobd/broker/submit.py:submit_job": 1,
+     "jobd/broker/vram_peaks.py:_history_stmt": 1,
+     "jobd/broker/vram_peaks.py:vram_history_line": 1,
      "jobd/config.py:_merge_defaults": 1,
      "jobd/config.py:canonical_project_name": 1,
      "jobd/config.py:resolve_effective_config": 1,
@@ -247,7 +249,7 @@
      "jobd/matcher.py:_gpu_opt_out_blocks": 7,
      "jobd/matcher.py:_selectors_match": 13,
      "jobd/matcher.py:_selectors_match.<locals>.<genexpr>": 10,
-     "jobd/matcher.py:_vram_request_gb": 5,
+     "jobd/matcher.py:_vram_request_gb": 6,
      "jobd/matcher.py:cwd_routability": 1,
      "jobd/matcher.py:cwd_routability.<locals>.<genexpr>": 1,
      "jobd/matcher.py:eligible_workers": 3,
@@ -257,20 +259,21 @@
      "jobd/matcher.py:submit_preflight.<locals>.<genexpr>": 1,
      "jobd/matcher.py:vram_fit_warning": 1,
      "jobd/matcher.py:vram_fit_warning.<locals>.<genexpr>": 1,
+     "jobd/matcher.py:vram_request_gb": 1,
      "jobd/models.py:JobInfo._ser_dt": 4,
      "jobd/models.py:JobSubmit._check_sweep": 1,
      "jobd/models.py:_as_utc_iso": 4
     },
     "sql": {
      "INSERT jobs": 1,
-     "SELECT jobs": 3,
+     "SELECT jobs": 4,
      "SELECT workers": 2
     }
    },
    "http": 1,
-   "matcher_calls": 51,
-   "py_calls": 94,
-   "sql": 6,
+   "matcher_calls": 53,
+   "py_calls": 98,
+   "sql": 7,
    "witness": {
     "id": 41,
     "project": "project-a",
@@ -292,6 +295,8 @@
      "jobd/broker/scheduling.py:_build_snapshots": 2,
      "jobd/broker/scheduling.py:_serialization_warning": 1,
      "jobd/broker/submit.py:submit_job": 1,
+     "jobd/broker/vram_peaks.py:_history_stmt": 1,
+     "jobd/broker/vram_peaks.py:vram_history_line": 1,
      "jobd/config.py:_merge_defaults": 1,
      "jobd/config.py:canonical_project_name": 1,
      "jobd/config.py:resolve_effective_config": 1,
@@ -303,7 +308,7 @@
      "jobd/matcher.py:_gpu_opt_out_blocks": 9,
      "jobd/matcher.py:_selectors_match": 17,
      "jobd/matcher.py:_selectors_match.<locals>.<genexpr>": 13,
-     "jobd/matcher.py:_vram_request_gb": 7,
+     "jobd/matcher.py:_vram_request_gb": 8,
      "jobd/matcher.py:cwd_routability": 1,
      "jobd/matcher.py:cwd_routability.<locals>.<genexpr>": 1,
      "jobd/matcher.py:eligible_workers": 4,
@@ -313,17 +318,18 @@
      "jobd/matcher.py:submit_preflight.<locals>.<genexpr>": 1,
      "jobd/matcher.py:vram_fit_warning": 1,
      "jobd/matcher.py:vram_fit_warning.<locals>.<genexpr>": 1,
-     "jobd/matcher.py:vram_request_gb": 1,
+     "jobd/matcher.py:vram_request_gb": 2,
      "jobd/models.py:JobSubmit._check_sweep": 1
     },
     "sql": {
+     "SELECT jobs": 1,
      "SELECT workers": 2
     }
    },
    "http": 1,
-   "matcher_calls": 64,
-   "py_calls": 80,
-   "sql": 2,
+   "matcher_calls": 66,
+   "py_calls": 84,
+   "sql": 3,
    "witness": {
     "state": "dry-run",
     "would_route_to": [
@@ -673,6 +679,8 @@
      "jobd/broker/scheduling.py:_build_snapshots": 2,
      "jobd/broker/scheduling.py:_serialization_warning": 1,
      "jobd/broker/submit.py:submit_job": 1,
+     "jobd/broker/vram_peaks.py:_history_stmt": 1,
+     "jobd/broker/vram_peaks.py:vram_history_line": 1,
      "jobd/client.py:JobdClient.__init__": 1,
      "jobd/client.py:JobdClient._request": 1,
      "jobd/client.py:JobdClient.submit": 1,
@@ -694,7 +702,7 @@
      "jobd/matcher.py:_covers.<locals>.<genexpr>": 1,
      "jobd/matcher.py:_gpu_opt_out_blocks": 5,
      "jobd/matcher.py:_selectors_match": 5,
-     "jobd/matcher.py:_vram_request_gb": 3,
+     "jobd/matcher.py:_vram_request_gb": 4,
      "jobd/matcher.py:cwd_routability": 1,
      "jobd/matcher.py:cwd_routability.<locals>.<genexpr>": 1,
      "jobd/matcher.py:eligible_workers": 1,
@@ -703,6 +711,7 @@
      "jobd/matcher.py:submit_preflight": 1,
      "jobd/matcher.py:submit_preflight.<locals>.<genexpr>": 1,
      "jobd/matcher.py:vram_fit_warning": 1,
+     "jobd/matcher.py:vram_request_gb": 1,
      "jobd/mcp/server.py:_validate_arguments": 1,
      "jobd/mcp/server.py:build_server": 1,
      "jobd/mcp/server.py:build_server.<locals>._dispatch": 1,
@@ -724,14 +733,14 @@
     },
     "sql": {
      "INSERT jobs": 1,
-     "SELECT jobs": 3,
+     "SELECT jobs": 4,
      "SELECT workers": 2
     }
    },
    "http": 1,
-   "matcher_calls": 23,
-   "py_calls": 86,
-   "sql": 6,
+   "matcher_calls": 25,
+   "py_calls": 90,
+   "sql": 7,
    "witness": {
     "job_id": 41,
     "state": "queued"
@@ -752,6 +761,8 @@
      "jobd/broker/scheduling.py:_build_snapshots": 2,
      "jobd/broker/scheduling.py:_serialization_warning": 1,
      "jobd/broker/submit.py:submit_job": 1,
+     "jobd/broker/vram_peaks.py:_history_stmt": 1,
+     "jobd/broker/vram_peaks.py:vram_history_line": 1,
      "jobd/client.py:JobdClient.__init__": 1,
      "jobd/client.py:JobdClient._request": 1,
      "jobd/client.py:JobdClient.submit": 1,
@@ -766,7 +777,7 @@
      "jobd/matcher.py:_gpu_opt_out_blocks": 9,
      "jobd/matcher.py:_selectors_match": 17,
      "jobd/matcher.py:_selectors_match.<locals>.<genexpr>": 13,
-     "jobd/matcher.py:_vram_request_gb": 7,
+     "jobd/matcher.py:_vram_request_gb": 8,
      "jobd/matcher.py:cwd_routability": 1,
      "jobd/matcher.py:cwd_routability.<locals>.<genexpr>": 1,
      "jobd/matcher.py:eligible_workers": 4,
@@ -776,7 +787,7 @@
      "jobd/matcher.py:submit_preflight.<locals>.<genexpr>": 1,
      "jobd/matcher.py:vram_fit_warning": 1,
      "jobd/matcher.py:vram_fit_warning.<locals>.<genexpr>": 1,
-     "jobd/matcher.py:vram_request_gb": 1,
+     "jobd/matcher.py:vram_request_gb": 2,
      "jobd/mcp/server.py:_validate_arguments": 1,
      "jobd/mcp/server.py:build_server": 1,
      "jobd/mcp/server.py:build_server.<locals>._dispatch": 1,
@@ -793,13 +804,14 @@
      "jobd/models.py:JobSubmit._check_sweep": 1
     },
     "sql": {
+     "SELECT jobs": 1,
      "SELECT workers": 2
     }
    },
    "http": 1,
-   "matcher_calls": 64,
-   "py_calls": 97,
-   "sql": 2,
+   "matcher_calls": 66,
+   "py_calls": 101,
+   "sql": 3,
    "witness": {
     "state": "dry-run",
     "would_route_to": [

@@ -10,6 +10,7 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     Float,
+    Index,
     Integer,
     String,
     Text,
@@ -33,6 +34,9 @@ class Base(DeclarativeBase):
 
 class Job(Base):
     __tablename__ = "jobs"
+    # The submit-time GPU history line (#271) reads a project's newest finished
+    # jobs; this index serves that ORDER BY without sorting the project's rows.
+    __table_args__ = (Index("ix_jobs_project_finished_at", "project", "finished_at"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     project: Mapped[str] = mapped_column(String(100), index=True)
@@ -134,6 +138,12 @@ class Job(Base):
     # cmd_json is a label read from /proc, not something to run.
     adopt_pid: Mapped[int | None] = mapped_column(Integer, nullable=True)
     adopt_start_ticks: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # Issue #271: the most GPU memory the job's own pids held, as its worker
+    # sampled it, and how: 'process' (NVML per-process figures) or 'card' (the
+    # whole card while the job ran alone there, an upper bound). Both NULL when
+    # nothing was measured. Observed only; nothing routes on them.
+    peak_vram_gb: Mapped[float | None] = mapped_column(Float, nullable=True)
+    peak_vram_method: Mapped[str | None] = mapped_column(String(10), nullable=True)
 
     @property
     def requires(self) -> JobRequires | None:
@@ -242,6 +252,8 @@ _JOB_ADDS = [
     ("adopt_pid", "INTEGER"),
     ("adopt_start_ticks", "BIGINT"),
     ("worker_acked", "BOOLEAN DEFAULT 0"),
+    ("peak_vram_gb", "FLOAT"),
+    ("peak_vram_method", "VARCHAR(10)"),
 ]
 _WORKER_ADDS = [
     ("arch", "VARCHAR(30) DEFAULT 'unknown'"),
@@ -264,6 +276,7 @@ _WORKER_ADDS = [
 # SQLAlchemy's `index=True` convention so the two paths converge on one index.
 _JOB_INDEXES = [
     ("ix_jobs_project_label", "project_label"),
+    ("ix_jobs_project_finished_at", "project, finished_at"),
 ]
 
 

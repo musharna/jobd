@@ -63,7 +63,9 @@ def test_resource_snapshot_reports_in_flight_pids(monkeypatch):
     _reset_worker_registries()
     try:
         monkeypatch.setattr(job_worker, "nvidia_free_vram_gb", lambda: 30.0)
-        monkeypatch.setattr(job_worker, "nvidia_processes", lambda: [])
+        monkeypatch.setattr(
+            job_worker, "gpu_sample", lambda **_: job_worker.GpuSample(True, tuple([]))
+        )
         monkeypatch.setattr(job_worker._cgroup_walk, "resolve_user_scope_path", lambda _u: None)
         snap = job_worker.resource_snapshot(set())
         assert snap["in_flight_pids"] == {}

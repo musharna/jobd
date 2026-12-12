@@ -43,6 +43,7 @@ from jobd.broker.state import (
     _uncascade_on_parent_resurrect,
 )
 from jobd.broker.submit import submit_job
+from jobd.broker.vram_peaks import peak_fields
 from jobd.config import canonical_project_name
 from jobd.db import Job, Worker
 from jobd.matcher import eligible_workers
@@ -414,6 +415,9 @@ def build_router(deps: BrokerDeps) -> APIRouter:
             )
             if termination_reason is not None:
                 complete_values["termination_reason"] = termination_reason
+            complete_values.update(
+                peak_fields(job_id, payload.peak_vram_gb, payload.peak_vram_method)
+            )
             won = _cas_state(session, job_id, NON_TERMINAL_STATES, **complete_values)
             restored: list[tuple[int, str]] = []
             if not won and x_jobd_worker is not None and x_jobd_dispatch is not None:

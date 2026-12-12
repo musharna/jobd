@@ -43,6 +43,7 @@ from jobd.broker.events import _emit_event
 from jobd.broker.jobinfo import _build_eta_ctx, _to_info
 from jobd.broker.scheduling import _build_snapshots, _serialization_warning
 from jobd.broker.state import _cascade_on_parent_terminal, _emit_cascade_cancellations
+from jobd.broker.vram_peaks import vram_history_line
 from jobd.config import resolve_effective_config, resolve_profile
 from jobd.db import Job, Worker
 from jobd.matcher import (
@@ -181,6 +182,10 @@ def submit_job(
         # plain list of strings, in the same order, so the API is unchanged.
         warnings = [w for _, w in typed_warnings]
         warning_text = "; ".join(warnings) if warnings else None
+        # Issue #271: the project's measured GPU peaks beside this request. Not
+        # a warning (nothing is wrong, and it is not stored on the row); it is
+        # read by nothing that routes or admits.
+        vram_history = vram_history_line(session, project, vram_request_gb(vram_gb, requires))
 
         # Resolve the per-member substitutions up front so dry-run reports
         # the same member count the live submit would create. Three forms,
@@ -220,6 +225,7 @@ def submit_job(
                 "would_route_to": would_route_to,
                 "would_use_worker": would_use_worker,
                 "array_count": member_count,
+                "vram_history": vram_history,
                 "validation": {
                     "effective_project": project,
                     "effective_matched_root": eff.matched_root,
@@ -402,6 +408,9 @@ def submit_job(
                 "count": member_count,
                 "job_ids": member_ids,
                 "warnings": warnings,
+                "vram_history": vram_history,
             }
         eta_ctx = _build_eta_ctx(session)
-        return _to_info(members[0], eta_ctx)
+        info = _to_info(members[0], eta_ctx)
+        info.vram_history = vram_history
+        return info

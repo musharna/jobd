@@ -1078,7 +1078,9 @@ def test_resource_snapshot_subtracts_in_flight_vram(monkeypatch):
     _reset_in_flight()
     try:
         monkeypatch.setattr(job_worker, "nvidia_free_vram_gb", lambda: 32.0)
-        monkeypatch.setattr(job_worker, "nvidia_processes", lambda: [])
+        monkeypatch.setattr(
+            job_worker, "gpu_sample", lambda **_: job_worker.GpuSample(True, tuple([]))
+        )
         job_worker._register_in_flight({"id": 920, "vram_gb": 24.0, "ram_gb": 0, "cpus": 0})
         snap = job_worker.resource_snapshot(set())
         assert snap["free_vram_gb"] == 8.0
@@ -1093,7 +1095,9 @@ def test_resource_snapshot_floor_at_zero_when_overcommitted(monkeypatch):
     _reset_in_flight()
     try:
         monkeypatch.setattr(job_worker, "nvidia_free_vram_gb", lambda: 4.0)
-        monkeypatch.setattr(job_worker, "nvidia_processes", lambda: [])
+        monkeypatch.setattr(
+            job_worker, "gpu_sample", lambda **_: job_worker.GpuSample(True, tuple([]))
+        )
         job_worker._register_in_flight({"id": 930, "vram_gb": 24.0, "ram_gb": 0, "cpus": 0})
         snap = job_worker.resource_snapshot(set())
         assert snap["free_vram_gb"] == 0.0
@@ -1105,7 +1109,7 @@ def test_resource_snapshot_no_in_flight_unchanged(monkeypatch):
     """No allocations → snapshot reports raw NVML readings unchanged."""
     _reset_in_flight()
     monkeypatch.setattr(job_worker, "nvidia_free_vram_gb", lambda: 30.0)
-    monkeypatch.setattr(job_worker, "nvidia_processes", lambda: [])
+    monkeypatch.setattr(job_worker, "gpu_sample", lambda **_: job_worker.GpuSample(True, tuple([])))
     snap = job_worker.resource_snapshot(set())
     assert snap["free_vram_gb"] == 30.0
 
@@ -1120,7 +1124,11 @@ def test_resource_snapshot_does_not_double_count_allocated_vram(monkeypatch):
     try:
         monkeypatch.setattr(job_worker, "nvidia_free_vram_gb", lambda: 8.0)
         # The job's OWN GPU pid holds the full 24 GB (24 * 1024 MiB).
-        monkeypatch.setattr(job_worker, "nvidia_processes", lambda: [(4242, 24 * 1024)])
+        monkeypatch.setattr(
+            job_worker,
+            "gpu_sample",
+            lambda **_: job_worker.GpuSample(True, tuple([(4242, 24 * 1024)])),
+        )
         job_worker._register_in_flight({"id": 921, "vram_gb": 24.0, "ram_gb": 0, "cpus": 0})
         snap = job_worker.resource_snapshot({4242})  # tracked_pids owns 4242
         assert snap["free_vram_gb"] == 8.0
@@ -1135,7 +1143,11 @@ def test_resource_snapshot_reserves_only_unallocated_vram(monkeypatch):
     _reset_in_flight()
     try:
         monkeypatch.setattr(job_worker, "nvidia_free_vram_gb", lambda: 20.0)
-        monkeypatch.setattr(job_worker, "nvidia_processes", lambda: [(4243, 12 * 1024)])
+        monkeypatch.setattr(
+            job_worker,
+            "gpu_sample",
+            lambda **_: job_worker.GpuSample(True, tuple([(4243, 12 * 1024)])),
+        )
         job_worker._register_in_flight({"id": 922, "vram_gb": 24.0, "ram_gb": 0, "cpus": 0})
         snap = job_worker.resource_snapshot({4243})
         assert snap["free_vram_gb"] == 8.0
@@ -1158,7 +1170,9 @@ def test_resource_snapshot_reports_slot_usage(monkeypatch):
     _reset_in_flight()
     try:
         monkeypatch.setattr(job_worker, "nvidia_free_vram_gb", lambda: 30.0)
-        monkeypatch.setattr(job_worker, "nvidia_processes", lambda: [])
+        monkeypatch.setattr(
+            job_worker, "gpu_sample", lambda **_: job_worker.GpuSample(True, tuple([]))
+        )
         monkeypatch.setenv("JOBD_WORKER_MAX_CONCURRENT_JOBS", "3")
         job_worker._register_in_flight({"id": 1, "vram_gb": 0, "ram_gb": 0, "cpus": 1})
         job_worker._register_in_flight({"id": 2, "vram_gb": 0, "ram_gb": 0, "cpus": 1})
@@ -1176,7 +1190,9 @@ def test_resource_snapshot_reports_in_flight_job_ids(monkeypatch):
     _reset_in_flight()
     try:
         monkeypatch.setattr(job_worker, "nvidia_free_vram_gb", lambda: 30.0)
-        monkeypatch.setattr(job_worker, "nvidia_processes", lambda: [])
+        monkeypatch.setattr(
+            job_worker, "gpu_sample", lambda **_: job_worker.GpuSample(True, tuple([]))
+        )
         snap = job_worker.resource_snapshot(set())
         assert snap["in_flight_job_ids"] == []
         job_worker._register_in_flight({"id": 972, "vram_gb": 0, "ram_gb": 0, "cpus": 1})
@@ -1239,7 +1255,9 @@ def test_own_scope_job_not_counted_as_foreign_vram(tmp_path, monkeypatch):
             "resolve_user_scope_path",
             lambda unit: scope_dir if unit == job_worker.scope_unit_name(9302) else None,
         )
-        monkeypatch.setattr(job_worker, "nvidia_processes", lambda: [(5000, 8192)])
+        monkeypatch.setattr(
+            job_worker, "gpu_sample", lambda **_: job_worker.GpuSample(True, tuple([(5000, 8192)]))
+        )
         monkeypatch.setattr(job_worker, "nvidia_free_vram_gb", lambda: 24.0)
         job_worker._register_in_flight({"id": 9302, "vram_gb": 8, "ram_gb": 0, "cpus": 0})
         # tracked_pids holds only the top-level pid 999; the forked CUDA child
