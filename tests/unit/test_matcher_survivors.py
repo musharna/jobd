@@ -590,3 +590,79 @@ def test_gpu_contention_warning_names_every_saturated_host():
     assert warn(req(gpu=False), "any", [cpu]) is None
     assert warn(gpu, "any", [cpu]) is None
     assert warn(gpu, "any", []) is None
+
+
+# ---- vram_fit_warning -----------------------------------------------------
+
+
+def _vram_fit(request: str, usable: str, tiers: str | None = None) -> str:
+    msg = (
+        f"VRAM request {request} GB exceeds the usable free VRAM (free minus 1 GB margin) "
+        f"of every eligible worker: {usable}; it will queue until one frees up"
+    )
+    if tiers is not None:
+        msg += (
+            f". {tiers} asks for that many GB free, which a card of that size never "
+            "has; pass vram_gb with the job's real need"
+        )
+    return msg
+
+
+def test_vram_fit_warning_a_tier_tag_alone_names_the_tags():
+    idle32 = snap("desk", tags=("cuda", "cuda-ampere", "fastgb", "cuda-24gb", "cuda-32gb"))
+    idle32.free_vram_gb = 31.5
+    small = snap("small", tags=("cuda", "cuda-8gb"), free_vram=7.5)
+    fit = matcher.vram_fit_warning
+    one = req(gpu=True, needs=["cuda-32gb"])
+    assert fit(one, "any", [idle32, small], vram_gb=0.0) == _vram_fit(
+        "32", "desk 30.5 GB", "cuda-32gb"
+    )
+    # Only cuda-<N>gb tags are tiers: a tag with just one end of the pattern is not.
+    two = req(gpu=True, needs=["cuda-ampere", "cuda-24gb", "fastgb", "cuda-32gb"])
+    assert fit(two, "any", [idle32], vram_gb=0.0) == _vram_fit(
+        "32", "desk 30.5 GB", "cuda-24gb, cuda-32gb"
+    )
+    # Positive control: the real need, given explicitly, fits that card.
+    assert fit(one, "any", [idle32], vram_gb=20.0) is None
+    assert fit(req(gpu=True, needs=["cuda-24gb"]), "any", [idle32], vram_gb=0.0) is None
+
+
+def test_vram_fit_warning_explicit_requests_of_any_size():
+    full = snap("full", free_vram=0.5)
+    nearly = snap("nearly", tags=("cuda-8gb",), free_vram=1.2)
+    room = snap("room", free_vram=7.5)
+    fit = matcher.vram_fit_warning
+    assert fit(None, "any", [full], vram_gb=1.0) == _vram_fit("1", "full -0.5 GB")
+    assert fit(None, "any", [full], vram_gb=2.0) == _vram_fit("2", "full -0.5 GB")
+    assert fit(None, "any", [full, nearly], vram_gb=2.5) == _vram_fit(
+        "2.5", "full -0.5 GB, nearly 0.2 GB"
+    )
+    # An explicit request beside a tier tag: no tag advice, the request is real.
+    assert fit(req(needs=["cuda-8gb"]), "any", [nearly], vram_gb=1.0) == _vram_fit(
+        "1", "nearly 0.2 GB"
+    )
+    # One eligible worker with room is enough; usable equal to the request fits.
+    assert fit(None, "any", [full, room], vram_gb=2.5) is None
+    assert fit(None, "any", [room], vram_gb=6.5) is None
+    assert fit(None, "any", [room], vram_gb=6.6) == _vram_fit("6.6", "room 6.5 GB")
+    # Only eligible workers count: none eligible, nothing to say.
+    assert fit(None, "nobody", [full], vram_gb=4.0) is None
+    assert fit(None, "any", [], vram_gb=4.0) is None
+
+
+def test_vram_fit_warning_leaves_the_implicit_floor_alone():
+    full = snap("full", free_vram=0.5)
+    fit = matcher.vram_fit_warning
+    # gpu=true with no vram_gb and no tier: gpu_contention_warning's case.
+    assert fit(req(gpu=True), "any", [full], vram_gb=0.0) is None
+    # No request at all.
+    assert fit(None, "any", [full], vram_gb=0.0) is None
+    assert (
+        fit(req(needs=["cuda"]), "any", [snap("full", tags=("cuda",), free_vram=0.5)], vram_gb=0)
+        is None
+    )
+    # A zero tier is no request either, tag or not.
+    zero = snap("full", tags=("cuda-0gb",), free_vram=0.5)
+    assert fit(req(needs=["cuda-0gb"]), "any", [zero], vram_gb=0.0) is None
+    # Control: the same full worker is warned on for an explicit 2 GB.
+    assert fit(req(gpu=True), "any", [full], vram_gb=2.0) == _vram_fit("2", "full -0.5 GB")
