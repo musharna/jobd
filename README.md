@@ -97,7 +97,7 @@ job status ID | A<id> [--watch]              # one job, or an array's aggregate
 job logs ID [-n BYTES]                       # tail captured output
 job wait ID                                  # block until terminal
 job cancel ID  /  job preempt ID             # stop a job
-job adopt --pid N -p PROJ [--gpu]            # track a process started outside jobd (Linux)
+job adopt --pid N --project PROJ [--gpu]     # track a process started outside jobd (Linux)
 job workers                                  # fleet snapshot + health
 job projects list | set NAME PRI | nudge NAME DELTA
 job audit [--project P] [--since 24h]        # event history

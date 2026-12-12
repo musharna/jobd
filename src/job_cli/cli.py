@@ -1450,7 +1450,10 @@ def projects_set(name: str, priority: int):
         _echo_project_write(name, r.json())
 
 
-@projects_app.command("nudge")
+# ignore_unknown_options: Click reads any dash-led token as an option, so a
+# negative DELTA (`nudge NAME -5`) died as "No such option: -5". Left unknown,
+# it reaches DELTA, whose int conversion still refuses a non-number (`-x`).
+@projects_app.command("nudge", context_settings={"ignore_unknown_options": True})
 def projects_nudge(name: str, delta: int):
     """Adjust a project's priority by DELTA (may be negative), clamped to 0-100.
     Persists as a runtime override."""
