@@ -147,3 +147,94 @@ def test_iter_lines_reverse_replaces_bytes_that_are_not_utf8(tmp_path):
     # Positive control: valid multi-byte UTF-8 is decoded, not replaced.
     p.write_bytes("µs\nσ\n".encode())
     assert list(events._iter_lines_reverse(p)) == ["σ", "µs"]
+
+
+# ---- read_events ----
+
+
+def _row(i, **kw):
+    # ts is minute i, so file order is ts order, as the broker writes it.
+    base = {"ts": f"2026-06-01T00:{i:02d}:00+00:00", "source": "broker", "job_id": i}
+    base.update(kw)
+    return base
+
+
+def _write(path, rows):
+    import json
+
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
+def _ids(rows):
+    return [r["job_id"] for r in rows]
+
+
+def _all(_row_):
+    return True
+
+
+def _cutoff(minute):
+    from datetime import UTC, datetime
+
+    return datetime(2026, 6, 1, 0, minute, tzinfo=UTC)
+
+
+def test_read_events_reads_the_backup_when_the_live_file_is_missing(tmp_path):
+    # Live file absent (e.g. rotated, nothing appended since): the backup
+    # still answers.
+    _write(tmp_path / events.ROTATED_FILENAME, [_row(0), _row(1)])
+    assert _ids(events.read_events(tmp_path, match=_all, cutoff=None, limit=10)) == [0, 1]
+    # And both together, backup first.
+    _write(tmp_path / events.EVENTS_FILENAME, [_row(2)])
+    assert _ids(events.read_events(tmp_path, match=_all, cutoff=None, limit=10)) == [0, 1, 2]
+
+
+def test_read_events_skips_a_blank_line_and_reads_past_it(tmp_path):
+    import json
+
+    (tmp_path / events.EVENTS_FILENAME).write_text(
+        json.dumps(_row(0)) + "\n   \n" + json.dumps(_row(1)) + "\n"
+    )
+    assert _ids(events.read_events(tmp_path, match=_all, cutoff=None, limit=10)) == [0, 1]
+
+
+def test_read_events_skips_a_row_with_no_usable_ts_under_a_cutoff_and_reads_past_it(tmp_path):
+    rows = [
+        _row(4),  # older than the cutoff: the stop
+        _row(6),
+        _row(7, ts="garbage"),  # unparseable: skipped, not the stop
+        _row(8, ts=None),  # missing: skipped, not the stop
+        _row(9),
+    ]
+    _write(tmp_path / events.EVENTS_FILENAME, rows)
+    out = events.read_events(tmp_path, match=_all, cutoff=_cutoff(5), limit=10)
+    assert _ids(out) == [6, 9]
+    # Without a cutoff the ts is not read, and every row comes back.
+    out = events.read_events(tmp_path, match=_all, cutoff=None, limit=10)
+    assert _ids(out) == [4, 6, 7, 8, 9]
+
+
+def test_read_events_does_not_open_the_backup_once_the_live_file_crosses_the_cutoff(
+    tmp_path, monkeypatch
+):
+    opened = []
+    real = events._iter_lines_reverse
+
+    def spy(path, *a, **kw):
+        opened.append(path.name)
+        return real(path, *a, **kw)
+
+    monkeypatch.setattr(events, "_iter_lines_reverse", spy)
+    _write(tmp_path / events.ROTATED_FILENAME, [_row(0), _row(1)])
+    _write(tmp_path / events.EVENTS_FILENAME, [_row(2), _row(3), _row(4)])
+
+    out = events.read_events(tmp_path, match=_all, cutoff=_cutoff(3), limit=10)
+    assert _ids(out) == [3, 4]
+    assert opened == [events.EVENTS_FILENAME]
+
+    # Positive control: a cutoff the live file does not cross reads on into
+    # the backup.
+    opened.clear()
+    out = events.read_events(tmp_path, match=_all, cutoff=_cutoff(1), limit=10)
+    assert _ids(out) == [1, 2, 3, 4]
+    assert opened == [events.EVENTS_FILENAME, events.ROTATED_FILENAME]
