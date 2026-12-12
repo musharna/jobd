@@ -422,3 +422,42 @@ def test_delete_worker_encodes_every_reserved_character_of_the_host(broker, clie
     broker.requests.clear()
     client.delete_worker("plain-host")
     assert broker.last == _req("DELETE", "/workers/plain-host")
+
+
+# ---------------------------------------------------------------------------
+# get / post / delete: passthroughs that return the response itself.
+# ---------------------------------------------------------------------------
+
+
+def test_get_passes_its_params_and_returns_the_response(broker, client) -> None:
+    r = client.get("/p", params={"a": "1"})
+    assert (type(r), r.json()) == (httpx.Response, {"ok": True})
+    assert broker.last == _req("GET", "/p", query=[("a", "1")])
+    broker.requests.clear()
+    client.get("/p")
+    assert broker.last == _req("GET", "/p")
+
+
+def test_post_passes_its_body_and_params_and_returns_the_response(broker, client) -> None:
+    r = client.post("/p", json={"b": 2}, params={"a": "1"})
+    assert (type(r), r.json()) == (httpx.Response, {"ok": True})
+    assert broker.last == _req("POST", "/p", query=[("a", "1")], body=_json({"b": 2}))
+    broker.requests.clear()
+    client.post("/p")
+    assert broker.last == _req("POST", "/p")
+
+
+def test_delete_sends_a_delete_and_returns_the_response(broker, client) -> None:
+    r = client.delete("/p/1")
+    assert (type(r), r.json()) == (httpx.Response, {"ok": True})
+    assert broker.last == _req("DELETE", "/p/1")
+
+
+def test_the_passthroughs_translate_errors_like_every_other_call(broker, client) -> None:
+    broker.reply = httpx.Response(409, json={"detail": "busy"})
+    for call in (lambda: client.get("/p"), lambda: client.post("/p"), lambda: client.delete("/p")):
+        with pytest.raises(BrokerRefusal) as e:
+            call()
+        assert (e.value.status_code, e.value.detail) == (409, "busy")
+    broker.reply = httpx.Response(200, json={})
+    assert client.get("/p").status_code == 200
