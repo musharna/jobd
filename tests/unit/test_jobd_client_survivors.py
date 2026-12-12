@@ -534,3 +534,54 @@ def test_with_total_counts_the_page_when_the_header_is_missing_or_bad(
     # Positive control: a readable header is the total, not the page size.
     broker.reply = httpx.Response(200, json=[{"a": 1}], headers={"X-Total-Count": "12"})
     assert client.list_jobs_with_total() == ([{"a": 1}], 12)
+
+
+# ---------------------------------------------------------------------------
+# events: the limit always, every other filter when it is not None.
+# ---------------------------------------------------------------------------
+
+
+def test_events_sends_a_limit_of_200_and_wraps_the_reply(broker, client) -> None:
+    broker.reply = httpx.Response(200, json=[{"event": "submitted"}])
+    assert client.events() == {"events": [{"event": "submitted"}]}
+    assert broker.last == _req("GET", "/events", query=[("limit", "200")])
+
+
+def test_events_sends_every_filter_under_its_own_name(broker, client) -> None:
+    broker.reply = httpx.Response(200, json=[])
+    assert client.events(
+        since="1h", project="p", event="started", job_id=7, source="mcp", limit=5
+    ) == {"events": []}
+    assert broker.last == _req(
+        "GET",
+        "/events",
+        query=[
+            ("limit", "5"),
+            ("since", "1h"),
+            ("project", "p"),
+            ("event", "started"),
+            ("job_id", "7"),
+            ("source", "mcp"),
+        ],
+    )
+
+
+def test_events_sends_an_empty_or_zero_filter_and_skips_only_none(broker, client) -> None:
+    broker.reply = httpx.Response(200, json=[])
+    client.events(since="", project="", event="", job_id=0, source="", limit=0)
+    assert broker.last == _req(
+        "GET",
+        "/events",
+        query=[
+            ("limit", "0"),
+            ("since", ""),
+            ("project", ""),
+            ("event", ""),
+            ("job_id", "0"),
+            ("source", ""),
+        ],
+    )
+    # One filter set among Nones: only it is sent.
+    broker.requests.clear()
+    client.events(event="cancelled")
+    assert broker.last == _req("GET", "/events", query=[("limit", "200"), ("event", "cancelled")])
