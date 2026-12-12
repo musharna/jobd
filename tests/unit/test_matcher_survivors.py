@@ -164,3 +164,22 @@ def test_effective_vram_request_gb_reads_the_jobs_two_fields():
     assert matcher.effective_vram_request_gb(Job(vram_gb=0, requires=tagged)) == 12.0
     assert matcher.effective_vram_request_gb(Job(vram_gb=5, requires=tagged)) == 5.0
     assert matcher.effective_vram_request_gb(Job(vram_gb=0, requires=None)) == 0.0
+
+
+# ---- _gpu_opt_out_blocks --------------------------------------------------
+
+
+def test_gpu_opt_out_blocks_only_a_gpu_ask_on_an_opted_out_worker():
+    off = snap(gpu=False)
+    on = snap(gpu=True)
+    # Asking for VRAM (any amount above zero) on an opted-out worker.
+    assert matcher._gpu_opt_out_blocks(8.0, "any", off) is True
+    assert matcher._gpu_opt_out_blocks(0.5, "any", off) is True
+    # Pinning the any-gpu pool is asking for a GPU too.
+    assert matcher._gpu_opt_out_blocks(0.0, "any-gpu", off) is True
+    # No GPU ask: the opted-out worker is fine.
+    assert matcher._gpu_opt_out_blocks(0.0, "any", off) is False
+    assert matcher._gpu_opt_out_blocks(0.0, "h", off) is False
+    # A worker that opted in is never blocked by this.
+    assert matcher._gpu_opt_out_blocks(8.0, "any-gpu", on) is False
+    assert matcher._gpu_opt_out_blocks(8.0, "any", on) is False
