@@ -10,6 +10,7 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     Float,
+    Index,
     Integer,
     String,
     Text,
@@ -33,6 +34,9 @@ class Base(DeclarativeBase):
 
 class Job(Base):
     __tablename__ = "jobs"
+    # The submit-time GPU history line (#271) reads a project's newest finished
+    # jobs; this index serves that ORDER BY without sorting the project's rows.
+    __table_args__ = (Index("ix_jobs_project_finished_at", "project", "finished_at"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     project: Mapped[str] = mapped_column(String(100), index=True)
@@ -272,6 +276,7 @@ _WORKER_ADDS = [
 # SQLAlchemy's `index=True` convention so the two paths converge on one index.
 _JOB_INDEXES = [
     ("ix_jobs_project_label", "project_label"),
+    ("ix_jobs_project_finished_at", "project, finished_at"),
 ]
 
 

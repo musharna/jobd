@@ -17,6 +17,27 @@ log = logging.getLogger("jobd")
 PEAK_METHODS = ("process", "card")
 # How many of the project's latest measured GPU jobs the submit line reads.
 HISTORY_WINDOW = 20
+# Most rows the line reads, GPU job or not: every job on an NVML worker records
+# a peak (0.0 for a CPU job), so a mostly-CPU project would otherwise read its
+# whole history on every submit. Past this many newer rows, older GPU jobs are
+# not counted, and the line's "last N" says how many it found.
+HISTORY_SCAN_MAX = 500
+
+
+def _history_stmt(project: str):
+    """The project's newest finished jobs with a recorded peak, at most
+    HISTORY_SCAN_MAX, read off ix_jobs_project_finished_at with no sort."""
+    return (
+        select(Job)
+        .where(
+            Job.project == project,
+            Job.peak_vram_gb.is_not(None),
+            Job.finished_at.is_not(None),
+        )
+        .order_by(Job.finished_at.desc(), Job.id.desc())
+        .limit(HISTORY_SCAN_MAX)
+        .execution_options(yield_per=HISTORY_WINDOW * 4)
+    )
 
 
 def peak_fields(job_id: int, peak_vram_gb: float | None, method: str | None) -> dict:
@@ -46,21 +67,9 @@ def vram_history_line(session, project: str, requested_gb: float) -> str | None:
     Reads the last HISTORY_WINDOW finished jobs of `project` with a recorded peak
     that were GPU jobs: they requested GPU memory, or held some. None when there
     are none, so a project without history gets no line."""
-    stmt = (
-        select(Job)
-        .where(
-            Job.project == project,
-            Job.peak_vram_gb.is_not(None),
-            Job.finished_at.is_not(None),
-        )
-        .order_by(Job.finished_at.desc(), Job.id.desc())
-        .execution_options(yield_per=HISTORY_WINDOW * 4)
-    )
-    # Streamed, not capped: a CPU job on an NVML worker records a 0.0 peak, so
-    # a run of newer CPU jobs must not hide the GPU jobs behind it.
     peaks: list[float] = []
     upper_bounds = 0
-    for job in session.execute(stmt).scalars():
+    for job in session.execute(_history_stmt(project)).scalars():
         if not (job.peak_vram_gb > 0 or effective_vram_request_gb(job) > 0):
             continue
         peaks.append(job.peak_vram_gb)

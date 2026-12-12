@@ -929,11 +929,7 @@ def _observe_vram_peaks(
             # The method is the one that measured the maximum, so a card sample
             # that is not the peak cannot label a per-process peak an upper bound.
             # A tie goes to the per-process figure, the exact one.
-            if (
-                peak.peak_mib is None
-                or mib > peak.peak_mib
-                or (mib == peak.peak_mib and not card)
-            ):
+            if peak.peak_mib is None or mib > peak.peak_mib or (mib == peak.peak_mib and not card):
                 peak.peak_mib, peak.card = mib, card
 
 

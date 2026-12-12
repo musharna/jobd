@@ -468,6 +468,13 @@ def _finish(client, project: str, payload: dict, *, gpu: bool = True, vram_gb: f
 
 
 def test_migrate_adds_the_peak_columns_to_an_old_database(tmp_path, app_paths):
+    # A fresh database built from the models alone has the history index too,
+    # so the two paths converge on one index (db.py's _JOB_INDEXES convention).
+    fresh = create_engine(f"sqlite:///{tmp_path / 'fresh.db'}")
+    Base.metadata.create_all(fresh)
+    fresh_ix = {i["name"]: i["column_names"] for i in inspect(fresh).get_indexes("jobs")}
+    assert fresh_ix.get("ix_jobs_project_finished_at") == ["project", "finished_at"]
+
     url = f"sqlite:///{tmp_path / 'old.db'}"
     engine = create_engine(url)
     Base.metadata.create_all(engine)
@@ -484,6 +491,7 @@ def test_migrate_adds_the_peak_columns_to_an_old_database(tmp_path, app_paths):
         )
         s.commit()
     with engine.begin() as conn:  # back to the schema before this change
+        conn.execute(text("DROP INDEX IF EXISTS ix_jobs_project_finished_at"))
         for col in ("peak_vram_gb", "peak_vram_method"):
             if col in {c["name"] for c in inspect(engine).get_columns("jobs")}:
                 conn.execute(text(f"ALTER TABLE jobs DROP COLUMN {col}"))
@@ -493,6 +501,9 @@ def test_migrate_adds_the_peak_columns_to_an_old_database(tmp_path, app_paths):
 
     cols = {c["name"]: c for c in inspect(engine).get_columns("jobs")}
     assert {"peak_vram_gb", "peak_vram_method"} <= set(cols)
+    # The history line's index, which an in-place upgrade must build too.
+    indexes = {i["name"]: i["column_names"] for i in inspect(engine).get_indexes("jobs")}
+    assert indexes.get("ix_jobs_project_finished_at") == ["project", "finished_at"]
     assert cols["peak_vram_gb"]["nullable"] and cols["peak_vram_method"]["nullable"]
     # The broker boots on the migrated file and reads the old row as unmeasured.
     from fastapi.testclient import TestClient
@@ -669,6 +680,53 @@ def test_the_line_reaches_past_many_newer_jobs_that_used_no_gpu(client):
         s.commit()
     line = client.post("/submit", json=ASK).json()["vram_history"]
     assert line == "project project-a: last 20 GPU jobs peaked at 5.0 GB (p90 5.0); you asked 7 GB"
+
+
+def test_the_history_query_walks_an_index_and_needs_no_sort(client):
+    """Every submit runs this query, so it must read the project's newest rows
+    off an index, not sort the project's whole history first."""
+    from jobd.broker.vram_peaks import _history_stmt
+
+    with client.app.state.SessionLocal() as s:
+        sql = _history_stmt("project-a").compile(
+            dialect=s.bind.dialect, compile_kwargs={"literal_binds": True}
+        )
+        plan = " | ".join(r[-1] for r in s.execute(text(f"EXPLAIN QUERY PLAN {sql}")))
+    assert "ix_jobs_project_finished_at" in plan, plan
+    assert "TEMP B-TREE" not in plan, plan
+
+
+def test_the_history_scan_has_a_hard_bound(client, monkeypatch):
+    """The scan stops after HISTORY_SCAN_MAX rows however few GPU jobs it found,
+    so a project that never ran a GPU job costs a bounded read per submit."""
+    from datetime import timedelta
+
+    import jobd.broker.vram_peaks as vp
+
+    t0 = jw_now() - timedelta(days=1)
+    with client.app.state.SessionLocal() as s:
+        for i in range(45):
+            gpu_job = i < 5  # 5 GPU jobs behind 40 newer CPU jobs
+            s.add(
+                Job(
+                    project="project-a",
+                    priority=50,
+                    state="completed",
+                    cmd_json='["python", "t.py"]',
+                    cwd="/tmp",
+                    vram_gb=6.0 if gpu_job else 0.0,
+                    submitted_at=t0,
+                    finished_at=t0 + timedelta(minutes=i),
+                    peak_vram_gb=5.0 if gpu_job else 0.0,
+                    peak_vram_method="process",
+                )
+            )
+        s.commit()
+    monkeypatch.setattr(vp, "HISTORY_SCAN_MAX", 45)
+    line = client.post("/submit", json=ASK).json()["vram_history"]
+    assert line == "project project-a: last 5 GPU jobs peaked at 5.0 GB (p90 5.0); you asked 7 GB"
+    monkeypatch.setattr(vp, "HISTORY_SCAN_MAX", 40)
+    assert client.post("/submit", json=ASK).json()["vram_history"] is None
 
 
 def test_the_cli_and_the_mcp_tool_show_the_line(client, monkeypatch):
