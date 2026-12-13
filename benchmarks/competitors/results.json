@@ -1,0 +1,1059 @@
+{
+ "meta": {
+  "date": "2026-12-13",
+  "jobd_commit": "11b85d8",
+  "cpus": 4,
+  "kernel": "6.18.44-fc-v1607",
+  "python": "3.13.18",
+  "gpu": "none (GPU tasks use each tool's own simulation, see README)"
+ },
+ "versions": {
+  "jobd": "0.5.69",
+  "pueue": "4.0.5",
+  "task-spooler": "1.0.1+dfsg1-1 (Ubuntu noble)",
+  "nq": "0.3.1-4 (Ubuntu noble)",
+  "hyperqueue": "v0.27.0",
+  "gpushift": "0.1.24"
+ },
+ "correctness": {
+  "argv": {
+   "jobd": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   },
+   "pueue": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   },
+   "task-spooler": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   },
+   "nq": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   },
+   "hyperqueue": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   },
+   "gpushift": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   }
+  },
+  "exit_code": {
+   "jobd": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   },
+   "pueue": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   },
+   "task-spooler": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   },
+   "nq": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   },
+   "hyperqueue": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   },
+   "gpushift": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   }
+  },
+  "streams": {
+   "jobd": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   },
+   "pueue": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   },
+   "task-spooler": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   },
+   "nq": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   },
+   "hyperqueue": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   },
+   "gpushift": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   }
+  },
+  "fips_sha256": {
+   "jobd": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   },
+   "pueue": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   },
+   "task-spooler": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   },
+   "nq": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   },
+   "hyperqueue": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   },
+   "gpushift": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   }
+  },
+  "big_output": {
+   "jobd": {
+    "status": "fail",
+    "detail": "state=ok bytes=1048576/1288895 sha256 20e746d16eb0 != 5af7b95208fd",
+    "data": {}
+   },
+   "pueue": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   },
+   "task-spooler": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   },
+   "nq": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   },
+   "hyperqueue": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   },
+   "gpushift": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   }
+  },
+  "binary_output": {
+   "jobd": {
+    "status": "fail",
+    "detail": "state=ok output=b'\\xef\\xbf\\xbd\\xef\\xbf\\xbdok\\n', want b'\\xff\\xfeok\\n'",
+    "data": {}
+   },
+   "pueue": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   },
+   "task-spooler": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   },
+   "nq": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   },
+   "hyperqueue": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   },
+   "gpushift": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   }
+  },
+  "cwd": {
+   "jobd": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   },
+   "pueue": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   },
+   "task-spooler": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   },
+   "nq": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   },
+   "hyperqueue": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   },
+   "gpushift": {
+    "status": "pass",
+    "detail": "",
+    "data": {}
+   }
+  }
+ },
+ "coverage": {
+  "naive_argv": {
+   "jobd": {
+    "status": "yes",
+    "detail": "",
+    "data": {}
+   },
+   "pueue": {
+    "status": "no",
+    "detail": "state=failed output=b'sh: 1: a: not found\\n'",
+    "data": {}
+   },
+   "task-spooler": {
+    "status": "yes",
+    "detail": "",
+    "data": {}
+   },
+   "nq": {
+    "status": "yes",
+    "detail": "",
+    "data": {}
+   },
+   "hyperqueue": {
+    "status": "yes",
+    "detail": "",
+    "data": {}
+   },
+   "gpushift": {
+    "status": "yes",
+    "detail": "",
+    "data": {}
+   }
+  },
+  "env": {
+   "jobd": {
+    "status": "no",
+    "detail": "job saw 'unset'",
+    "data": {}
+   },
+   "pueue": {
+    "status": "yes",
+    "detail": "",
+    "data": {}
+   },
+   "task-spooler": {
+    "status": "yes",
+    "detail": "",
+    "data": {}
+   },
+   "nq": {
+    "status": "yes",
+    "detail": "",
+    "data": {}
+   },
+   "hyperqueue": {
+    "status": "no",
+    "detail": "job saw 'unset'",
+    "data": {}
+   },
+   "gpushift": {
+    "status": "yes",
+    "detail": "",
+    "data": {}
+   }
+  },
+  "deps": {
+   "jobd": {
+    "status": "yes",
+    "detail": "dependent of a failed parent ends refused-at-submit",
+    "data": {}
+   },
+   "pueue": {
+    "status": "yes",
+    "detail": "dependent of a failed parent ends failed",
+    "data": {}
+   },
+   "task-spooler": {
+    "status": "yes",
+    "detail": "dependent of a failed parent ends cancelled",
+    "data": {}
+   },
+   "nq": {
+    "status": "no",
+    "detail": "orders jobs, but runs the dependent even when its parent failed",
+    "data": {}
+   },
+   "hyperqueue": {
+    "status": "error",
+    "detail": "hq-server exited with status -6 during the task: panicked at crates/tako/src/internal/scheduler/taskqueue.rs:211:21: assertion `left == right` failed left: 2@0 [the task itself saw: no the dependent job did not run even after its parent succeeded]",
+    "data": {}
+   },
+   "gpushift": {
+    "status": "yes",
+    "detail": "dependent of a failed parent ends cancelled",
+    "data": {}
+   }
+  },
+  "cancel_queued": {
+   "jobd": {
+    "status": "yes",
+    "detail": "",
+    "data": {}
+   },
+   "pueue": {
+    "status": "yes",
+    "detail": "",
+    "data": {}
+   },
+   "task-spooler": {
+    "status": "yes",
+    "detail": "",
+    "data": {}
+   },
+   "nq": {
+    "status": "yes",
+    "detail": "",
+    "data": {}
+   },
+   "hyperqueue": {
+    "status": "yes",
+    "detail": "",
+    "data": {}
+   },
+   "gpushift": {
+    "status": "yes",
+    "detail": "",
+    "data": {}
+   }
+  },
+  "kill_running": {
+   "jobd": {
+    "status": "yes",
+    "detail": "reported cancelled",
+    "data": {}
+   },
+   "pueue": {
+    "status": "yes",
+    "detail": "reported cancelled",
+    "data": {}
+   },
+   "task-spooler": {
+    "status": "yes",
+    "detail": "reported cancelled",
+    "data": {}
+   },
+   "nq": {
+    "status": "yes",
+    "detail": "reported cancelled",
+    "data": {}
+   },
+   "hyperqueue": {
+    "status": "yes",
+    "detail": "reported cancelled",
+    "data": {}
+   },
+   "gpushift": {
+    "status": "yes",
+    "detail": "reported cancelled",
+    "data": {}
+   }
+  },
+  "parallel": {
+   "jobd": {
+    "status": "yes",
+    "detail": "peak 2 running at once",
+    "data": {}
+   },
+   "pueue": {
+    "status": "yes",
+    "detail": "peak 2 running at once",
+    "data": {}
+   },
+   "task-spooler": {
+    "status": "yes",
+    "detail": "peak 2 running at once",
+    "data": {}
+   },
+   "nq": {
+    "status": "no",
+    "detail": "one queue runs one job at a time (a second NQDIR is a second queue)",
+    "data": {}
+   },
+   "hyperqueue": {
+    "status": "yes",
+    "detail": "peak 2 running at once",
+    "data": {}
+   },
+   "gpushift": {
+    "status": "yes",
+    "detail": "peak 2 running at once",
+    "data": {}
+   }
+  },
+  "array": {
+   "jobd": {
+    "status": "yes",
+    "detail": "",
+    "data": {}
+   },
+   "pueue": {
+    "status": "no",
+    "detail": "no job arrays",
+    "data": {}
+   },
+   "task-spooler": {
+    "status": "no",
+    "detail": "no job arrays",
+    "data": {}
+   },
+   "nq": {
+    "status": "no",
+    "detail": "no job arrays",
+    "data": {}
+   },
+   "hyperqueue": {
+    "status": "yes",
+    "detail": "",
+    "data": {}
+   },
+   "gpushift": {
+    "status": "no",
+    "detail": "no job arrays",
+    "data": {}
+   }
+  },
+  "time_limit": {
+   "jobd": {
+    "status": "yes",
+    "detail": "stopped after 2.6 s, reported timeout",
+    "data": {}
+   },
+   "pueue": {
+    "status": "no",
+    "detail": "no per-task time limit",
+    "data": {}
+   },
+   "task-spooler": {
+    "status": "no",
+    "detail": "no per-job time limit",
+    "data": {}
+   },
+   "nq": {
+    "status": "no",
+    "detail": "no per-job time limit",
+    "data": {}
+   },
+   "hyperqueue": {
+    "status": "yes",
+    "detail": "stopped after 2.1 s, reported timeout",
+    "data": {}
+   },
+   "gpushift": {
+    "status": "no",
+    "detail": "no per-job time limit",
+    "data": {}
+   }
+  },
+  "retry": {
+   "jobd": {
+    "status": "yes",
+    "detail": "failed once, re-run once, succeeded",
+    "data": {}
+   },
+   "pueue": {
+    "status": "no",
+    "detail": "no automatic retry (`pueue restart` re-queues by hand)",
+    "data": {}
+   },
+   "task-spooler": {
+    "status": "no",
+    "detail": "no automatic retry",
+    "data": {}
+   },
+   "nq": {
+    "status": "no",
+    "detail": "no automatic retry",
+    "data": {}
+   },
+   "hyperqueue": {
+    "status": "no",
+    "detail": "no re-run of a task that exits non-zero (--crash-limit covers worker crashes)",
+    "data": {}
+   },
+   "gpushift": {
+    "status": "no",
+    "detail": "no automatic retry (`gpushift retry` re-queues by hand)",
+    "data": {}
+   }
+  },
+  "persist": {
+   "jobd": {
+    "status": "yes",
+    "detail": "a queued job survived the restart and ran",
+    "data": {}
+   },
+   "pueue": {
+    "status": "partial",
+    "detail": "the queue came back paused after the restart; the job ran after `pueue start`",
+    "data": {}
+   },
+   "task-spooler": {
+    "status": "no",
+    "detail": "queued job after restart: state=lost, ran=False",
+    "data": {}
+   },
+   "nq": {
+    "status": "no",
+    "detail": "no daemon: each queued job is its own waiting process",
+    "data": {}
+   },
+   "hyperqueue": {
+    "status": "yes",
+    "detail": "a queued job survived the restart and ran",
+    "data": {}
+   },
+   "gpushift": {
+    "status": "yes",
+    "detail": "a queued job survived the restart and ran",
+    "data": {}
+   }
+  },
+  "gpu_fit": {
+   "jobd": {
+    "status": "yes",
+    "detail": "4 GB->bravo, 16 GB->charlie, 28 GB->alpha, 40 GB->None [live VRAM from worker heartbeats (fixture fleet)]",
+    "data": {}
+   },
+   "pueue": {
+    "status": "no",
+    "detail": "no GPU-aware placement",
+    "data": {}
+   },
+   "task-spooler": {
+    "status": "no",
+    "detail": "no GPU-aware placement",
+    "data": {}
+   },
+   "nq": {
+    "status": "no",
+    "detail": "no GPU-aware placement",
+    "data": {}
+   },
+   "hyperqueue": {
+    "status": "partial",
+    "detail": "4 GB->alpha, 16 GB->alpha, 28 GB->alpha, 40 GB->None [static amounts the operator declares per worker]",
+    "data": {}
+   },
+   "gpushift": {
+    "status": "yes",
+    "detail": "4 GB->bravo, 16 GB->alpha, 28 GB->alpha, 40 GB->None [fake GPUs (gpushift's test switch) on one machine]",
+    "data": {}
+   }
+  },
+  "multi_host": {
+   "jobd": {
+    "status": "yes",
+    "detail": "jobs ran on 2 workers",
+    "data": {}
+   },
+   "pueue": {
+    "status": "no",
+    "detail": "single machine; its README puts distributed execution out of scope",
+    "data": {}
+   },
+   "task-spooler": {
+    "status": "no",
+    "detail": "single machine",
+    "data": {}
+   },
+   "nq": {
+    "status": "no",
+    "detail": "single machine",
+    "data": {}
+   },
+   "hyperqueue": {
+    "status": "yes",
+    "detail": "jobs ran on 2 workers",
+    "data": {}
+   },
+   "gpushift": {
+    "status": "yes",
+    "detail": "jobs ran on 2 workers",
+    "data": {}
+   }
+  },
+  "mcp": {
+   "jobd": {
+    "status": "yes",
+    "detail": "9 tools; submit/status/logs round trip",
+    "data": {}
+   },
+   "pueue": {
+    "status": "no",
+    "detail": "no MCP server in the release",
+    "data": {}
+   },
+   "task-spooler": {
+    "status": "no",
+    "detail": "no MCP server in the release",
+    "data": {}
+   },
+   "nq": {
+    "status": "no",
+    "detail": "no MCP server in the release",
+    "data": {}
+   },
+   "hyperqueue": {
+    "status": "no",
+    "detail": "no MCP server in the release",
+    "data": {}
+   },
+   "gpushift": {
+    "status": "no",
+    "detail": "no MCP server; ships Claude Code hooks and slash commands instead",
+    "data": {}
+   }
+  }
+ },
+ "speed": {
+  "idle_rss": {
+   "jobd": {
+    "status": "ok",
+    "detail": "",
+    "data": {
+     "rss_mib": 119.4,
+     "processes": 2
+    }
+   },
+   "pueue": {
+    "status": "ok",
+    "detail": "",
+    "data": {
+     "rss_mib": 7.4,
+     "processes": 1
+    }
+   },
+   "task-spooler": {
+    "status": "ok",
+    "detail": "",
+    "data": {
+     "rss_mib": 0.8,
+     "processes": 1
+    }
+   },
+   "nq": {
+    "status": "ok",
+    "detail": "",
+    "data": {
+     "rss_mib": 0.0,
+     "processes": 0
+    }
+   },
+   "hyperqueue": {
+    "status": "ok",
+    "detail": "",
+    "data": {
+     "rss_mib": 30.5,
+     "processes": 2
+    }
+   },
+   "gpushift": {
+    "status": "ok",
+    "detail": "",
+    "data": {
+     "rss_mib": 27.6,
+     "processes": 1
+    }
+   }
+  },
+  "cli_noop": {
+   "jobd": {
+    "status": "ok",
+    "detail": "",
+    "data": {
+     "median_ms": 315.5,
+     "min_ms": 265.0,
+     "max_ms": 366.2,
+     "n": 20
+    }
+   },
+   "pueue": {
+    "status": "ok",
+    "detail": "",
+    "data": {
+     "median_ms": 215.1,
+     "min_ms": 214.8,
+     "max_ms": 215.9,
+     "n": 20
+    }
+   },
+   "task-spooler": {
+    "status": "ok",
+    "detail": "",
+    "data": {
+     "median_ms": 1.4,
+     "min_ms": 1.4,
+     "max_ms": 1.6,
+     "n": 20
+    }
+   },
+   "nq": {
+    "status": "ok",
+    "detail": "",
+    "data": {
+     "median_ms": 1.5,
+     "min_ms": 1.4,
+     "max_ms": 1.7,
+     "n": 20
+    }
+   },
+   "hyperqueue": {
+    "status": "ok",
+    "detail": "",
+    "data": {
+     "median_ms": 3.7,
+     "min_ms": 3.5,
+     "max_ms": 7.9,
+     "n": 20
+    }
+   },
+   "gpushift": {
+    "status": "ok",
+    "detail": "",
+    "data": {
+     "median_ms": 114.5,
+     "min_ms": 114.4,
+     "max_ms": 115.1,
+     "n": 20
+    }
+   }
+  },
+  "submit": {
+   "jobd": {
+    "status": "ok",
+    "detail": "",
+    "data": {
+     "median_ms": 365.5,
+     "min_ms": 315.0,
+     "max_ms": 415.7,
+     "n": 20
+    }
+   },
+   "pueue": {
+    "status": "ok",
+    "detail": "",
+    "data": {
+     "median_ms": 215.0,
+     "min_ms": 214.6,
+     "max_ms": 265.7,
+     "n": 20
+    }
+   },
+   "task-spooler": {
+    "status": "ok",
+    "detail": "",
+    "data": {
+     "median_ms": 1.4,
+     "min_ms": 1.3,
+     "max_ms": 3.6,
+     "n": 20
+    }
+   },
+   "nq": {
+    "status": "ok",
+    "detail": "",
+    "data": {
+     "median_ms": 1.5,
+     "min_ms": 1.4,
+     "max_ms": 3.8,
+     "n": 20
+    }
+   },
+   "hyperqueue": {
+    "status": "ok",
+    "detail": "",
+    "data": {
+     "median_ms": 7.8,
+     "min_ms": 3.5,
+     "max_ms": 8.0,
+     "n": 20
+    }
+   },
+   "gpushift": {
+    "status": "ok",
+    "detail": "",
+    "data": {
+     "median_ms": 114.5,
+     "min_ms": 114.3,
+     "max_ms": 115.1,
+     "n": 20
+    }
+   }
+  },
+  "ran": {
+   "jobd": {
+    "status": "ok",
+    "detail": "",
+    "data": {
+     "median_ms": 365.2,
+     "min_ms": 314.9,
+     "max_ms": 415.5,
+     "n": 15
+    }
+   },
+   "pueue": {
+    "status": "ok",
+    "detail": "",
+    "data": {
+     "median_ms": 362.7,
+     "min_ms": 265.6,
+     "max_ms": 367.0,
+     "n": 15
+    }
+   },
+   "task-spooler": {
+    "status": "ok",
+    "detail": "",
+    "data": {
+     "median_ms": 3.5,
+     "min_ms": 3.4,
+     "max_ms": 4.0,
+     "n": 15
+    }
+   },
+   "nq": {
+    "status": "ok",
+    "detail": "",
+    "data": {
+     "median_ms": 3.6,
+     "min_ms": 3.5,
+     "max_ms": 5.7,
+     "n": 15
+    }
+   },
+   "hyperqueue": {
+    "status": "ok",
+    "detail": "",
+    "data": {
+     "median_ms": 14.1,
+     "min_ms": 7.7,
+     "max_ms": 27.7,
+     "n": 15
+    }
+   },
+   "gpushift": {
+    "status": "ok",
+    "detail": "",
+    "data": {
+     "median_ms": 755.6,
+     "min_ms": 677.4,
+     "max_ms": 907.0,
+     "n": 15
+    }
+   }
+  },
+  "e2e": {
+   "jobd": {
+    "status": "ok",
+    "detail": "",
+    "data": {
+     "median_ms": 730.7,
+     "min_ms": 629.9,
+     "max_ms": 882.1,
+     "n": 15
+    }
+   },
+   "pueue": {
+    "status": "ok",
+    "detail": "",
+    "data": {
+     "median_ms": 2437.0,
+     "min_ms": 2435.5,
+     "max_ms": 2440.0,
+     "n": 15
+    }
+   },
+   "task-spooler": {
+    "status": "ok",
+    "detail": "",
+    "data": {
+     "median_ms": 2.7,
+     "min_ms": 2.6,
+     "max_ms": 4.8,
+     "n": 15
+    }
+   },
+   "nq": {
+    "status": "ok",
+    "detail": "",
+    "data": {
+     "median_ms": 2.7,
+     "min_ms": 2.6,
+     "max_ms": 5.1,
+     "n": 15
+    }
+   },
+   "hyperqueue": {
+    "status": "ok",
+    "detail": "",
+    "data": {
+     "median_ms": 23.3,
+     "min_ms": 11.2,
+     "max_ms": 72.0,
+     "n": 15
+    }
+   },
+   "gpushift": {
+    "status": "ok",
+    "detail": "",
+    "data": {
+     "median_ms": 1232.1,
+     "min_ms": 228.7,
+     "max_ms": 1234.2,
+     "n": 15
+    }
+   }
+  },
+  "throughput": {
+   "jobd": {
+    "status": "ok",
+    "detail": "",
+    "data": {
+     "jobs_per_s": 1.0,
+     "runs": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "n": 100
+    }
+   },
+   "pueue": {
+    "status": "ok",
+    "detail": "",
+    "data": {
+     "jobs_per_s": 3.1,
+     "runs": [
+      3.2,
+      3.1,
+      3.1
+     ],
+     "n": 100
+    }
+   },
+   "task-spooler": {
+    "status": "ok",
+    "detail": "",
+    "data": {
+     "jobs_per_s": 610.0,
+     "runs": [
+      510.2,
+      712.5,
+      610.0
+     ],
+     "n": 100
+    }
+   },
+   "nq": {
+    "status": "ok",
+    "detail": "",
+    "data": {
+     "jobs_per_s": 387.6,
+     "runs": [
+      357.1,
+      387.6,
+      450.8
+     ],
+     "n": 100
+    }
+   },
+   "hyperqueue": {
+    "status": "ok",
+    "detail": "",
+    "data": {
+     "jobs_per_s": 63.2,
+     "runs": [
+      62.3,
+      63.2,
+      64.3
+     ],
+     "n": 100
+    }
+   },
+   "gpushift": {
+    "status": "ok",
+    "detail": "",
+    "data": {
+     "jobs_per_s": 1.0,
+     "runs": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "n": 100
+    }
+   }
+  }
+ },
+ "findings": {
+  "jobd_systemd_run_without_user_bus": {
+   "status": "fail",
+   "detail": "`echo hello` ended failed exit=1 output='Failed to connect to bus: No medium found'",
+   "data": {}
+  },
+  "jobd_follow_stream_fidelity": {
+   "status": "fail",
+   "detail": "+20 bytes on the 1288895-byte log; first difference at line 12774: [b'1277', b'4']; `printf no-newline` streamed as b'no-newline\\n'",
+   "data": {}
+  },
+  "hyperqueue_chain_after_failure": {
+   "status": "fail",
+   "detail": "back to back: hq-server exited with status -6 during the task: panicked at crates/tako/src/internal/scheduler/taskqueue.rs:211:21: assertion `left == right` failed left: 2@0. Second file sent after the first settled: deps yes (dependent of a failed parent ends cancelled)",
+   "data": {}
+  }
+ }
+}
