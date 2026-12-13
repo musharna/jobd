@@ -1,0 +1,91 @@
+"""`jobd.broker.vram_peaks`: the submit-time GPU memory history line (#271).
+
+A whole-module mutation sweep (#189) left 11 of its 104 mutants alive. The
+tests in tests/test_vram_peak.py drive the real /complete and /submit routes,
+but no stored row had a peak without a finish time, no two rows finished at
+the same instant, nothing read the statement's batch size or a warning's
+arguments, and every peak and request was 0 or at least 2 GB, so a `> 0`
+that became `> 1` read the same. Here each function runs on a real SQLite
+database and every line and log record is compared whole.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from jobd.broker import vram_peaks as vp
+from jobd.db import Base, Job
+
+T0 = datetime(2026, 1, 1, 12, 0, 0)
+
+
+@pytest.fixture
+def session(tmp_path):
+    engine = create_engine(f"sqlite:///{tmp_path / 'jobs.db'}")
+    Base.metadata.create_all(engine)
+    with Session(engine) as s:
+        yield s
+    engine.dispose()
+
+
+def _add(s, *, peak, finished=T0, project="p", vram_gb=0.0, method="process") -> int:
+    job = Job(
+        project=project,
+        priority=50,
+        state="completed",
+        cmd_json='["python", "t.py"]',
+        cwd="/tmp",
+        vram_gb=vram_gb,
+        submitted_at=T0 - timedelta(hours=1),
+        finished_at=finished,
+        peak_vram_gb=peak,
+        peak_vram_method=method,
+    )
+    s.add(job)
+    s.flush()
+    return job.id
+
+
+# ---- _history_stmt -----------------------------------------------------------
+
+
+def test_the_history_stmt_streams_rows_in_batches_of_four_windows():
+    """The line reads at most HISTORY_SCAN_MAX rows per submit; streaming them
+    80 at a time (four windows) means a mostly-CPU project's scan is not all
+    held in memory at once."""
+    stmt = vp._history_stmt("p")
+    assert stmt.get_execution_options()["yield_per"] == 80
+    assert vp.HISTORY_WINDOW * 4 == 80
+
+
+def test_the_history_stmt_breaks_a_finish_time_tie_by_the_newest_id(session):
+    # SQLite's index already hands back tied rows in rowid order, so the rows
+    # below come back the same without the id key; the compiled statement is
+    # what holds the order on every backend.
+    sql = " ".join(str(vp._history_stmt("p")).split())
+    assert "ORDER BY jobs.finished_at DESC, jobs.id DESC LIMIT" in sql
+    ids = [_add(session, peak=1.0) for _ in range(3)]
+    later = _add(session, peak=1.0, finished=T0 + timedelta(seconds=1))
+    got = [j.id for j in session.execute(vp._history_stmt("p")).scalars()]
+    assert got == [later, *reversed(ids)]
+
+
+def test_the_history_stmt_skips_a_row_with_a_peak_but_no_finish_time(session):
+    finished = _add(session, peak=5.0)
+    unfinished = _add(session, peak=30.0, finished=None)
+    _add(session, peak=None)  # finished, never measured
+    _add(session, peak=7.0, project="other")
+    got = [j.id for j in session.execute(vp._history_stmt("p")).scalars()]
+    assert got == [finished]
+    assert vp.vram_history_line(session, "p", 0) == (
+        "project p: last 1 GPU job peaked at 5.0 GB (p90 5.0); you asked no GPU memory"
+    )
+    # Positive control: the same row, once it has finished, is read (and first).
+    session.get(Job, unfinished).finished_at = T0 + timedelta(minutes=1)
+    session.flush()
+    got = [j.id for j in session.execute(vp._history_stmt("p")).scalars()]
+    assert got == [unfinished, finished]
