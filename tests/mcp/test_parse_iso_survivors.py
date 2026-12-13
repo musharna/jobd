@@ -59,6 +59,38 @@ def test_a_lowercase_z_is_not_read_as_utc():
     assert out["duration_s"] is None
 
 
+def test_a_date_only_z_is_not_turned_into_a_naive_midnight():
+    """`"2026-04-26Z"` used to become `"2026-04-26+00:00"` by text rewrite.
+
+    `fromisoformat` takes any character as the date/time separator, so it read
+    the `+` as the separator and `00:00` as the time: a NAIVE midnight from a
+    string marked UTC. Beside an aware `finished_at`, `xlate_job_info` then
+    raised `TypeError: can't subtract offset-naive and offset-aware datetimes`
+    and `jobd_status` failed as an internal error. The broker writes `+00:00`
+    (`models._as_utc_iso`), so its replies never took this path.
+    """
+    # Positive control: the full UTC form still parses and gives a duration.
+    ok = xlate_job_info(
+        {
+            "id": 4,
+            "state": "completed",
+            "started_at": "2026-04-26T00:00:00Z",
+            "finished_at": "2026-04-26T00:00:30Z",
+        }
+    )
+    assert ok["duration_s"] == 30.0
+    assert _parse_iso("2026-04-26Z") is None
+    out = xlate_job_info(
+        {
+            "id": 5,
+            "state": "completed",
+            "started_at": "2026-04-26Z",
+            "finished_at": "2026-04-26T00:00:30Z",
+        }
+    )
+    assert out["duration_s"] is None
+
+
 @pytest.mark.parametrize("ts", [None, "", 1714089600, b"2026-04-26T00:00:30Z", "not a time"])
 def test_a_value_that_is_not_a_timestamp_string_is_none(ts):
     assert _parse_iso("2026-04-26T00:00:30+00:00") == datetime(2026, 4, 26, 0, 0, 30, tzinfo=UTC)
