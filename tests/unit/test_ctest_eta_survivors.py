@@ -19,6 +19,7 @@ from pathlib import Path
 
 from jobd.ctest_eta import (
     _extract_regex,
+    _find_cost_file,
 )
 
 COST_REL = Path("Testing") / "Temporary" / "CTestCostData.txt"
@@ -85,3 +86,30 @@ def test_the_scan_reads_each_word_once_and_stops_at_the_end():
     last = _CountingCmd(["ctest", "-j", "4", "-RFoo"])
     assert _extract_regex(last) == "Foo"
     assert last.reads == 4
+
+
+# ---------------------------------------------------------------- _find_cost_file
+
+
+def test_the_freshest_cost_file_wins_even_when_its_directory_sorts_first(tmp_path):
+    newest = _cost_file(tmp_path, "build-a", "A 1 1.0\n", mtime=3000)
+    _cost_file(tmp_path, "build-m", "M 1 1.0\n", mtime=1000)
+    _cost_file(tmp_path, "build-z", "Z 1 1.0\n", mtime=2000)
+
+    assert _find_cost_file(str(tmp_path)) == newest
+
+
+def test_only_a_build_directory_s_cost_file_is_a_candidate(tmp_path):
+    _cost_file(tmp_path, "out", "O 1 1.0\n", mtime=9000)
+    assert _find_cost_file(str(tmp_path)) is None
+
+    # Positive control: `build` alone matches `build*`, and is picked though
+    # the other directory's file is newer.
+    picked = _cost_file(tmp_path, "build", "B 1 1.0\n", mtime=1000)
+    assert _find_cost_file(str(tmp_path)) == picked
+
+
+def test_a_cwd_that_does_not_exist_has_no_cost_file(tmp_path):
+    assert _find_cost_file(str(tmp_path / "gone")) is None
+    picked = _cost_file(tmp_path, "build", "B 1 1.0\n")
+    assert _find_cost_file(str(tmp_path)) == picked
