@@ -1,9 +1,11 @@
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import httpx
 import respx
 
+import jobd.mcp.tools as tools_mod
 from jobd.client import JobdClient
 from jobd.mcp.tools import jobd_submit
 
@@ -64,9 +66,20 @@ def test_submit_array_returns_broker_summary_as_is():
 
 
 @respx.mock
-def test_submit_array_wait_aggregates_when_all_complete():
+def test_submit_array_wait_aggregates_when_all_complete(monkeypatch):
     """wait=True on an array polls every member to terminal and returns an
-    aggregate, not the bare summary."""
+    aggregate, not the bare summary.
+
+    On a fake clock: every member is finished at the first poll, so the wait
+    takes no time at all. On the real clock, a broken loop that never saw a
+    member finish slept out the 90 s default (mutmut timed out instead of
+    failing, #189)."""
+    now = [0.0]
+
+    def sleep(s: float) -> None:
+        now[0] += s
+
+    monkeypatch.setattr(tools_mod, "time", SimpleNamespace(sleep=sleep, monotonic=lambda: now[0]))
     summary = {"array_id": 12, "count": 3, "job_ids": [12, 13, 14], "warnings": []}
     respx.post("http://broker.test/submit").mock(return_value=httpx.Response(200, json=summary))
     for jid in (12, 13, 14):
@@ -92,6 +105,7 @@ def test_submit_array_wait_aggregates_when_all_complete():
     assert [m["job_id"] for m in out["members"]] == [12, 13, 14]
     assert all(m["exit_code"] == 0 for m in out["members"])
     assert "timed_out" not in out
+    assert now[0] == 0.0  # one round of polls, no sleep
 
 
 @respx.mock
