@@ -20,6 +20,7 @@ from pathlib import Path
 from jobd.ctest_eta import (
     _extract_regex,
     _find_cost_file,
+    _parse_cost_file,
 )
 
 COST_REL = Path("Testing") / "Temporary" / "CTestCostData.txt"
@@ -113,3 +114,53 @@ def test_a_cwd_that_does_not_exist_has_no_cost_file(tmp_path):
     assert _find_cost_file(str(tmp_path / "gone")) is None
     picked = _cost_file(tmp_path, "build", "B 1 1.0\n")
     assert _find_cost_file(str(tmp_path)) == picked
+
+
+# --------------------------------------------------------------- _parse_cost_file
+
+
+def test_blank_and_whitespace_lines_are_skipped_not_the_end(tmp_path):
+    path = tmp_path / "c.txt"
+    path.write_text("\n   \nA 1 1.5\n\n\tB 2 2.5  \n")
+
+    assert _parse_cost_file(path) == [("A", 1, 1.5), ("B", 2, 2.5)]
+
+
+def test_nothing_after_the_separator_is_read_even_a_well_formed_row(tmp_path):
+    path = tmp_path / "c.txt"
+    path.write_text("A 1 1.5\n---\nB 2 2.5\n")
+
+    assert _parse_cost_file(path) == [("A", 1, 1.5)]
+
+
+def test_a_line_that_starts_with_the_separator_ends_the_rows(tmp_path):
+    path = tmp_path / "c.txt"
+    path.write_text("A 1 1.5\n  ---- metadata 3\nB 2 2.5\n")
+
+    assert _parse_cost_file(path) == [("A", 1, 1.5)]
+
+
+def test_a_name_with_spaces_keeps_one_space_between_its_words(tmp_path):
+    path = tmp_path / "c.txt"
+    path.write_text("My Test  Name 3 1.5\nPlain 1 0.5\n")
+
+    assert _parse_cost_file(path) == [("My Test Name", 3, 1.5), ("Plain", 1, 0.5)]
+
+
+def test_count_and_cost_are_the_last_two_words_each_read_whole(tmp_path):
+    path = tmp_path / "c.txt"
+    path.write_text("A 7 2.25\nB 1.5 2\nC 4 x\nShort 1\nD 12 0.125\n")
+
+    # B's count is not an int, C's cost not a float and Short has no name: each
+    # is skipped alone, and the rows after it are still read.
+    assert _parse_cost_file(path) == [("A", 7, 2.25), ("D", 12, 0.125)]
+
+
+def test_an_unreadable_cost_file_gives_no_rows(tmp_path):
+    assert _parse_cost_file(tmp_path / "missing.txt") == []
+    assert _parse_cost_file(tmp_path) == []  # a directory: IsADirectoryError
+
+    # Positive control: the same call on a readable file returns its rows.
+    path = tmp_path / "c.txt"
+    path.write_text("A 1 1.5\n")
+    assert _parse_cost_file(path) == [("A", 1, 1.5)]
