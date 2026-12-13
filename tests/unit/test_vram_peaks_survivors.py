@@ -89,3 +89,46 @@ def test_the_history_stmt_skips_a_row_with_a_peak_but_no_finish_time(session):
     session.flush()
     got = [j.id for j in session.execute(vp._history_stmt("p")).scalars()]
     assert got == [unfinished, finished]
+
+
+# ---- peak_fields -------------------------------------------------------------
+
+
+def _dropped(caplog) -> list[tuple[str, int, str]]:
+    return [(r.name, r.levelno, r.getMessage()) for r in caplog.records]
+
+
+def test_a_half_reported_peak_is_dropped_with_a_warning_naming_both_halves(caplog):
+    caplog.set_level("DEBUG", logger="jobd")
+    # Positive control: a whole report is kept as given, and says nothing.
+    assert vp.peak_fields(7, 3.25, "process") == {
+        "peak_vram_gb": 3.25,
+        "peak_vram_method": "process",
+    }
+    assert vp.peak_fields(7, 9.5, "card") == {"peak_vram_gb": 9.5, "peak_vram_method": "card"}
+    # No report at all is not malformed: nothing to keep, nothing to say.
+    assert vp.peak_fields(7, None, None) == {}
+    assert _dropped(caplog) == []
+
+    assert vp.peak_fields(7, 3.25, None) == {}
+    assert vp.peak_fields(8, None, "process") == {}
+    assert vp.peak_fields(9, 3.25, "guess") == {}
+    assert vp.peak_fields(10, float("nan"), "card") == {}
+    assert _dropped(caplog) == [
+        ("jobd", 30, "job 7: dropping malformed GPU memory peak 3.25 (method None)"),
+        ("jobd", 30, "job 8: dropping malformed GPU memory peak None (method 'process')"),
+        ("jobd", 30, "job 9: dropping malformed GPU memory peak 3.25 (method 'guess')"),
+        ("jobd", 30, "job 10: dropping malformed GPU memory peak nan (method 'card')"),
+    ]
+
+
+def test_a_negative_peak_is_dropped_with_a_warning_naming_the_value(caplog):
+    caplog.set_level("DEBUG", logger="jobd")
+    # Positive control: zero is a measurement (a job that held nothing), kept.
+    assert vp.peak_fields(11, 0.0, "process") == {
+        "peak_vram_gb": 0.0,
+        "peak_vram_method": "process",
+    }
+    assert _dropped(caplog) == []
+    assert vp.peak_fields(12, -1.5, "card") == {}
+    assert _dropped(caplog) == [("jobd", 30, "job 12: dropping negative GPU memory peak -1.5")]
