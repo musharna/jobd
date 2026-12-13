@@ -1,7 +1,7 @@
 {
  "meta": {
-  "date": "2026-12-12",
-  "jobd_commit": "2e7d635",
+  "date": "2026-12-13",
+  "jobd_commit": "11b85d8",
   "cpus": 4,
   "kernel": "6.18.44-fc-v1607",
   "python": "3.13.18",
@@ -469,7 +469,7 @@
   "time_limit": {
    "jobd": {
     "status": "yes",
-    "detail": "stopped after 2.6 s, reported failed",
+    "detail": "stopped after 2.6 s, reported timeout",
     "data": {}
    },
    "pueue": {
@@ -665,7 +665,7 @@
     "status": "ok",
     "detail": "",
     "data": {
-     "rss_mib": 119.6,
+     "rss_mib": 119.4,
      "processes": 2
     }
    },
@@ -697,7 +697,7 @@
     "status": "ok",
     "detail": "",
     "data": {
-     "rss_mib": 27.5,
+     "rss_mib": 30.5,
      "processes": 2
     }
    },
@@ -705,7 +705,7 @@
     "status": "ok",
     "detail": "",
     "data": {
-     "rss_mib": 27.8,
+     "rss_mib": 27.6,
      "processes": 1
     }
    }
@@ -715,9 +715,9 @@
     "status": "ok",
     "detail": "",
     "data": {
-     "median_ms": 264.9,
-     "min_ms": 264.6,
-     "max_ms": 265.8,
+     "median_ms": 315.5,
+     "min_ms": 265.0,
+     "max_ms": 366.2,
      "n": 20
     }
    },
@@ -725,9 +725,9 @@
     "status": "ok",
     "detail": "",
     "data": {
-     "median_ms": 214.6,
-     "min_ms": 164.9,
-     "max_ms": 216.3,
+     "median_ms": 215.1,
+     "min_ms": 214.8,
+     "max_ms": 215.9,
      "n": 20
     }
    },
@@ -735,9 +735,9 @@
     "status": "ok",
     "detail": "",
     "data": {
-     "median_ms": 1.3,
-     "min_ms": 1.3,
-     "max_ms": 3.6,
+     "median_ms": 1.4,
+     "min_ms": 1.4,
+     "max_ms": 1.6,
      "n": 20
     }
    },
@@ -745,9 +745,9 @@
     "status": "ok",
     "detail": "",
     "data": {
-     "median_ms": 1.3,
-     "min_ms": 1.3,
-     "max_ms": 1.6,
+     "median_ms": 1.5,
+     "min_ms": 1.4,
+     "max_ms": 1.7,
      "n": 20
     }
    },
@@ -755,9 +755,9 @@
     "status": "ok",
     "detail": "",
     "data": {
-     "median_ms": 3.4,
-     "min_ms": 3.4,
-     "max_ms": 7.5,
+     "median_ms": 3.7,
+     "min_ms": 3.5,
+     "max_ms": 7.9,
      "n": 20
     }
    },
@@ -765,9 +765,9 @@
     "status": "ok",
     "detail": "",
     "data": {
-     "median_ms": 114.3,
-     "min_ms": 114.2,
-     "max_ms": 117.1,
+     "median_ms": 114.5,
+     "min_ms": 114.4,
+     "max_ms": 115.1,
      "n": 20
     }
    }
@@ -777,9 +777,9 @@
     "status": "ok",
     "detail": "",
     "data": {
-     "median_ms": 316.2,
-     "min_ms": 314.9,
-     "max_ms": 365.6,
+     "median_ms": 365.5,
+     "min_ms": 315.0,
+     "max_ms": 415.7,
      "n": 20
     }
    },
@@ -787,9 +787,9 @@
     "status": "ok",
     "detail": "",
     "data": {
-     "median_ms": 214.7,
-     "min_ms": 214.5,
-     "max_ms": 215.1,
+     "median_ms": 215.0,
+     "min_ms": 214.6,
+     "max_ms": 265.7,
      "n": 20
     }
    },
@@ -797,9 +797,9 @@
     "status": "ok",
     "detail": "",
     "data": {
-     "median_ms": 1.6,
+     "median_ms": 1.4,
      "min_ms": 1.3,
-     "max_ms": 3.7,
+     "max_ms": 3.6,
      "n": 20
     }
    },
@@ -807,9 +807,9 @@
     "status": "ok",
     "detail": "",
     "data": {
-     "median_ms": 1.9,
-     "min_ms": 1.8,
-     "max_ms": 4.5,
+     "median_ms": 1.5,
+     "min_ms": 1.4,
+     "max_ms": 3.8,
      "n": 20
     }
    },
@@ -817,9 +817,9 @@
     "status": "ok",
     "detail": "",
     "data": {
-     "median_ms": 8.1,
-     "min_ms": 3.6,
-     "max_ms": 9.0,
+     "median_ms": 7.8,
+     "min_ms": 3.5,
+     "max_ms": 8.0,
      "n": 20
     }
    },
@@ -828,8 +828,8 @@
     "detail": "",
     "data": {
      "median_ms": 114.5,
-     "min_ms": 114.2,
-     "max_ms": 164.7,
+     "min_ms": 114.3,
+     "max_ms": 115.1,
      "n": 20
     }
    }
@@ -839,9 +839,9 @@
     "status": "ok",
     "detail": "",
     "data": {
-     "median_ms": 365.5,
-     "min_ms": 315.0,
-     "max_ms": 469.2,
+     "median_ms": 365.2,
+     "min_ms": 314.9,
+     "max_ms": 415.5,
      "n": 15
     }
    },
@@ -849,9 +849,9 @@
     "status": "ok",
     "detail": "",
     "data": {
-     "median_ms": 364.6,
-     "min_ms": 350.7,
-     "max_ms": 414.0,
+     "median_ms": 362.7,
+     "min_ms": 265.6,
+     "max_ms": 367.0,
      "n": 15
     }
    },
@@ -859,9 +859,9 @@
     "status": "ok",
     "detail": "",
     "data": {
-     "median_ms": 3.4,
+     "median_ms": 3.5,
      "min_ms": 3.4,
-     "max_ms": 3.6,
+     "max_ms": 4.0,
      "n": 15
     }
    },
@@ -869,9 +869,9 @@
     "status": "ok",
     "detail": "",
     "data": {
-     "median_ms": 3.4,
-     "min_ms": 3.4,
-     "max_ms": 3.7,
+     "median_ms": 3.6,
+     "min_ms": 3.5,
+     "max_ms": 5.7,
      "n": 15
     }
    },
@@ -879,9 +879,9 @@
     "status": "ok",
     "detail": "",
     "data": {
-     "median_ms": 15.9,
-     "min_ms": 7.5,
-     "max_ms": 28.5,
+     "median_ms": 14.1,
+     "min_ms": 7.7,
+     "max_ms": 27.7,
      "n": 15
     }
    },
@@ -889,9 +889,9 @@
     "status": "ok",
     "detail": "",
     "data": {
-     "median_ms": 774.9,
-     "min_ms": 766.5,
-     "max_ms": 889.9,
+     "median_ms": 755.6,
+     "min_ms": 677.4,
+     "max_ms": 907.0,
      "n": 15
     }
    }
@@ -901,9 +901,9 @@
     "status": "ok",
     "detail": "",
     "data": {
-     "median_ms": 680.6,
-     "min_ms": 630.2,
-     "max_ms": 781.5,
+     "median_ms": 730.7,
+     "min_ms": 629.9,
+     "max_ms": 882.1,
      "n": 15
     }
    },
@@ -911,9 +911,9 @@
     "status": "ok",
     "detail": "",
     "data": {
-     "median_ms": 2437.7,
-     "min_ms": 2387.4,
-     "max_ms": 2439.9,
+     "median_ms": 2437.0,
+     "min_ms": 2435.5,
+     "max_ms": 2440.0,
      "n": 15
     }
    },
@@ -921,7 +921,7 @@
     "status": "ok",
     "detail": "",
     "data": {
-     "median_ms": 2.6,
+     "median_ms": 2.7,
      "min_ms": 2.6,
      "max_ms": 4.8,
      "n": 15
@@ -931,9 +931,9 @@
     "status": "ok",
     "detail": "",
     "data": {
-     "median_ms": 3.0,
-     "min_ms": 2.8,
-     "max_ms": 5.5,
+     "median_ms": 2.7,
+     "min_ms": 2.6,
+     "max_ms": 5.1,
      "n": 15
     }
    },
@@ -941,9 +941,9 @@
     "status": "ok",
     "detail": "",
     "data": {
-     "median_ms": 23.8,
-     "min_ms": 11.3,
-     "max_ms": 71.8,
+     "median_ms": 23.3,
+     "min_ms": 11.2,
+     "max_ms": 72.0,
      "n": 15
     }
    },
@@ -951,9 +951,9 @@
     "status": "ok",
     "detail": "",
     "data": {
-     "median_ms": 1232.5,
-     "min_ms": 1231.4,
-     "max_ms": 1333.4,
+     "median_ms": 1232.1,
+     "min_ms": 228.7,
+     "max_ms": 1234.2,
      "n": 15
     }
    }
@@ -976,11 +976,11 @@
     "status": "ok",
     "detail": "",
     "data": {
-     "jobs_per_s": 3.2,
+     "jobs_per_s": 3.1,
      "runs": [
       3.2,
-      3.2,
-      3.2
+      3.1,
+      3.1
      ],
      "n": 100
     }
@@ -989,11 +989,11 @@
     "status": "ok",
     "detail": "",
     "data": {
-     "jobs_per_s": 685.8,
+     "jobs_per_s": 610.0,
      "runs": [
-      685.8,
-      527.9,
-      727.5
+      510.2,
+      712.5,
+      610.0
      ],
      "n": 100
     }
@@ -1002,11 +1002,11 @@
     "status": "ok",
     "detail": "",
     "data": {
-     "jobs_per_s": 658.4,
+     "jobs_per_s": 387.6,
      "runs": [
-      658.4,
-      680.5,
-      628.4
+      357.1,
+      387.6,
+      450.8
      ],
      "n": 100
     }
@@ -1015,11 +1015,11 @@
     "status": "ok",
     "detail": "",
     "data": {
-     "jobs_per_s": 82.7,
+     "jobs_per_s": 63.2,
      "runs": [
-      78.0,
-      82.7,
-      87.5
+      62.3,
+      63.2,
+      64.3
      ],
      "n": 100
     }
