@@ -132,3 +132,29 @@ def test_a_negative_peak_is_dropped_with_a_warning_naming_the_value(caplog):
     assert _dropped(caplog) == []
     assert vp.peak_fields(12, -1.5, "card") == {}
     assert _dropped(caplog) == [("jobd", 30, "job 12: dropping negative GPU memory peak -1.5")]
+
+
+# ---- vram_history_line -------------------------------------------------------
+
+
+def test_any_gpu_memory_held_or_asked_makes_a_gpu_job(session):
+    """A GPU job held some GPU memory or asked for some: half a GB of either counts."""
+    _add(session, project="held", peak=0.5, vram_gb=0.0)
+    _add(session, project="asked", peak=0.0, vram_gb=0.5)
+    _add(session, project="cpu", peak=0.0, vram_gb=0.0)
+    assert vp.vram_history_line(session, "held", 0) == (
+        "project held: last 1 GPU job peaked at 0.5 GB (p90 0.5); you asked no GPU memory"
+    )
+    assert vp.vram_history_line(session, "asked", 0) == (
+        "project asked: last 1 GPU job peaked at 0.0 GB (p90 0.0); you asked no GPU memory"
+    )
+    # A job that neither held nor asked for any is not one: no line.
+    assert vp.vram_history_line(session, "cpu", 0) is None
+
+
+def test_you_asked_names_any_request_above_zero(session):
+    _add(session, peak=4.0, vram_gb=4.0)
+    head = "project p: last 1 GPU job peaked at 4.0 GB (p90 4.0)"
+    assert vp.vram_history_line(session, "p", 0.5) == f"{head}; you asked 0.5 GB"
+    assert vp.vram_history_line(session, "p", 1) == f"{head}; you asked 1 GB"
+    assert vp.vram_history_line(session, "p", 0) == f"{head}; you asked no GPU memory"
