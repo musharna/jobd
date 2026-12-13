@@ -17,10 +17,14 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+import pytest
+
 from jobd.ctest_eta import (
+    CtestPrediction,
     _extract_regex,
     _find_cost_file,
     _parse_cost_file,
+    predict_ctest,
 )
 
 COST_REL = Path("Testing") / "Temporary" / "CTestCostData.txt"
@@ -164,3 +168,57 @@ def test_an_unreadable_cost_file_gives_no_rows(tmp_path):
     path = tmp_path / "c.txt"
     path.write_text("A 1 1.5\n")
     assert _parse_cost_file(path) == [("A", 1, 1.5)]
+
+
+# ----------------------------------------------------------------- predict_ctest
+
+
+@pytest.fixture
+def ctest_on(monkeypatch):
+    monkeypatch.setenv("JOBD_CTEST_PARSE", "1")
+
+
+def test_a_test_run_once_counts_and_one_never_run_does_not(ctest_on, tmp_path):
+    _cost_file(tmp_path, "build", "Once.A 1 1.5\nNever.B 0 9.0\nTwice.C 2 2.5\n---\n")
+
+    assert predict_ctest(["ctest", "-R", "Once"], str(tmp_path)) == CtestPrediction(
+        sum_cost_s=1.5, n_tests=1
+    )
+    assert predict_ctest(["ctest", "-R", "Never"], str(tmp_path)) is None
+    assert predict_ctest(["ctest", "-R", "[.]"], str(tmp_path)) == CtestPrediction(
+        sum_cost_s=4.0, n_tests=2
+    )
+
+
+def test_the_regex_matches_anywhere_in_the_name(ctest_on, tmp_path):
+    _cost_file(tmp_path, "build", "Foo.Check 1 0.5\nBar.Check 3 0.25\nBaz.Other 3 8.0\n")
+
+    pred = predict_ctest(["/usr/local/bin/ctest", "-RCheck$"], str(tmp_path))
+
+    assert pred == CtestPrediction(sum_cost_s=0.75, n_tests=2)
+    assert pred.basis == "ctest-cost-K=2"
+
+
+def test_only_the_value_1_turns_the_parser_on(monkeypatch, tmp_path):
+    _cost_file(tmp_path, "build", "A 1 1.5\n")
+    cmd = ["ctest", "-R", "A"]
+    for off in ("true", "yes", "01", " 1", ""):
+        monkeypatch.setenv("JOBD_CTEST_PARSE", off)
+        assert predict_ctest(cmd, str(tmp_path)) is None, off
+
+    monkeypatch.setenv("JOBD_CTEST_PARSE", "1")
+    assert predict_ctest(cmd, str(tmp_path)) == CtestPrediction(sum_cost_s=1.5, n_tests=1)
+
+
+def test_an_empty_cwd_or_a_program_that_is_not_ctest_is_not_parsed(ctest_on, tmp_path, monkeypatch):
+    _cost_file(tmp_path, "build", "A 1 1.5\n")
+    # An empty cwd is not the broker's own directory: `Path("")` is ".", so
+    # with the process in a build tree it would read that tree's costs.
+    monkeypatch.chdir(tmp_path)
+    assert predict_ctest(["ctest", "-R", "A"], "") is None
+    assert predict_ctest([], str(tmp_path)) is None
+    assert predict_ctest(["ctest3", "-R", "A"], str(tmp_path)) is None
+    assert predict_ctest(["CTest", "-R", "A"], str(tmp_path)) is None
+    assert predict_ctest(["ctest", "-R", "A"], str(tmp_path)) == CtestPrediction(
+        sum_cost_s=1.5, n_tests=1
+    )
