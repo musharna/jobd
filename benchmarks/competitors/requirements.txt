@@ -1,0 +1,4 @@
+# Benchmark-only: installed by install.sh into benchmarks/competitors/.tools/gpushift-venv,
+# never into jobd's own environment or lockfile.
+gpushift==0.1.24
+psutil==7.2.2
