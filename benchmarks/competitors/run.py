@@ -62,6 +62,7 @@ from tasks import (  # noqa: E402
     check_retry,
     check_streams,
     check_time_limit,
+    describe_stream_diff,
 )
 
 REPO = HERE.parents[1]
@@ -426,12 +427,9 @@ def f_jobd_follow_stream(tools_dir: Path, base: Path | None) -> Outcome:
         got_small = t._job(["logs", small, "-f"]).stdout
         if got_big == BIG_OUTPUT and got_small == b"no-newline":
             return Outcome("pass", "streamed output equals what the job wrote")
-        a, b = BIG_OUTPUT.split(b"\n"), got_big.split(b"\n")
-        first = next((i for i, (x, y) in enumerate(zip(a, b, strict=False)) if x != y), None)
-        where = f"; first difference at line {first + 1}: {b[first : first + 2]!r}" if first else ""
         return Outcome(
             "fail",
-            f"{len(got_big) - len(BIG_OUTPUT):+d} bytes on the {len(BIG_OUTPUT)}-byte log{where}; "
+            f"{describe_stream_diff(BIG_OUTPUT, got_big)}; "
             f"`printf no-newline` streamed as {got_small!r}",
         )
     finally:

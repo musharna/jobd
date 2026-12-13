@@ -16,6 +16,7 @@ import json
 import os
 import re
 import signal
+import subprocess  # nosec B404 - only for TimeoutExpired; Sandbox runs the processes
 import sys
 import time
 from pathlib import Path
@@ -35,6 +36,9 @@ from tasks import (
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 TERMINAL = {"ok", "failed", "cancelled", "timeout", "lost", "other"}
+JOBD_TIME_LIMIT_REASONS = frozenset(
+    {"wall_timeout", "wall_clock_exceeded", "idle_timeout", "first_output_timeout"}
+)
 
 
 class Tool:
@@ -240,7 +244,9 @@ class Jobd(Tool):
             "orphaned": "lost",
             "scheduling_timeout": "timeout",
         }.get(j["state"], j["state"])
-        if j.get("termination_reason") in ("max_wall", "timeout", "idle_timeout"):
+        # The names jobd writes: the worker's watchdog (`_watchdog_kill` in
+        # src/jobd/worker/job_worker.py) and the broker's sweeper backstop.
+        if j.get("termination_reason") in JOBD_TIME_LIMIT_REASONS:
             state = "timeout"
         out = b""
         if state in TERMINAL:
@@ -398,8 +404,11 @@ class Pueue(Tool):
         return jid
 
     def wait(self, jid, timeout=60.0):
-        with contextlib.suppress(Exception):
-            self._q("wait", jid, timeout=timeout)
+        # Not suppressed: every caller either times this wait or reads the
+        # state right after it, so a swallowed TimeoutExpired would turn a hang
+        # into a 60 s "measurement" or hide it. It propagates and the cell is
+        # scored "error", as for the other tools.
+        self._q("wait", jid, timeout=timeout)
 
     def _status(self, jid):
         tasks = json.loads(self._q("status", "--json").stdout)["tasks"]
@@ -633,8 +642,14 @@ class HyperQueue(Tool):
         self._h("server", "stop")
         self.server.wait(timeout=30)
         for w in self.workers:
-            with contextlib.suppress(Exception):
+            # A worker outlives its server only until it notices the server is
+            # gone. One that has not exited in 30 s is killed, so the old and
+            # new workers never run side by side.
+            try:
                 w.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                w.kill()
+                w.wait(timeout=10)
         self._start_server()
         self._start_workers()
 

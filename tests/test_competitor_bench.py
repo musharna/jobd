@@ -77,6 +77,20 @@ def test_big_output_fails_on_the_tail_and_on_the_chunk_newlines() -> None:
     assert T.check_big_output(ok(T.BIG_OUTPUT)).status == "pass"
 
 
+def test_stream_diff_names_the_first_differing_line_even_when_it_is_line_1() -> None:
+    # Index 0 is falsy: a truthiness test on the index dropped the detail
+    # exactly when the very first line differed.
+    want = b"1\n2\n3\n"
+    assert T.describe_stream_diff(want, b"X\n2\n3\n") == (
+        "+0 bytes on the 6-byte log; first difference at line 1: [b'X', b'2']"
+    )
+    assert T.describe_stream_diff(want, b"1\n2\nX\n") == (
+        "+0 bytes on the 6-byte log; first difference at line 3: [b'X', b'']"
+    )
+    # Positive control: nothing differs, so no line is named.
+    assert T.describe_stream_diff(want, want) == "+0 bytes on the 6-byte log"
+
+
 def test_binary_output_fails_on_replacement_characters() -> None:
     assert T.check_binary(ok(b"\xef\xbf\xbd\xef\xbf\xbdok\n")).status == "fail"
     assert T.check_binary(ok(T.BINARY_OUT)).status == "pass"
@@ -146,6 +160,13 @@ def test_time_limit_retry_persist() -> None:
     assert T.check_time_limit(ok(), 30.0, ok()).status == "no"
     assert T.check_time_limit(long_timeout, 31.0, ok()).status == "no"
     assert T.check_time_limit(long_timeout, 2.5, JobResult("timeout", None, b"")).status == "error"
+    # Stopped in time but reported as an ordinary failure: not a time limit
+    # a user can see, so not "yes".
+    killed = T.check_time_limit(JobResult("failed", -15, b""), 2.5, ok())
+    assert (killed.status, killed.detail) == (
+        "partial",
+        "stopped after 2.5 s but reported failed, not a time-out",
+    )
     assert T.check_time_limit(long_timeout, 2.5, ok()).status == "yes"
     assert T.check_retry(JobResult("failed", 1, b""), 1).status == "no"
     assert T.check_retry(ok(), 2).status == "yes"

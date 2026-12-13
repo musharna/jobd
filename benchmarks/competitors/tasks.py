@@ -155,6 +155,18 @@ def check_fips(r: JobResult) -> Outcome:
     return Outcome("fail", f"state={r.state} got={got}")
 
 
+def describe_stream_diff(want: bytes, got: bytes) -> str:
+    """Byte-count change and the first line that differs, for a failed stream check."""
+    a, b = want.split(b"\n"), got.split(b"\n")
+    first = next((i for i, (x, y) in enumerate(zip(a, b, strict=False)) if x != y), None)
+    where = (
+        f"; first difference at line {first + 1}: {b[first : first + 2]!r}"
+        if first is not None
+        else ""
+    )
+    return f"{len(got) - len(want):+d} bytes on the {len(want)}-byte log{where}"
+
+
 def check_big_output(r: JobResult) -> Outcome:
     if r.state == "ok" and r.output == BIG_OUTPUT:
         return Outcome("pass")
@@ -236,7 +248,13 @@ def check_time_limit(long: JobResult, ended_in_s: float, short: JobResult) -> Ou
         return Outcome("no", "a job over its limit was reported as a success")
     if ended_in_s > 15:
         return Outcome("no", f"a 2 s limit took {ended_in_s:.1f} s to stop the job")
-    return Outcome("yes", f"stopped after {ended_in_s:.1f} s, reported {long.state}")
+    if long.state != "timeout":
+        # Stopped in time, but a user reading the state cannot tell a limit
+        # from a crash (or from a cancel).
+        return Outcome(
+            "partial", f"stopped after {ended_in_s:.1f} s but reported {long.state}, not a time-out"
+        )
+    return Outcome("yes", f"stopped after {ended_in_s:.1f} s, reported timeout")
 
 
 def check_retry(r: JobResult, attempts: int) -> Outcome:

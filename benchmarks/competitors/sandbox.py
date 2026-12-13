@@ -153,16 +153,19 @@ class Sandbox:
     def popen(self, argv: list[str], env: dict[str, str], log_name: str, cwd: Path | None = None):
         """Start a long-running child with output to a log file, never a pipe
         (a daemon that inherits a pipe keeps the reader blocked forever)."""
-        log = open(self.root / f"{log_name}.log", "ab")  # noqa: SIM115 - closed by the child's exit
-        p = subprocess.Popen(  # nosec B603 - argv built by the harness, no shell
-            argv,
-            env=env,
-            cwd=cwd or self.root / "work",
-            stdin=subprocess.DEVNULL,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
+        # Popen gives the child its own copy of the descriptor, so ours is
+        # closed as soon as the child has started; the child's copy lives as
+        # long as the child (and anything it forks).
+        with open(self.root / f"{log_name}.log", "ab") as log:
+            p = subprocess.Popen(  # nosec B603 - argv built by the harness, no shell
+                argv,
+                env=env,
+                cwd=cwd or self.root / "work",
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
         self._procs.append(p)
         return p
 
