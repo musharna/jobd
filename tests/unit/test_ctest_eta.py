@@ -16,6 +16,25 @@ from jobd.ctest_eta import (
 )
 
 
+class _Scan(list):
+    """A cmd that fails once indexed more often than a forward scan needs.
+
+    For the calls whose scan reaches the end of the cmd without a match: a
+    scan that stops advancing then fails here on a count, instead of looping
+    until mutmut's deadline (#189, `_extract_regex` mutant 21).
+    """
+
+    def __init__(self, items):
+        super().__init__(items)
+        self.reads = 0
+
+    def __getitem__(self, i):
+        self.reads += 1
+        if self.reads > 2 * len(self) + 2:
+            raise AssertionError(f"cmd read {self.reads} times; the scan is not advancing")
+        return super().__getitem__(i)
+
+
 @pytest.fixture
 def ctest_on(monkeypatch):
     monkeypatch.setenv("JOBD_CTEST_PARSE", "1")
@@ -48,11 +67,11 @@ def test_extract_regex_joined_form():
 
 
 def test_extract_regex_no_R_flag_returns_none():
-    assert _extract_regex(["ctest", "--output-on-failure"]) is None
+    assert _extract_regex(_Scan(["ctest", "--output-on-failure"])) is None
 
 
 def test_extract_regex_dangling_R_returns_none():
-    assert _extract_regex(["ctest", "-R"]) is None
+    assert _extract_regex(_Scan(["ctest", "-R"])) is None
 
 
 def test_find_cost_file_picks_freshest_build_dir(tmp_path: Path):
@@ -138,7 +157,7 @@ def test_predict_ctest_invalid_regex_returns_none(ctest_on, cost_dir: Path):
 
 
 def test_predict_ctest_no_R_flag_returns_none(ctest_on, cost_dir: Path):
-    assert predict_ctest(["ctest", "--output-on-failure"], str(cost_dir)) is None
+    assert predict_ctest(_Scan(["ctest", "--output-on-failure"]), str(cost_dir)) is None
 
 
 def test_predict_ctest_wrong_head_returns_none(ctest_on, cost_dir: Path):
