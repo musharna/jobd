@@ -95,3 +95,21 @@ def test_post_events_payload_nested_structures_round_trip(client, logs_dir):
     row = _events(logs_dir)[0]
     assert row["source"] == "hook"
     assert row["payload"] == nested
+
+
+def test_post_events_payload_key_named_like_an_emitter_parameter_is_kept(client, logs_dir):
+    # A payload key spelled like `_emit_event`'s positional parameter used to
+    # be bound to it twice: "got multiple values for argument 'logs_dir'",
+    # an uncaught 500 (found by tests/property/test_entrypoint_fuzz.py). It is
+    # an ordinary payload key, so it is written like any other.
+    payload = {"logs_dir": "/elsewhere", "host": "desktop"}
+    r = client.post("/events", json={"source": "hook", "event": "hook_ran", "payload": payload})
+    assert r.status_code == 204, r.text
+    [row] = _events(logs_dir)
+    assert (row["source"], row["event"], row["payload"]) == ("hook", "hook_ran", payload)
+    # The events file went where the broker writes it, not to the payload's path.
+    assert not Path("/elsewhere/events.jsonl").exists()
+
+    # The envelope's own names stay refused, as before.
+    r = client.post("/events", json={"source": "hook", "event": "x", "payload": {"event": "y"}})
+    assert r.status_code == 422, r.text
