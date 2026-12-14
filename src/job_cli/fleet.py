@@ -35,7 +35,9 @@ _ASSET_NAMES = ("install-worker.sh", "update-worker.sh")
 # value reaches a remote shell through this module first (audit 2026-07-24 S1);
 # quoting alone would make an injected version a harmless-but-baffling pip
 # argument, and failing closed on a malformed version is the honest outcome.
-_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
+# ASCII [0-9] and fullmatch, as bash's `[[ =~ ^[0-9]+...$ ]]` reads it: in Python
+# `\d` is any Unicode digit and `$` also matches before a final newline.
+_VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 
 fleet_app = typer.Typer(no_args_is_help=True, help="Bootstrap and inspect fleet workers.")
 
@@ -202,7 +204,7 @@ def _resolve_version(client, explicit: str) -> str:
     so the failure message is identical wherever the bad value came from.
     """
     version = explicit or _broker_version(client)
-    if not _VERSION_RE.match(version):
+    if not _VERSION_RE.fullmatch(version):
         raise typer.BadParameter(
             f"refusing to install version {version!r}: not a plain X.Y.Z. "
             "A version is pushed to the remote host as an install argument; "

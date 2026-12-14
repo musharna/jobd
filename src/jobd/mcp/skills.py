@@ -87,7 +87,9 @@ def _parse_frontmatter(path: Path, data: bytes) -> dict[str, Any]:
     text = data.decode("utf-8")
     if not text.startswith("---\n"):
         raise SkillError(f"{path}: SKILL.md must start with a '---' frontmatter line")
-    end = text.find("\n---\n", 4)
+    # From the opening line's own newline (index 3): the closing line of an
+    # empty block (`---\n---\n`) shares it, and starting past it misses that line.
+    end = text.find("\n---\n", 3)
     if end < 0:
         raise SkillError(f"{path}: frontmatter has no closing '---' line")
     meta = yaml.safe_load(text[4:end])
