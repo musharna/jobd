@@ -304,3 +304,33 @@ def test_submit_sweep_with_count_exits_2(monkeypatch):
     )
     assert r.exit_code == 2
     assert "mutually exclusive" in r.output
+
+
+@pytest.mark.parametrize(
+    "token", ["A²", "a①", "A" + "9" * 5000], ids=["superscript", "circled", "5000-digits"]
+)
+def test_parse_array_token_refuses_digits_int_cannot_read(token):
+    # str.isdigit() is True for "²" and "①", which int() refuses, and int()
+    # refuses more than 4300 digits: each escaped as a ValueError traceback
+    # from `job status` and `job list --array` (found by
+    # tests/property/test_entrypoint_fuzz.py).
+    assert _parse_array_token(token) is None
+    # Positive control: decimal digits int() reads, of any script, still parse.
+    assert _parse_array_token("A42") == 42
+    assert _parse_array_token("A٤٢") == 42
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (["status", "A²"], "invalid target 'A²'; expected a job id or an array id like A42"),
+        (["list", "--array", "A²"], "invalid --array value 'A²'; expected A<id> like A42"),
+    ],
+    ids=["status", "list"],
+)
+def test_an_array_id_int_cannot_read_is_a_usage_error(monkeypatch, argv, message):
+    monkeypatch.setattr(cli_mod, "_client", lambda: _FakeGetClient([]))
+    r = runner.invoke(cli_mod.app, argv)
+    assert r.exit_code == 2, r.output
+    assert r.exception is None or isinstance(r.exception, SystemExit)
+    assert r.stderr.strip() == message

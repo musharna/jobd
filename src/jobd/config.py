@@ -189,6 +189,17 @@ def _parse_roots(raw: object, project_name: str) -> list[str]:
     return out
 
 
+def _shaped(value: object, kind: type[dict] | type[list], what: str):
+    """`value` as a `kind`, where null is an empty one; any other non-`kind` is
+    refused with a ValueError naming `what`. See `_section` for why only null."""
+    if value is None:
+        return kind()
+    if not isinstance(value, kind):
+        expected = "mapping" if kind is dict else "list"
+        raise ValueError(f"{what} must be a {expected}, got {type(value).__name__}")
+    return value
+
+
 def _section(data: dict, key: str, kind: type[dict] | type[list], where: str):
     """`data[key]` as a `kind`, where absent or null is an empty one.
 
@@ -198,20 +209,29 @@ def _section(data: dict, key: str, kind: type[dict] | type[list], where: str):
     coalesced: `x or {}` would also read a typo such as `rules: no` (False) as
     "no rules" and boot without them, so any other non-`kind` value is refused.
     """
-    value = data.get(key)
-    if value is None:
-        return kind()
-    if not isinstance(value, kind):
-        expected = "mapping" if kind is dict else "list"
-        raise ValueError(f"{where}: `{key}:` must be a {expected}, got {type(value).__name__}")
-    return value
+    return _shaped(data.get(key), kind, f"{where}: `{key}:`")
+
+
+def _document(text: str, where: str) -> dict:
+    """The YAML document `text` as a mapping, where an empty one is `{}`.
+
+    Every config file is a mapping at the top level. The loaders read it with
+    `yaml.safe_load(text) or {}` and then called `.get` on it, so a document
+    that parses to a truthy non-mapping (`1`, `true`, `[a]`) raised
+    AttributeError, and a falsy one (`0`, `false`, `[]`) loaded as an empty
+    file (#212). The top level now follows `_section`'s rule: an empty
+    document or one of only comments (null) is empty; anything else that is
+    not a mapping is refused as a ValueError naming the file and the type.
+    """
+    return _shaped(yaml.safe_load(text), dict, f"{where}: the top level")
 
 
 def load_projects(path: Path | str) -> dict[str, ProjectEntry]:
     """Load projects.yaml into {name: ProjectEntry}.
 
     Missing file: log + return a single `_default` entry so the broker can
-    still start. Malformed YAML propagates as `yaml.YAMLError`.
+    still start. Malformed YAML propagates as `yaml.YAMLError`; a document or
+    section of the wrong shape is a ValueError.
     """
     import logging
 
@@ -222,7 +242,7 @@ def load_projects(path: Path | str) -> dict[str, ProjectEntry]:
         log.info("no projects.yaml found at %s; using global defaults", path)
         return {"_default": ProjectEntry(priority=40)}
 
-    data = yaml.safe_load(text) or {}
+    data = _document(text, Path(path).name)
     projects = _section(data, "projects", dict, Path(path).name)
     out: dict[str, ProjectEntry] = {}
     for name, cfg in projects.items():
@@ -290,7 +310,11 @@ def load_project_overrides(path: Path | str) -> dict[str, int]:
     except FileNotFoundError:
         return {}
 
-    data = yaml.safe_load(text) or {}
+    try:
+        data = _document(text, Path(path).name)
+    except ValueError as e:
+        log.warning("project-priorities overlay at %s ignored: %s", path, e)
+        return {}
     raw = data.get("priorities", {})
     if not isinstance(raw, dict):
         log.warning("project-priorities overlay at %s has no `priorities:` map; ignoring", path)
@@ -339,7 +363,7 @@ def load_local_projects(path: Path | str) -> dict[str, ProjectEntry]:
     p = Path(path)
     if not p.exists():
         return {}
-    declared = set((yaml.safe_load(p.read_text()) or {}).get("projects", {}) or {})
+    declared = set(_section(_document(p.read_text(), p.name), "projects", dict, p.name))
     entries = {name: e for name, e in load_projects(p).items() if name in declared}
     if entries:
         log.info("projects.local.yaml at %s overlays %s", p, ", ".join(sorted(entries)))
@@ -395,7 +419,7 @@ def load_profiles(path: Path | str) -> dict[str, ProfileSpec]:
     except OSError as e:
         log.info("no usable profiles.yaml at %s (%s); no profiles defined", path, e)
         return {}
-    data = yaml.safe_load(text) or {}
+    data = _document(text, Path(path).name)
     profiles = _section(data, "profiles", dict, Path(path).name)
     out: dict[str, ProfileSpec] = {}
     for name, cfg in profiles.items():
@@ -414,7 +438,7 @@ def load_classifier_rules(path: Path | str) -> list[ClassifierRule]:
     except OSError as e:
         log.info("no usable classifier.yaml at %s (%s); no classifier rules", path, e)
         return []
-    data = yaml.safe_load(text) or {}
+    data = _document(text, Path(path).name)
     rules = _section(data, "rules", list, Path(path).name)
     out: list[ClassifierRule] = []
     for r in rules:

@@ -13,6 +13,7 @@ import codecs
 import json
 import logging
 from datetime import UTC, datetime, timedelta
+from typing import Annotated
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request, Response
 from sqlalchemy import func, or_, select
@@ -31,6 +32,7 @@ from jobd.broker.context import BrokerDeps
 from jobd.broker.events import _emit_event
 from jobd.broker.jobinfo import _build_eta_ctx, _to_info, presentable_warning_clause
 from jobd.broker.joblog import job_log_path
+from jobd.broker.routes.strict import StrictJSONRoute
 from jobd.broker.scheduling import _build_snapshots
 from jobd.broker.state import (
     _arm_cancel_signal,
@@ -52,6 +54,7 @@ from jobd.models import (
     AdmissionRefusal,
     CancelRequest,
     CompletePayload,
+    Int64,
     JobAdopt,
     JobInfo,
     JobRequires,
@@ -63,7 +66,7 @@ log = logging.getLogger("jobd")
 
 
 def build_router(deps: BrokerDeps) -> APIRouter:
-    router = APIRouter()
+    router = APIRouter(route_class=StrictJSONRoute)
     SessionLocal = deps.session_local
     logs_dir = deps.logs_dir
     state = deps.state
@@ -103,9 +106,9 @@ def build_router(deps: BrokerDeps) -> APIRouter:
         state_filter: JobState | None = None,
         project: str | None = None,
         warnings_only: bool = False,
-        array_id: int | None = None,
+        array_id: Int64 | None = None,
         limit: int | None = Query(None, ge=1, le=LIST_LIMIT_MAX),
-        offset: int = Query(0, ge=0),
+        offset: Annotated[Int64, Query(ge=0)] = 0,
     ):
         """List jobs, newest first.
 
@@ -154,7 +157,7 @@ def build_router(deps: BrokerDeps) -> APIRouter:
             return [_to_info(j, eta_ctx) for j in jobs]
 
     @router.get("/jobs/{job_id}", response_model=JobInfo)
-    def get_job(job_id: int):
+    def get_job(job_id: Int64):
         with SessionLocal() as session:
             job = session.get(Job, job_id)
             if job is None:
@@ -164,10 +167,10 @@ def build_router(deps: BrokerDeps) -> APIRouter:
 
     @router.post("/jobs/{job_id}/log")
     async def append_log(
-        job_id: int,
+        job_id: Int64,
         request: Request,
         x_jobd_worker: str | None = Header(default=None),
-        x_jobd_dispatch: int | None = Header(default=None),
+        x_jobd_dispatch: Annotated[Int64 | None, Header()] = None,
     ):
         with SessionLocal() as session:
             job = session.get(Job, job_id)
@@ -220,9 +223,9 @@ def build_router(deps: BrokerDeps) -> APIRouter:
 
     @router.post("/jobs/{job_id}/started", response_model=JobInfo)
     def started_job(
-        job_id: int,
+        job_id: Int64,
         x_jobd_worker: str | None = Header(default=None),
-        x_jobd_dispatch: int | None = Header(default=None),
+        x_jobd_dispatch: Annotated[Int64 | None, Header()] = None,
     ):
         """Worker reports subprocess.Popen returned: assigned -> running.
 
@@ -332,10 +335,10 @@ def build_router(deps: BrokerDeps) -> APIRouter:
 
     @router.post("/jobs/{job_id}/complete", response_model=JobInfo)
     def complete_job(
-        job_id: int,
+        job_id: Int64,
         payload: CompletePayload,
         x_jobd_worker: str | None = Header(default=None),
-        x_jobd_dispatch: int | None = Header(default=None),
+        x_jobd_dispatch: Annotated[Int64 | None, Header()] = None,
     ):
         exit_code = payload.exit_code
         final_state = payload.final_state
@@ -470,7 +473,7 @@ def build_router(deps: BrokerDeps) -> APIRouter:
             return _to_info(job)
 
     @router.post("/jobs/{job_id}/cancel", response_model=JobInfo)
-    def cancel_job(job_id: int, req: CancelRequest | None = None):
+    def cancel_job(job_id: Int64, req: CancelRequest | None = None):
         reason = req.reason if req is not None else None
         with SessionLocal() as session:
             job = session.get(Job, job_id)
@@ -527,7 +530,7 @@ def build_router(deps: BrokerDeps) -> APIRouter:
             return _to_info(job)
 
     @router.post("/jobs/{job_id}/preempt", response_model=JobInfo)
-    def preempt_job(job_id: int):
+    def preempt_job(job_id: Int64):
         """Preempt a running/assigned job. Worker SIGTERMs the child with
         the same grace flow as cancel; final state will be 'preempted'.
         Refuses if job is not running/assigned (409) or not preemptible (409)."""
@@ -554,7 +557,7 @@ def build_router(deps: BrokerDeps) -> APIRouter:
             return _to_info(job)
 
     @router.post("/jobs/{job_id}/preempt-blockers")
-    def preempt_blockers(job_id: int, force: bool = False):
+    def preempt_blockers(job_id: Int64, force: bool = False):
         """Manual escalation: find a preemptible blocker for queued job
         `job_id` on its eligible workers and signal it now (skipping the
         sweeper's queue-age and runtime guards). With `force=true`, also
@@ -645,7 +648,7 @@ def build_router(deps: BrokerDeps) -> APIRouter:
             return {"signaled": candidate.id, "worker": candidate.worker}
 
     @router.get("/jobs/{job_id}/signal")
-    def get_signal(job_id: int):
+    def get_signal(job_id: Int64):
         with SessionLocal() as session:
             job = session.get(Job, job_id)
             if job is None:
@@ -653,7 +656,7 @@ def build_router(deps: BrokerDeps) -> APIRouter:
             return {"signal": job.signal}
 
     @router.post("/jobs/{job_id}/checkpoint-complete")
-    def checkpoint_complete(job_id: int):
+    def checkpoint_complete(job_id: Int64):
         """Worker observed the user's `jobd-checkpoint-complete` token in
         job stdout during a preempt grace window. Pure observability:
         appends a `checkpoint_complete` event to events.jsonl. No state
@@ -676,10 +679,10 @@ def build_router(deps: BrokerDeps) -> APIRouter:
 
     @router.post("/jobs/{job_id}/refuse-admission", response_model=JobInfo)
     def refuse_admission(
-        job_id: int,
+        job_id: Int64,
         payload: AdmissionRefusal,
         x_jobd_worker: str | None = Header(default=None),
-        x_jobd_dispatch: int | None = Header(default=None),
+        x_jobd_dispatch: Annotated[Int64 | None, Header()] = None,
     ):
         # Thin adapter. The admission decision tree — stale-worker rejection, the
         # ASSIGNED guard, pending-cancel honouring, and the requeue / terminal-fail /
@@ -696,7 +699,7 @@ def build_router(deps: BrokerDeps) -> APIRouter:
         )
 
     @router.get("/jobs/{job_id}/output")
-    def get_output(job_id: int, tail: int = 8192):
+    def get_output(job_id: Int64, tail: Int64 = 8192):
         """Return the last `tail` bytes of the job's captured stdout+stderr.
 
         The worker streams log chunks to /log, which the broker appends to
@@ -741,7 +744,7 @@ def build_router(deps: BrokerDeps) -> APIRouter:
         }
 
     @router.get("/wait/{job_id}")
-    async def wait_job(job_id: int, offset: int = Query(0, ge=0)):
+    async def wait_job(job_id: Int64, offset: Annotated[Int64, Query(ge=0)] = 0):
         # `offset` resumes the stream after a dropped connection: each log
         # event's SSE `id` is the byte offset of the log text delivered so far,
         # and a client that reconnects with `?offset=<id>` gets the rest of the

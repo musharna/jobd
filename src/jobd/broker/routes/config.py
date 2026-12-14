@@ -16,6 +16,7 @@ from jobd.broker.projects import (
     _projects_to_jsonable,
     projects_mutation_lock,
 )
+from jobd.broker.routes.strict import StrictJSONRoute
 from jobd.config import (
     ProjectEntry,
     canonical_project_name,
@@ -55,7 +56,7 @@ def _write_result(name: str, state) -> dict:
 
 
 def build_router(deps: BrokerDeps) -> APIRouter:
-    router = APIRouter()
+    router = APIRouter(route_class=StrictJSONRoute)
     state = deps.state
 
     @router.post("/classify", response_model=ClassifyResult)
