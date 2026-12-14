@@ -15,6 +15,11 @@ every result.
 
 from __future__ import annotations
 
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
 import pytest
 import typer
 
@@ -23,6 +28,8 @@ from job_cli.fleet import _resolve_version
 from .cli_rig import Broker, Request, ok
 
 HEALTH = Request("GET", "/health")
+REPO_ROOT = Path(__file__).resolve().parents[2]
+BASH = shutil.which("bash") or "bash"
 
 
 def _message(version: str) -> str:
@@ -71,3 +78,64 @@ def test_a_version_that_is_not_x_y_z_is_refused_from_either_source(bad):
     assert type(from_broker) is typer.BadParameter
     assert from_broker.args == (_message(bad),)
     assert asked == [HEALTH]
+
+
+# --- the same shape as install-worker.sh's own check -------------------------------
+
+# Python's `$` also matches just before a final newline, and `\d` is any Unicode
+# digit; the installer's bash `[[ =~ ^[0-9]+...$ ]]` accepts neither.
+NOT_X_Y_Z_ONLY_TO_A_LOOSE_REGEX = ["0.5.28\n", "١.٢.٣", "0.5.２８"]
+CANDIDATES = [
+    "0.5.28",
+    "10.200.3000",
+    "0.0.0",
+    *NOT_X_Y_Z_ONLY_TO_A_LOOSE_REGEX,
+    "0.5.28\n\n",
+    "\n0.5.28",
+    "0.5.28 ",
+    "0.5",
+]
+
+
+@pytest.mark.parametrize("bad", NOT_X_Y_Z_ONLY_TO_A_LOOSE_REGEX)
+def test_a_trailing_newline_or_a_non_ascii_digit_is_refused(bad):
+    assert _resolve("0.5.28") == ("0.5.28", [])
+
+    got, asked = _resolve("", broker_version=bad)
+
+    assert type(got) is typer.BadParameter
+    assert got.args == (_message(bad),)
+    assert asked == [HEALTH]
+
+
+def _installer_pattern() -> str:
+    text = (REPO_ROOT / "scripts" / "install-worker.sh").read_text()
+    (pattern,) = re.findall(r'\[\[ "\$PIN_VERSION" =~ (\S+) \]\]', text)
+    return pattern
+
+
+@pytest.mark.parametrize("locale", ["C", "C.UTF-8"])
+def test_it_accepts_exactly_what_the_installers_own_check_accepts(locale):
+    """Real execution: the installer's own test, run by bash on each candidate.
+    The local check exists to refuse BEFORE ssh what the remote would refuse
+    after it; it must not let through what the installer then rejects."""
+    pattern = _installer_pattern()
+    assert pattern == r"^[0-9]+\.[0-9]+\.[0-9]+$"
+
+    def bash_accepts(value: str) -> bool:
+        proc = subprocess.run(
+            [BASH, "-c", f'[[ "$1" =~ {pattern} ]]', "bash", value],
+            env={"PATH": "/usr/bin:/bin", "LC_ALL": locale},
+        )
+        assert proc.returncode in (0, 1)
+        return proc.returncode == 0
+
+    def python_accepts(value: str) -> bool:
+        got, _ = _resolve(value)
+        return got == value
+
+    verdicts = {v: (python_accepts(v), bash_accepts(v)) for v in CANDIDATES}
+
+    assert verdicts == {
+        v: (ok, ok) for v, ok in zip(CANDIDATES, [True] * 3 + [False] * 7, strict=True)
+    }
