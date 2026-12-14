@@ -139,7 +139,7 @@ def build_router(deps: BrokerDeps) -> APIRouter:
             promoted = _promote_launched(
                 session,
                 hb.host,
-                {int(k) for k, pids in (hb.in_flight_pids or {}).items() if pids and k.isdigit()},
+                {job_id for job_id, pids in (hb.in_flight_pids or {}).items() if pids},
             )
             if hb.in_flight_job_ids is not None:
                 (

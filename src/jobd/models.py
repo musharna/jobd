@@ -388,7 +388,10 @@ class WorkerHeartbeat(BaseModel):
     # Issue #7 (per-job PID inventory): {job_id: [pids]} — each job's
     # top-level pid plus its live scope-cgroup pids. Feeds /gpu-holders'
     # known/job_id/worker attribution. None = old worker that doesn't report.
-    in_flight_pids: dict[str, list[Int64]] | None = None
+    # JSON keys are strings; typed as the job ids they are, so one that is not
+    # (a word, "²", 2**63) is refused here rather than stored and then failing
+    # int() in the reconcile or in /gpu-holders.
+    in_flight_pids: dict[Int64, list[Int64]] | None = None
     # Improvement audit 2026-07-12: the worker's own `jobd.__version__`. Workers
     # are upgraded host-by-host over SSH, so the fleet routinely runs mixed
     # versions — and until now the broker had no way to know: a worker running

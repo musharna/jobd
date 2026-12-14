@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import threading
 
+import pytest
 from fastapi.testclient import TestClient
 
 import jobd.worker.job_worker as job_worker
@@ -216,3 +217,24 @@ def test_gpu_holders_unknown_without_any_inventory(client, monkeypatch):
     rows = client.get("/gpu-holders").json()
     assert rows[0]["known"] is False
     assert rows[0]["job_id"] is None
+
+
+@pytest.mark.parametrize("key", ["abc", "²", "9" * 30], ids=["word", "superscript", "past-int64"])
+def test_an_inventory_key_that_is_not_a_job_id_is_refused_and_holders_still_answer(
+    client, monkeypatch, key
+):
+    # The keys are job ids. Typed as free strings, "²" passed the heartbeat's
+    # isdigit() filter into int() and "999..." into a 64-bit query (both 500),
+    # and "abc" was skipped there but stored, so every later GET /gpu-holders
+    # died on int("abc") (found by tests/property/test_entrypoint_fuzz.py).
+    _fake_probe(monkeypatch, [555])
+    _hb(client, "gpubox", in_flight_pids={"41": [555]})
+    body = {"host": "gpubox", "free_vram_gb": 0, "unregistered_vram_gb": 0, "free_ram_gb": 8,
+            "idle_cpus": 4, "in_flight_pids": {key: [555]}}  # fmt: skip
+    r = client.post("/heartbeat", json=body)
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"][0]["loc"][:2] == ["body", "in_flight_pids"]
+    # The refused report changed nothing: the last good inventory still answers.
+    r = client.get("/gpu-holders")
+    assert r.status_code == 200, r.text
+    assert [(h["pid"], h["job_id"], h["worker"]) for h in r.json()] == [(555, 41, "gpubox")]
