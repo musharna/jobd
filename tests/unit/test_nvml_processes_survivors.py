@@ -123,6 +123,9 @@ def test_no_device_count_is_logged_and_gives_nothing(nvml, caplog):
     assert gpu_holder_probe._nvml_processes() == []
     assert fake.calls == [("init",), ("count",)]
     assert _logged(caplog) == [("WARNING", "nvmlDeviceGetCount failed: count broke")]
+    # Positive control: the same probe with a working NVML reads the device.
+    nvml(_FakeNvml([[_proc(1, MIB)]]))
+    assert gpu_holder_probe._nvml_processes() == [(1, 0, 1)]
 
 
 def test_an_nvml_that_will_not_start_is_a_debug_line_and_nothing(nvml, caplog):
@@ -131,15 +134,21 @@ def test_an_nvml_that_will_not_start_is_a_debug_line_and_nothing(nvml, caplog):
     assert gpu_holder_probe._nvml_processes() == []
     assert fake.calls == [("init",)]
     assert _logged(caplog) == [("DEBUG", "nvml unavailable: no driver")]
+    # Positive control: the same probe with a working NVML reads the device.
+    nvml(_FakeNvml([[_proc(1, MIB)]]))
+    assert gpu_holder_probe._nvml_processes() == [(1, 0, 1)]
 
 
-def test_no_pynvml_installed_is_a_debug_line_and_nothing(monkeypatch, caplog):
+def test_no_pynvml_installed_is_a_debug_line_and_nothing(monkeypatch, caplog, nvml):
     caplog.set_level(logging.DEBUG, logger=LOGGER)
     monkeypatch.setitem(sys.modules, "pynvml", None)  # what a missing install looks like
     assert gpu_holder_probe._nvml_processes() == []
     [(level, message)] = _logged(caplog)
     assert level == "DEBUG"
     assert message.startswith("nvml unavailable: import of pynvml halted")
+    # Positive control: the same probe with a working NVML reads the device.
+    nvml(_FakeNvml([[_proc(1, MIB)]]))
+    assert gpu_holder_probe._nvml_processes() == [(1, 0, 1)]
 
 
 def test_the_device_nodes_are_the_dev_nvidia_glob_sorted(monkeypatch):
