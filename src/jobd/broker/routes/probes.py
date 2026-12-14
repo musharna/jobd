@@ -15,6 +15,7 @@ from sqlalchemy import text
 
 from jobd import __version__
 from jobd.broker.context import BrokerDeps
+from jobd.broker.routes.strict import StrictJSONRoute
 
 log = logging.getLogger("jobd")
 
@@ -25,7 +26,7 @@ _NOT_READY_REASON = "database_unavailable"
 
 
 def build_router(deps: BrokerDeps) -> APIRouter:
-    router = APIRouter()
+    router = APIRouter(route_class=StrictJSONRoute)
     SessionLocal = deps.session_local
 
     @router.get("/health")

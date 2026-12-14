@@ -22,6 +22,7 @@ from jobd.broker.constants import _LONGPOLL_RECHECK_S
 from jobd.broker.context import BrokerDeps
 from jobd.broker.events import _emit_event
 from jobd.broker.jobinfo import _to_info
+from jobd.broker.routes.strict import StrictJSONRoute
 from jobd.broker.state import (
     _deps_satisfied_bulk,
     _emit_cascade_cancellations,
@@ -41,7 +42,7 @@ from jobd.models import (
 
 
 def build_router(deps: BrokerDeps) -> APIRouter:
-    router = APIRouter()
+    router = APIRouter(route_class=StrictJSONRoute)
     SessionLocal = deps.session_local
     logs_dir = deps.logs_dir
     state = deps.state

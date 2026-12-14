@@ -32,6 +32,7 @@ from jobd.broker.context import BrokerDeps
 from jobd.broker.events import _emit_event
 from jobd.broker.jobinfo import _build_eta_ctx, _to_info, presentable_warning_clause
 from jobd.broker.joblog import job_log_path
+from jobd.broker.routes.strict import StrictJSONRoute
 from jobd.broker.scheduling import _build_snapshots
 from jobd.broker.state import (
     _arm_cancel_signal,
@@ -65,7 +66,7 @@ log = logging.getLogger("jobd")
 
 
 def build_router(deps: BrokerDeps) -> APIRouter:
-    router = APIRouter()
+    router = APIRouter(route_class=StrictJSONRoute)
     SessionLocal = deps.session_local
     logs_dir = deps.logs_dir
     state = deps.state

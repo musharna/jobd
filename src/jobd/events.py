@@ -29,6 +29,8 @@ from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
+from jobd import strict_json
+
 EVENTS_FILENAME = "events.jsonl"
 ROTATED_FILENAME = "events.jsonl.1"
 DEFAULT_MAX_BYTES = 50 * 1024 * 1024  # 50 MB
@@ -132,7 +134,8 @@ def read_events(
     predicate). When ``cutoff`` is set, stops at the first row strictly older
     than it — safe because events are append-ordered by the broker's
     server-side ts. Rows with unparseable/missing ts under a cutoff are skipped
-    and never used as the stop signal. Malformed JSON lines are skipped.
+    and never used as the stop signal. Malformed JSON lines, NaN and Infinity
+    included (jobd.strict_json), are skipped.
 
     Equivalent to the prior full-scan ``out[-limit:]`` for a single file, plus
     it merges the rotated backup so history that crossed a rotation isn't lost.
@@ -148,7 +151,10 @@ def read_events(
             if not raw:
                 continue
             try:
-                row = json.loads(raw)
+                # Strict: a line holding NaN or Infinity (written before the
+                # broker refused them at ingest) parses in Python but cannot be
+                # sent back as JSON, so it is skipped like any malformed line.
+                row = strict_json.decode_str(raw)
             except json.JSONDecodeError:
                 continue
             if cutoff is not None:

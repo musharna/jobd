@@ -13,12 +13,13 @@ from fastapi import APIRouter, Response
 from jobd import events as _events
 from jobd.broker.context import BrokerDeps
 from jobd.broker.events import _emit_event, _parse_since
+from jobd.broker.routes.strict import StrictJSONRoute
 from jobd.config import canonical_project_name
 from jobd.models import EventIngest, Int64
 
 
 def build_router(deps: BrokerDeps) -> APIRouter:
-    router = APIRouter()
+    router = APIRouter(route_class=StrictJSONRoute)
     logs_dir = deps.logs_dir
     state = deps.state
 
