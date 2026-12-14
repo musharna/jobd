@@ -34,10 +34,12 @@ AUTO = ["python3", "python3.11", "cuda"]
 def host(monkeypatch, tmp_path):
     """Set the host's answers; returns a function that runs `detect()` on them.
 
-    The config file is `tmp_path/worker.yaml`, absent unless `config` is given.
+    The config file is `tmp_path/worker.yaml`, named only when `config` is given
+    (a named file that is missing is refused, so "no config" names none, and
+    HOME is an empty directory, so there is no default file either).
     """
     cfg = tmp_path / "worker.yaml"
-    monkeypatch.setenv("JOBD_WORKER_CONFIG", str(cfg))
+    monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
     monkeypatch.delenv("JOBD_WORKER_TAGS", raising=False)
 
     def run(machine="x86_64", system="Linux", gpu=False, auto=AUTO, env=None, config=None):
@@ -52,9 +54,10 @@ def host(monkeypatch, tmp_path):
         else:
             monkeypatch.setenv("JOBD_WORKER_TAGS", env)
         if config is None:
-            cfg.unlink(missing_ok=True)
+            monkeypatch.delenv("JOBD_WORKER_CONFIG", raising=False)
         else:
             cfg.write_text(config)
+            monkeypatch.setenv("JOBD_WORKER_CONFIG", str(cfg))
         return caps.detect()
 
     return run
@@ -135,14 +138,8 @@ def test_every_config_key_replaces_its_detected_value(host):
         ("tags: [only]\n", Capabilities("x86_64", "linux", True, ["only"])),
         # a key spelled otherwise is not that key
         ("ARCH: arm64\nOS: darwin\nGPU: false\nTAGS: [x]\n", None),
-        # tags that are not a list are ignored, not iterated
-        ("tags: cuda\n", None),
-        ("tags: {a: 1}\n", None),
-        # a document that is not a mapping is no overrides
-        ("- arch: arm64\n", None),
-        ("just a string\n", None),
     ],
-    ids=["arch", "os", "gpu", "tags", "uppercase-keys", "tags-str", "tags-map", "list", "str"],
+    ids=["arch", "os", "gpu", "tags", "uppercase-keys"],
 )
 def test_each_config_key_alone_leaves_the_others_detected(host, config, expected):
     """None as expected means: exactly what detection alone gives, the control."""
@@ -155,7 +152,8 @@ def test_real_platform_names_this_host(monkeypatch, tmp_path):
     """No stand-in for `platform`: arch and os come from the real interpreter and
     are checked against `os.uname()` and `sys.platform`. The GPU probe and the
     tools stay stand-ins (they are the machine's, not the test's)."""
-    monkeypatch.setenv("JOBD_WORKER_CONFIG", str(tmp_path / "absent.yaml"))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("JOBD_WORKER_CONFIG", raising=False)
     monkeypatch.delenv("JOBD_WORKER_TAGS", raising=False)
     monkeypatch.setattr(caps, "_has_nvidia", lambda: False)
     monkeypatch.setattr(caps, "_auto_tags", lambda: ["probe"])

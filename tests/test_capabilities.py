@@ -14,9 +14,11 @@ def _no_host_worker_config(tmp_path, monkeypatch):
     """detect() reads ~/.config/jobd/worker.yaml when JOBD_WORKER_CONFIG is unset,
     so a real worker config on the machine running the tests (e.g. `gpu: false`
     on a host held off GPU work) overrode the mocked detection and failed five
-    of these tests. Point the default at a file that does not exist; tests that
-    exercise a config set JOBD_WORKER_CONFIG themselves, which wins."""
-    monkeypatch.setenv("JOBD_WORKER_CONFIG", str(tmp_path / "absent-worker.yaml"))
+    of these tests. Point HOME at an empty directory, so there is no default
+    file; tests that exercise a config set JOBD_WORKER_CONFIG themselves. (A
+    NAMED file that is missing is refused, so it cannot stand for "none".)"""
+    monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
+    monkeypatch.delenv("JOBD_WORKER_CONFIG", raising=False)
     monkeypatch.delenv("JOBD_WORKER_TAGS", raising=False)
 
 
@@ -171,7 +173,10 @@ def test_on_battery_no_battery_dir(tmp_path, monkeypatch):
 # --- Malformed YAML test (Fix 2) ---
 
 
-def test_malformed_yaml_does_not_crash(tmp_path, monkeypatch):
+def test_malformed_yaml_is_refused_not_ignored(tmp_path, monkeypatch):
+    """It used to fall back to auto-detect, dropping every key in the file."""
+    from jobd.worker.capabilities import WorkerConfigError
+
     cfg = tmp_path / "worker.yaml"
     cfg.write_text("arch: [unclosed list\nnot valid yaml:\n  - :")
     monkeypatch.setenv("JOBD_WORKER_CONFIG", str(cfg))
@@ -181,9 +186,9 @@ def test_malformed_yaml_does_not_crash(tmp_path, monkeypatch):
         patch("jobd.worker.capabilities.shutil.which", return_value=None),
         patch("jobd.worker.capabilities._has_nvidia", return_value=False),
         patch("jobd.worker.capabilities._wsl", return_value=False),
+        pytest.raises(WorkerConfigError, match="cannot be read: ParserError"),
     ):
-        c = detect()
-    assert c.arch == "x86_64"  # fell back to auto-detect, no crash
+        detect()
 
 
 def test_on_battery_multi_battery_discharging_found_second(tmp_path, monkeypatch):
@@ -199,8 +204,10 @@ def test_on_battery_multi_battery_discharging_found_second(tmp_path, monkeypatch
     assert caps_mod._on_battery() is True
 
 
-def test_binary_config_file_does_not_crash(tmp_path, monkeypatch):
-    """Non-UTF-8 bytes in worker.yaml fall back to auto-detect."""
+def test_binary_config_file_is_refused_not_ignored(tmp_path, monkeypatch):
+    """Non-UTF-8 bytes in worker.yaml are refused; they used to fall back to auto-detect."""
+    from jobd.worker.capabilities import WorkerConfigError
+
     cfg = tmp_path / "worker.yaml"
     cfg.write_bytes(b"\xff\xfe\x00\x01\x02\x03\xc3\x28")  # invalid UTF-8
     monkeypatch.setenv("JOBD_WORKER_CONFIG", str(cfg))
@@ -210,9 +217,9 @@ def test_binary_config_file_does_not_crash(tmp_path, monkeypatch):
         patch("jobd.worker.capabilities.shutil.which", return_value=None),
         patch("jobd.worker.capabilities._has_nvidia", return_value=False),
         patch("jobd.worker.capabilities._wsl", return_value=False),
+        pytest.raises(WorkerConfigError, match="cannot be read: UnicodeDecodeError"),
     ):
-        c = detect()
-    assert c.arch == "x86_64"
+        detect()
 
 
 def test_has_nvidia_detects_wsl_stub_path():

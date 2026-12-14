@@ -176,14 +176,46 @@ def _config_path() -> Path | None:
     return default if default.exists() else None
 
 
+class WorkerConfigError(ValueError):
+    """worker.yaml exists (or was named) but cannot be used as written."""
+
+
 def _load_config_overrides() -> dict:
+    """The overrides in worker.yaml: {} when there is no file or it is empty.
+
+    A file that is named but missing, unreadable, not UTF-8, not YAML, or not a
+    mapping raises WorkerConfigError. It used to read as no overrides, so a typo
+    in the file silently dropped every key in it, `gpu: false` included: a host
+    held off GPU work went on advertising its GPU and took GPU jobs.
+    """
     p = _config_path()
     if p is None:
         return {}
+    source = "JOBD_WORKER_CONFIG" if os.environ.get("JOBD_WORKER_CONFIG") else "default path"
     try:
-        return yaml.safe_load(p.read_text()) or {}
-    except (OSError, yaml.YAMLError, ValueError):
+        data = yaml.safe_load(p.read_text())
+    except (OSError, yaml.YAMLError, ValueError) as e:
+        raise WorkerConfigError(
+            f"worker config {str(p)!r} ({source}) cannot be read: {type(e).__name__}: {e}"
+        ) from e
+    if data is None:
         return {}
+    if not isinstance(data, dict):
+        raise WorkerConfigError(
+            f"worker config {str(p)!r} must be a mapping of keys (arch, os, gpu, tags), "
+            f"got a {type(data).__name__}: {data!r}"
+        )
+    if "tags" in data and not isinstance(data["tags"], list):
+        raise WorkerConfigError(
+            f"worker config {str(p)!r}: tags must be a list, e.g. [cuda, always-on], "
+            f"got {data['tags']!r}"
+        )
+    # bool("false") is True: a quoted `gpu: "false"` would turn the opt-out on its head.
+    if "gpu" in data and data["gpu"] not in (True, False):
+        raise WorkerConfigError(
+            f"worker config {str(p)!r}: gpu must be true or false, got {data['gpu']!r}"
+        )
+    return data
 
 
 def detect() -> Capabilities:
@@ -203,14 +235,13 @@ def detect() -> Capabilities:
 
     # config-file overrides (arch, os, gpu, tags — replaces if provided)
     ov = _load_config_overrides()
-    if isinstance(ov, dict):
-        if "arch" in ov:
-            arch = str(ov["arch"])
-        if "os" in ov:
-            system = str(ov["os"])
-        if "gpu" in ov:
-            gpu = bool(ov["gpu"])
-        if "tags" in ov and isinstance(ov["tags"], list):
-            tags = [str(t) for t in ov["tags"]]
+    if "arch" in ov:
+        arch = str(ov["arch"])
+    if "os" in ov:
+        system = str(ov["os"])
+    if "gpu" in ov:
+        gpu = bool(ov["gpu"])
+    if "tags" in ov:
+        tags = [str(t) for t in ov["tags"]]
 
     return Capabilities(arch=arch, os=system, gpu=gpu, tags=tags)
