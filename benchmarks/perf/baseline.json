@@ -10,10 +10,12 @@
      "GET /events": 1
     },
     "py_calls": {
+     "jobd/auth.py:BearerTokenMiddleware.dispatch": 1,
      "jobd/auth.py:TailnetACLMiddleware.dispatch": 1,
      "jobd/auth.py:_acl_disabled": 1,
-     "jobd/auth.py:_check_token": 1,
-     "jobd/auth.py:_token_required": 1,
+     "jobd/auth.py:_acl_exempt": 1,
+     "jobd/auth.py:_check_token": 2,
+     "jobd/auth.py:_token_required": 2,
      "jobd/auth.py:require_token": 1,
      "jobd/broker/routes/events.py:build_router.<locals>.get_events": 1,
      "jobd/broker/routes/events.py:build_router.<locals>.get_events.<locals>._match": 132,
@@ -24,7 +26,7 @@
    },
    "http": 1,
    "matcher_calls": 0,
-   "py_calls": 140,
+   "py_calls": 144,
    "sql": 0,
    "witness": {
     "kinds": "d563e4599d9ca682",
@@ -38,10 +40,12 @@
      "POST /heartbeat": 1
     },
     "py_calls": {
+     "jobd/auth.py:BearerTokenMiddleware.dispatch": 2,
      "jobd/auth.py:TailnetACLMiddleware.dispatch": 2,
      "jobd/auth.py:_acl_disabled": 2,
-     "jobd/auth.py:_check_token": 2,
-     "jobd/auth.py:_token_required": 2,
+     "jobd/auth.py:_acl_exempt": 2,
+     "jobd/auth.py:_check_token": 4,
+     "jobd/auth.py:_token_required": 4,
      "jobd/auth.py:require_token": 2,
      "jobd/broker/adopt.py:adopted_jobs_for_host": 1,
      "jobd/broker/routes/workers.py:build_router.<locals>.heartbeat": 1,
@@ -58,7 +62,7 @@
    },
    "http": 2,
    "matcher_calls": 0,
-   "py_calls": 22,
+   "py_calls": 30,
    "sql": 4,
    "witness": {
     "host": "charlie",
@@ -71,10 +75,12 @@
      "GET /jobs/{id}/output": 1
     },
     "py_calls": {
+     "jobd/auth.py:BearerTokenMiddleware.dispatch": 1,
      "jobd/auth.py:TailnetACLMiddleware.dispatch": 1,
      "jobd/auth.py:_acl_disabled": 1,
-     "jobd/auth.py:_check_token": 1,
-     "jobd/auth.py:_token_required": 1,
+     "jobd/auth.py:_acl_exempt": 1,
+     "jobd/auth.py:_check_token": 2,
+     "jobd/auth.py:_token_required": 2,
      "jobd/auth.py:require_token": 1,
      "jobd/broker/joblog.py:job_log_path": 1,
      "jobd/broker/routes/jobs.py:build_router.<locals>.get_output": 1
@@ -85,7 +91,7 @@
    },
    "http": 1,
    "matcher_calls": 0,
-   "py_calls": 7,
+   "py_calls": 11,
    "sql": 1,
    "witness": {
     "size": 114,
@@ -98,10 +104,12 @@
      "GET /jobs/{id}": 1
     },
     "py_calls": {
+     "jobd/auth.py:BearerTokenMiddleware.dispatch": 1,
      "jobd/auth.py:TailnetACLMiddleware.dispatch": 1,
      "jobd/auth.py:_acl_disabled": 1,
-     "jobd/auth.py:_check_token": 1,
-     "jobd/auth.py:_token_required": 1,
+     "jobd/auth.py:_acl_exempt": 1,
+     "jobd/auth.py:_check_token": 2,
+     "jobd/auth.py:_token_required": 2,
      "jobd/auth.py:require_token": 1,
      "jobd/broker/jobinfo.py:_build_eta_ctx": 1,
      "jobd/broker/jobinfo.py:_presentable_warning": 1,
@@ -118,7 +126,7 @@
    },
    "http": 1,
    "matcher_calls": 0,
-   "py_calls": 19,
+   "py_calls": 23,
    "sql": 3,
    "witness": {
     "exit": 0,
@@ -133,10 +141,12 @@
      "GET /jobs": 1
     },
     "py_calls": {
+     "jobd/auth.py:BearerTokenMiddleware.dispatch": 1,
      "jobd/auth.py:TailnetACLMiddleware.dispatch": 1,
      "jobd/auth.py:_acl_disabled": 1,
-     "jobd/auth.py:_check_token": 1,
-     "jobd/auth.py:_token_required": 1,
+     "jobd/auth.py:_acl_exempt": 1,
+     "jobd/auth.py:_check_token": 2,
+     "jobd/auth.py:_token_required": 2,
      "jobd/auth.py:require_token": 1,
      "jobd/broker/jobinfo.py:_build_eta_ctx": 1,
      "jobd/broker/jobinfo.py:_presentable_warning": 2,
@@ -154,7 +164,7 @@
    },
    "http": 1,
    "matcher_calls": 0,
-   "py_calls": 31,
+   "py_calls": 35,
    "sql": 4,
    "witness": {
     "ids": [
@@ -169,10 +179,12 @@
      "GET /jobs": 1
     },
     "py_calls": {
+     "jobd/auth.py:BearerTokenMiddleware.dispatch": 1,
      "jobd/auth.py:TailnetACLMiddleware.dispatch": 1,
      "jobd/auth.py:_acl_disabled": 1,
-     "jobd/auth.py:_check_token": 1,
-     "jobd/auth.py:_token_required": 1,
+     "jobd/auth.py:_acl_exempt": 1,
+     "jobd/auth.py:_check_token": 2,
+     "jobd/auth.py:_token_required": 2,
      "jobd/auth.py:require_token": 1,
      "jobd/broker/jobinfo.py:_build_eta_ctx": 1,
      "jobd/broker/jobinfo.py:_populate_eta": 12,
@@ -198,7 +210,7 @@
    },
    "http": 1,
    "matcher_calls": 0,
-   "py_calls": 804,
+   "py_calls": 808,
    "sql": 6,
    "witness": {
     "ids": "4077514da5d5d808",
@@ -212,10 +224,12 @@
     },
     "py_calls": {
      "jobd/app.py:build_app.<locals>._wake_dispatchers": 1,
+     "jobd/auth.py:BearerTokenMiddleware.dispatch": 1,
      "jobd/auth.py:TailnetACLMiddleware.dispatch": 1,
      "jobd/auth.py:_acl_disabled": 1,
-     "jobd/auth.py:_check_token": 1,
-     "jobd/auth.py:_token_required": 1,
+     "jobd/auth.py:_acl_exempt": 1,
+     "jobd/auth.py:_check_token": 2,
+     "jobd/auth.py:_token_required": 2,
      "jobd/auth.py:require_token": 1,
      "jobd/broker/events.py:_emit_event": 1,
      "jobd/broker/jobinfo.py:_build_eta_ctx": 1,
@@ -272,7 +286,7 @@
    },
    "http": 1,
    "matcher_calls": 53,
-   "py_calls": 98,
+   "py_calls": 102,
    "sql": 7,
    "witness": {
     "id": 41,
@@ -286,10 +300,12 @@
      "POST /submit": 1
     },
     "py_calls": {
+     "jobd/auth.py:BearerTokenMiddleware.dispatch": 1,
      "jobd/auth.py:TailnetACLMiddleware.dispatch": 1,
      "jobd/auth.py:_acl_disabled": 1,
-     "jobd/auth.py:_check_token": 1,
-     "jobd/auth.py:_token_required": 1,
+     "jobd/auth.py:_acl_exempt": 1,
+     "jobd/auth.py:_check_token": 2,
+     "jobd/auth.py:_token_required": 2,
      "jobd/auth.py:require_token": 1,
      "jobd/broker/routes/jobs.py:build_router.<locals>.submit": 1,
      "jobd/broker/scheduling.py:_build_snapshots": 2,
@@ -328,7 +344,7 @@
    },
    "http": 1,
    "matcher_calls": 66,
-   "py_calls": 84,
+   "py_calls": 88,
    "sql": 3,
    "witness": {
     "state": "dry-run",
@@ -344,10 +360,12 @@
      "GET /workers": 1
     },
     "py_calls": {
+     "jobd/auth.py:BearerTokenMiddleware.dispatch": 1,
      "jobd/auth.py:TailnetACLMiddleware.dispatch": 1,
      "jobd/auth.py:_acl_disabled": 1,
-     "jobd/auth.py:_check_token": 1,
-     "jobd/auth.py:_token_required": 1,
+     "jobd/auth.py:_acl_exempt": 1,
+     "jobd/auth.py:_check_token": 2,
+     "jobd/auth.py:_token_required": 2,
      "jobd/auth.py:require_token": 1,
      "jobd/broker/routes/workers.py:build_router.<locals>.list_workers": 1,
      "jobd/models.py:WorkerInfo._ser_dt": 4,
@@ -359,7 +377,7 @@
    },
    "http": 1,
    "matcher_calls": 0,
-   "py_calls": 14,
+   "py_calls": 18,
    "sql": 1,
    "witness": [
     [
@@ -390,10 +408,12 @@
      "GET /events": 1
     },
     "py_calls": {
+     "jobd/auth.py:BearerTokenMiddleware.dispatch": 1,
      "jobd/auth.py:TailnetACLMiddleware.dispatch": 1,
      "jobd/auth.py:_acl_disabled": 1,
-     "jobd/auth.py:_check_token": 1,
-     "jobd/auth.py:_token_required": 1,
+     "jobd/auth.py:_acl_exempt": 1,
+     "jobd/auth.py:_check_token": 2,
+     "jobd/auth.py:_token_required": 2,
      "jobd/auth.py:require_token": 1,
      "jobd/broker/routes/events.py:build_router.<locals>.get_events": 1,
      "jobd/broker/routes/events.py:build_router.<locals>.get_events.<locals>._match": 132,
@@ -418,7 +438,7 @@
    },
    "http": 1,
    "matcher_calls": 0,
-   "py_calls": 155,
+   "py_calls": 159,
    "sql": 0,
    "witness": {
     "kinds": [
@@ -435,10 +455,12 @@
      "GET /jobs": 3
     },
     "py_calls": {
+     "jobd/auth.py:BearerTokenMiddleware.dispatch": 3,
      "jobd/auth.py:TailnetACLMiddleware.dispatch": 3,
      "jobd/auth.py:_acl_disabled": 3,
-     "jobd/auth.py:_check_token": 3,
-     "jobd/auth.py:_token_required": 3,
+     "jobd/auth.py:_acl_exempt": 3,
+     "jobd/auth.py:_check_token": 6,
+     "jobd/auth.py:_token_required": 6,
      "jobd/auth.py:require_token": 3,
      "jobd/broker/jobinfo.py:_build_eta_ctx": 3,
      "jobd/broker/jobinfo.py:_populate_eta": 12,
@@ -483,7 +505,7 @@
    },
    "http": 3,
    "matcher_calls": 0,
-   "py_calls": 581,
+   "py_calls": 593,
    "sql": 14,
    "witness": {
     "counts": {
@@ -513,10 +535,12 @@
      "GET /jobs": 1
     },
     "py_calls": {
+     "jobd/auth.py:BearerTokenMiddleware.dispatch": 1,
      "jobd/auth.py:TailnetACLMiddleware.dispatch": 1,
      "jobd/auth.py:_acl_disabled": 1,
-     "jobd/auth.py:_check_token": 1,
-     "jobd/auth.py:_token_required": 1,
+     "jobd/auth.py:_acl_exempt": 1,
+     "jobd/auth.py:_check_token": 2,
+     "jobd/auth.py:_token_required": 2,
      "jobd/auth.py:require_token": 1,
      "jobd/broker/jobinfo.py:_build_eta_ctx": 1,
      "jobd/broker/jobinfo.py:_presentable_warning": 2,
@@ -553,7 +577,7 @@
    },
    "http": 1,
    "matcher_calls": 0,
-   "py_calls": 56,
+   "py_calls": 60,
    "sql": 4,
    "witness": {
     "counts": {
@@ -571,10 +595,12 @@
      "GET /jobs/{id}/output": 1
     },
     "py_calls": {
+     "jobd/auth.py:BearerTokenMiddleware.dispatch": 1,
      "jobd/auth.py:TailnetACLMiddleware.dispatch": 1,
      "jobd/auth.py:_acl_disabled": 1,
-     "jobd/auth.py:_check_token": 1,
-     "jobd/auth.py:_token_required": 1,
+     "jobd/auth.py:_acl_exempt": 1,
+     "jobd/auth.py:_check_token": 2,
+     "jobd/auth.py:_token_required": 2,
      "jobd/auth.py:require_token": 1,
      "jobd/broker/joblog.py:job_log_path": 1,
      "jobd/broker/routes/jobs.py:build_router.<locals>.get_output": 1,
@@ -599,7 +625,7 @@
    },
    "http": 1,
    "matcher_calls": 0,
-   "py_calls": 22,
+   "py_calls": 26,
    "sql": 1,
    "witness": {
     "size": 114,
@@ -612,10 +638,12 @@
      "GET /jobs/{id}": 1
     },
     "py_calls": {
+     "jobd/auth.py:BearerTokenMiddleware.dispatch": 1,
      "jobd/auth.py:TailnetACLMiddleware.dispatch": 1,
      "jobd/auth.py:_acl_disabled": 1,
-     "jobd/auth.py:_check_token": 1,
-     "jobd/auth.py:_token_required": 1,
+     "jobd/auth.py:_acl_exempt": 1,
+     "jobd/auth.py:_check_token": 2,
+     "jobd/auth.py:_token_required": 2,
      "jobd/auth.py:require_token": 1,
      "jobd/broker/jobinfo.py:_build_eta_ctx": 1,
      "jobd/broker/jobinfo.py:_presentable_warning": 1,
@@ -649,7 +677,7 @@
    },
    "http": 1,
    "matcher_calls": 0,
-   "py_calls": 38,
+   "py_calls": 42,
    "sql": 3,
    "witness": {
     "host": "charlie",
@@ -664,10 +692,12 @@
     },
     "py_calls": {
      "jobd/app.py:build_app.<locals>._wake_dispatchers": 1,
+     "jobd/auth.py:BearerTokenMiddleware.dispatch": 1,
      "jobd/auth.py:TailnetACLMiddleware.dispatch": 1,
      "jobd/auth.py:_acl_disabled": 1,
-     "jobd/auth.py:_check_token": 1,
-     "jobd/auth.py:_token_required": 1,
+     "jobd/auth.py:_acl_exempt": 1,
+     "jobd/auth.py:_check_token": 2,
+     "jobd/auth.py:_token_required": 2,
      "jobd/auth.py:require_token": 1,
      "jobd/broker/events.py:_emit_event": 1,
      "jobd/broker/jobinfo.py:_build_eta_ctx": 1,
@@ -739,7 +769,7 @@
    },
    "http": 1,
    "matcher_calls": 25,
-   "py_calls": 90,
+   "py_calls": 94,
    "sql": 7,
    "witness": {
     "job_id": 41,
@@ -752,10 +782,12 @@
      "POST /submit": 1
     },
     "py_calls": {
+     "jobd/auth.py:BearerTokenMiddleware.dispatch": 1,
      "jobd/auth.py:TailnetACLMiddleware.dispatch": 1,
      "jobd/auth.py:_acl_disabled": 1,
-     "jobd/auth.py:_check_token": 1,
-     "jobd/auth.py:_token_required": 1,
+     "jobd/auth.py:_acl_exempt": 1,
+     "jobd/auth.py:_check_token": 2,
+     "jobd/auth.py:_token_required": 2,
      "jobd/auth.py:require_token": 1,
      "jobd/broker/routes/jobs.py:build_router.<locals>.submit": 1,
      "jobd/broker/scheduling.py:_build_snapshots": 2,
@@ -810,7 +842,7 @@
    },
    "http": 1,
    "matcher_calls": 66,
-   "py_calls": 101,
+   "py_calls": 105,
    "sql": 3,
    "witness": {
     "state": "dry-run",
@@ -826,10 +858,12 @@
      "GET /workers": 1
     },
     "py_calls": {
+     "jobd/auth.py:BearerTokenMiddleware.dispatch": 1,
      "jobd/auth.py:TailnetACLMiddleware.dispatch": 1,
      "jobd/auth.py:_acl_disabled": 1,
-     "jobd/auth.py:_check_token": 1,
-     "jobd/auth.py:_token_required": 1,
+     "jobd/auth.py:_acl_exempt": 1,
+     "jobd/auth.py:_check_token": 2,
+     "jobd/auth.py:_token_required": 2,
      "jobd/auth.py:require_token": 1,
      "jobd/broker/routes/workers.py:build_router.<locals>.list_workers": 1,
      "jobd/client.py:JobdClient.__init__": 1,
@@ -856,7 +890,7 @@
    },
    "http": 1,
    "matcher_calls": 0,
-   "py_calls": 30,
+   "py_calls": 34,
    "sql": 1,
    "witness": {
     "health": "healthy",
@@ -874,10 +908,12 @@
      "POST /next-job": 4
     },
     "py_calls": {
+     "jobd/auth.py:BearerTokenMiddleware.dispatch": 4,
      "jobd/auth.py:TailnetACLMiddleware.dispatch": 4,
      "jobd/auth.py:_acl_disabled": 4,
-     "jobd/auth.py:_check_token": 4,
-     "jobd/auth.py:_token_required": 4,
+     "jobd/auth.py:_acl_exempt": 4,
+     "jobd/auth.py:_check_token": 8,
+     "jobd/auth.py:_token_required": 8,
      "jobd/auth.py:require_token": 4,
      "jobd/broker/adopt.py:adoption_fills_host": 4,
      "jobd/broker/events.py:_emit_event": 4,
@@ -912,7 +948,7 @@
    },
    "http": 4,
    "matcher_calls": 101,
-   "py_calls": 295,
+   "py_calls": 311,
    "sql": 20,
    "witness": [
     [
