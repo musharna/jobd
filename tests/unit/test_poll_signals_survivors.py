@@ -67,6 +67,15 @@ START = 1000.0
 WALL_MSG = "job %s: max_wall_s=%ss exceeded, killing"
 FIRST_MSG = "job %s: no output within first_output_timeout_s=%ss of start, killing"
 IDLE_MSG = "job %s: no output for %.0fs (idle_timeout_s=%s), killing"
+UNANSWERED_MSG = (
+    "job %s: GET /signal got no answer (%s); polling on, and a cancel "
+    "or preempt waits until it is answered"
+)
+ANSWERED_AGAIN_MSG = "job %s: GET /signal answered again after %d failed poll(s)"
+UNREADABLE_MSG = (
+    "job %s: GET /signal answered but its reply could not be acted on; "
+    "a pending cancel or preempt may be going unheard"
+)
 
 SIGNAL_GET = (f"/jobs/{JOB_ID}/signal", {"timeout": 5.0})
 # Not 60: a watchdog kill's grace is WATCHDOG_KILL_GRACE_S, a broker signal's
@@ -573,17 +582,33 @@ def test_a_preempt_with_a_checkpoint_grace_of_zero_gets_zero(monkeypatch, record
         "timeout",
     ],
 )
-def test_a_reply_that_is_not_a_200_cancel_or_preempt_is_ignored_and_polling_goes_on(
+def test_a_reply_that_is_not_a_200_cancel_or_preempt_is_not_acted_on_and_polling_goes_on(
     monkeypatch, records, reply
 ):
-    """The next reply is a cancel, and it is honoured: the loop survived."""
+    """The next reply is a cancel, and it is honoured: the loop survived.
+
+    A 200 naming no signal is quiet. A poll that got no answer (no response,
+    or not a 200) is logged as such, and its recovery too; a 200 that cannot
+    be read is logged with its traceback. Both used to be silent."""
     broker = _Broker([reply, _Resp(200, {"signal": "cancel"})])
     run, loop = _run(monkeypatch, broker, [START, START + 2, START + 4])
 
     assert broker.gets == [SIGNAL_GET] * 2
     assert loop.waits == [2.0]
     assert broker.posts == []
-    assert records == []
+    if isinstance(reply, httpx.TransportError) or reply.status_code != 200:
+        failure = repr(reply) if isinstance(reply, Exception) else f"HTTP {reply.status_code}"
+        assert _whole(records) == [
+            (LOGGER, logging.WARNING, UNANSWERED_MSG, (JOB_ID, failure)),
+            (LOGGER, logging.INFO, ANSWERED_AGAIN_MSG, (JOB_ID, 1)),
+        ]
+    elif reply._bad_json or not isinstance(reply._body, dict):
+        assert _whole(records) == [(LOGGER, logging.ERROR, UNREADABLE_MSG, (JOB_ID,))]
+        assert records[0].exc_info is not None
+        expected = json.JSONDecodeError if reply._bad_json else AttributeError
+        assert records[0].exc_info[0] is expected
+    else:
+        assert records == []
     _killed(run, "cancel", None, 60)
 
 

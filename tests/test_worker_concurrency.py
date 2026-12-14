@@ -311,9 +311,18 @@ def test_max_concurrent_jobs_reads_the_env_var(monkeypatch, value, expected):
     assert jw._max_concurrent_jobs() == expected
 
 
-@pytest.mark.parametrize("value", ["0", "-3", "", "  ", "banana", "2.5"])
+@pytest.mark.parametrize("value", ["0", "-3", "", "  "])
 def test_max_concurrent_jobs_never_returns_a_useless_cap(monkeypatch, value):
     """A cap below 1 would wedge the poll loop forever (`live >= max` is true at
-    live=0), so garbage must fall back to a working worker, not a dead one."""
+    live=0), so zero, negative and blank fall back to a working worker."""
     monkeypatch.setenv("JOBD_WORKER_MAX_CONCURRENT_JOBS", value)
     assert jw._max_concurrent_jobs() >= 1
+
+
+@pytest.mark.parametrize("value", ["banana", "2.5"])
+def test_max_concurrent_jobs_refuses_a_value_that_is_not_a_whole_number(monkeypatch, value):
+    """Garbage is refused, naming the variable, and `main` refuses it at
+    start-up; it used to read as 1 without a word."""
+    monkeypatch.setenv("JOBD_WORKER_MAX_CONCURRENT_JOBS", value)
+    with pytest.raises(ValueError, match=f"JOBD_WORKER_MAX_CONCURRENT_JOBS='{value}'"):
+        jw._max_concurrent_jobs()

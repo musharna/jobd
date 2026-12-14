@@ -3,6 +3,8 @@
 import threading
 import time
 
+import pytest
+
 import jobd.worker.job_worker as job_worker
 from jobd.worker.job_worker import (
     _missing_launcher_path,
@@ -1008,13 +1010,14 @@ def test_max_concurrent_jobs_reads_env(monkeypatch):
 
 
 def test_max_concurrent_jobs_floor_is_1(monkeypatch):
-    """Garbage / negative env values fall back to 1, never 0."""
+    """Zero / negative env values fall back to 1, never 0; garbage is refused."""
     monkeypatch.setenv("JOBD_WORKER_MAX_CONCURRENT_JOBS", "0")
     assert job_worker._max_concurrent_jobs() == 1
     monkeypatch.setenv("JOBD_WORKER_MAX_CONCURRENT_JOBS", "-3")
     assert job_worker._max_concurrent_jobs() == 1
     monkeypatch.setenv("JOBD_WORKER_MAX_CONCURRENT_JOBS", "not-a-number")
-    assert job_worker._max_concurrent_jobs() == 1
+    with pytest.raises(ValueError, match="JOBD_WORKER_MAX_CONCURRENT_JOBS='not-a-number'"):
+        job_worker._max_concurrent_jobs()
 
 
 def test_register_in_flight_records_ad():

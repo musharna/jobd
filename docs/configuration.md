@@ -38,6 +38,8 @@ Security-sensitive variables (`JOBD_API_TOKEN`, `JOBD_ALLOW_NO_AUTH`,
 
 ## Worker (`jobd-worker`)
 
+A numeric variable below that is set to something that is not a bare number (`JOBD_WORKER_MAX_WALL_S=4h`) stops the worker at start-up with the variable and its value; unset or blank means the default.
+
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `JOBD_URL` | `http://127.0.0.1:8765` | Broker base URL. |
