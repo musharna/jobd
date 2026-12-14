@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -54,12 +53,51 @@ from jobd.broker.state import (
     _emit_cascade_cancellations,
     _job_requires_idempotent,
     _requeue_or_honor_cancel,
+    orphan_settle_s,
 )
 from jobd.db import Job, Worker
+from jobd.envnum import env_number
 from jobd.matcher import eligible_workers, selectors_only_match
 from jobd.models import TERMINAL_STATES, JobRequires, JobState
 
 log = logging.getLogger("jobd")
+
+
+# The sweep's numeric knobs, read on every pass. Each raises ValueError naming
+# the variable when it is set to something that is not a number: they used to
+# read as their default without a word, so JOBD_JOB_RETENTION_DAYS=30d kept
+# history forever. check_env runs them all once at start-up.
+
+
+def job_retention_days() -> int:
+    return env_number("JOBD_JOB_RETENTION_DAYS", JOB_RETENTION_DAYS_DEFAULT, int)
+
+
+def log_retention_days() -> int:
+    return env_number("JOBD_LOG_RETENTION_DAYS", LOG_RETENTION_DAYS_DEFAULT, int)
+
+
+def env_scrub_hours() -> float:
+    return env_number("JOBD_ENV_SCRUB_HOURS", ENV_SCRUB_HOURS_DEFAULT, float)
+
+
+def version_drift_warn_hours() -> float:
+    return env_number("JOBD_VERSION_DRIFT_WARN_HOURS", VERSION_DRIFT_WARN_HOURS_DEFAULT, float)
+
+
+def stale_worker_threshold_s() -> int:
+    return env_number("JOBD_STALE_WORKER_THRESHOLD_S", STALE_WORKER_THRESHOLD_S_DEFAULT, int)
+
+
+def check_env() -> None:
+    """Raise ValueError for the first sweep knob that is set but not a number,
+    so the broker refuses to start rather than fail every sweep."""
+    job_retention_days()
+    log_retention_days()
+    env_scrub_hours()
+    version_drift_warn_hours()
+    stale_worker_threshold_s()
+    orphan_settle_s()
 
 
 def prune_old_jobs(session_local, logs_dir: Path, now: datetime | None = None) -> int:
@@ -75,11 +113,7 @@ def prune_old_jobs(session_local, logs_dir: Path, now: datetime | None = None) -
     safe for any still-pending dependents: ``_deps_satisfied`` already treats
     a pruned parent as satisfied.
     """
-    raw = os.environ.get("JOBD_JOB_RETENTION_DAYS", "").strip()
-    try:
-        retention_days = int(raw) if raw else JOB_RETENTION_DAYS_DEFAULT
-    except ValueError:
-        retention_days = JOB_RETENTION_DAYS_DEFAULT
+    retention_days = job_retention_days()
     if retention_days <= 0:
         return 0
     if now is None:
@@ -138,11 +172,7 @@ def prune_old_logs(session_local, logs_dir: Path, now: datetime | None = None) -
     A job whose unlink genuinely FAILED is deliberately left unstamped so the
     next sweep retries it.
     """
-    raw = os.environ.get("JOBD_LOG_RETENTION_DAYS", "").strip()
-    try:
-        retention_days = int(raw) if raw else LOG_RETENTION_DAYS_DEFAULT
-    except ValueError:
-        retention_days = LOG_RETENTION_DAYS_DEFAULT
+    retention_days = log_retention_days()
     if retention_days <= 0:
         return 0
     if now is None:
@@ -221,11 +251,7 @@ def scrub_terminal_env(session_local, logs_dir: Path, now: datetime | None = Non
     transaction on the first sweep after an upgrade. The monotonic marker
     means a backlog simply drains over consecutive sweeps.
     """
-    raw = os.environ.get("JOBD_ENV_SCRUB_HOURS", "").strip()
-    try:
-        scrub_hours = float(raw) if raw else ENV_SCRUB_HOURS_DEFAULT
-    except ValueError:
-        scrub_hours = ENV_SCRUB_HOURS_DEFAULT
+    scrub_hours = env_scrub_hours()
     if scrub_hours < 0:
         return 0
     if now is None:
@@ -301,11 +327,7 @@ def warn_version_drift(session_local, logs_dir: Path, now: datetime | None = Non
     been running stale code", which an offline stretch does not undo. Clearing
     the stamp on absence would instead let a flapping host reset the clock
     forever and never warn."""
-    raw = os.environ.get("JOBD_VERSION_DRIFT_WARN_HOURS", "").strip()
-    try:
-        warn_hours = float(raw) if raw else VERSION_DRIFT_WARN_HOURS_DEFAULT
-    except ValueError:
-        warn_hours = VERSION_DRIFT_WARN_HOURS_DEFAULT
+    warn_hours = version_drift_warn_hours()
     if warn_hours < 0:
         return 0
     if now is None:
@@ -546,15 +568,7 @@ def sweep_once(session_local, logs_dir: Path, wake_dispatchers: Callable[[], Non
         # stops dispatching to them. The longer offline transition
         # above still wins for fully-dead workers. Configurable via
         # JOBD_STALE_WORKER_THRESHOLD_S.
-        try:
-            stale_threshold_s = int(
-                os.environ.get(
-                    "JOBD_STALE_WORKER_THRESHOLD_S",
-                    STALE_WORKER_THRESHOLD_S_DEFAULT,
-                )
-            )
-        except ValueError:
-            stale_threshold_s = STALE_WORKER_THRESHOLD_S_DEFAULT
+        stale_threshold_s = stale_worker_threshold_s()
         stale_cutoff = now - timedelta(seconds=stale_threshold_s)
         going_stale = (
             session.execute(

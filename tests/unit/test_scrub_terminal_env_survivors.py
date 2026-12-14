@@ -154,7 +154,8 @@ def test_a_pass_takes_one_batch_lowest_ids_first(rig):
 
 @pytest.mark.parametrize(
     ("setting", "hours"),
-    [(None, 1.0), ("", 1.0), ("garbage", 1.0), (" 0.5 ", 0.5), ("48", 48.0)],
+    # One that will not parse is refused: test_broker_env_fails_loud.py.
+    [(None, 1.0), ("", 1.0), (" 0.5 ", 0.5), ("48", 48.0)],
 )
 def test_the_window_comes_from_the_setting(rig, monkeypatch, setting, hours):
     if setting is not None:

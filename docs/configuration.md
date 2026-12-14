@@ -13,6 +13,8 @@ Security-sensitive variables (`JOBD_API_TOKEN`, `JOBD_ALLOW_NO_AUTH`,
 
 ## Broker (`jobd`)
 
+The sweep's numeric variables below (`JOBD_JOB_RETENTION_DAYS`, `JOBD_LOG_RETENTION_DAYS`, `JOBD_ENV_SCRUB_HOURS`, `JOBD_VERSION_DRIFT_WARN_HOURS`, `JOBD_STALE_WORKER_THRESHOLD_S`, `JOBD_ORPHAN_SETTLE_S`) stop the broker at start-up, naming the variable and its value, when set to something that is not a bare number (`30d`); unset or blank means the default. `JOBD_EVENTS_MAX_BYTES` is the deliberate exception (fail-soft, see its row).
+
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `JOBD_HOST` | `127.0.0.1` | Interface uvicorn binds to. Set to the tailscale IP in production; the deploy-lint keeps the committed compose value loopback/CGNAT-only. |

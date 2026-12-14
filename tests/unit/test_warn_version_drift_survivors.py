@@ -176,11 +176,16 @@ def test_alignment_clears_either_stamp_on_its_own(rig):
     assert _events(rig) == []
 
 
-def test_a_setting_that_does_not_parse_falls_back_to_24_hours(rig, monkeypatch):
+def test_a_setting_that_does_not_parse_is_refused_and_unset_is_24_hours(rig, monkeypatch):
     monkeypatch.setenv("JOBD_VERSION_DRIFT_WARN_HOURS", "one day")
     _worker(rig, "under", version="0.0.1", version_mismatch_since=T - timedelta(hours=24))
     _worker(rig, "over", version="0.0.1", version_mismatch_since=T - timedelta(hours=25))
 
+    with pytest.raises(ValueError, match="^JOBD_VERSION_DRIFT_WARN_HOURS='one day' is not a"):
+        _run(rig, T)
+    assert _events(rig) == []
+
+    monkeypatch.delenv("JOBD_VERSION_DRIFT_WARN_HOURS")
     assert _run(rig, T) == 1
 
     assert _events(rig) == [_drift_event("over", "0.0.1", 25.0)]

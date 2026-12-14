@@ -37,6 +37,7 @@ from jobd.broker.routes.jobs import build_router as build_jobs_router
 from jobd.broker.routes.probes import build_router as build_probes_router
 from jobd.broker.routes.workers import build_router as build_workers_router
 from jobd.broker.sweeper import (
+    check_env,
     prune_old_jobs,
     scrub_terminal_env,
     sweep_once,
@@ -81,6 +82,11 @@ def build_app(
     logs_path: Path | str | None = None,
     project_overrides_path: Path | str | None = None,
 ) -> FastAPI:
+    # A sweep knob set to something that is not a number stops the broker here,
+    # naming it, instead of failing every sweep pass (or, before, silently
+    # reading as its default).
+    check_env()
+
     # Long-poll plumbing (see _wake_dispatchers below). Defined up here so both
     # lifespan and the sweep can reach the loop handle.
     _loop_holder: list[asyncio.AbstractEventLoop | None] = [None]
@@ -94,7 +100,9 @@ def build_app(
                 # incl. the up-to-5s busy_timeout stalls (M5).
                 await asyncio.to_thread(_sweep_once)
             except Exception as e:
-                log.warning("sweeper error: %s", e)
+                # One failed pass must not end the sweep for the broker's
+                # lifetime (the next pass retries), but say what failed, whole.
+                log.warning("sweeper error: %s", e, exc_info=True)
             await asyncio.sleep(SWEEP_INTERVAL_SECONDS)
 
     @asynccontextmanager

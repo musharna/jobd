@@ -149,7 +149,7 @@ def test_one_pass_picks_exactly_the_old_terminal_logs(rig, monkeypatch, jobd_rec
         (None, 60),  # unset: the default
         ("", 60),
         ("   ", 60),
-        ("abc", 60),  # will not parse: the default, not a crash
+        # one that will not parse is refused: test_broker_env_fails_loud.py
         ("1", 1),  # the smallest window that prunes
         (" 7 ", 7),
     ],
