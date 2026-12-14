@@ -10,7 +10,9 @@ tests/property/test_entrypoint_fuzz.py):
   first redraw (`ValueError` / `OverflowError`).
 
 The client is real (a `JobdClient` over an httpx mock transport), so the body
-is encoded exactly as it is against a broker.
+is encoded exactly as it is against a broker. The terminal is pinned as the
+other CLI tests pin it (tests/unit/cli_rig.py): on a GitHub runner Typer forces
+a colour terminal at import, which splits the usage error with ANSI codes.
 """
 
 from __future__ import annotations
@@ -24,8 +26,12 @@ from typer.testing import CliRunner
 
 import job_cli.cli as cli_mod
 from jobd.client import JobdClient
+from tests.unit.cli_rig import TERMINAL, pinned_terminal
 
-runner = CliRunner()
+
+def invoke(args: list[str]):
+    with pinned_terminal():
+        return CliRunner().invoke(cli_mod.app, args, env=TERMINAL)
 
 
 @pytest.fixture
@@ -64,11 +70,11 @@ ADOPT = ["adopt", "--pid", str(os.getpid()), "--project", "p"]
 
 @pytest.mark.parametrize("value", ["inf", "-inf", "nan"])
 def test_submit_refuses_a_vram_request_that_is_not_a_finite_number(sent, value):
-    r = runner.invoke(cli_mod.app, [*SUBMIT, "--vram-required", value, "--", "true"])
+    r = invoke([*SUBMIT, "--vram-required", value, "--", "true"])
     _usage_error(r, "--vram-required", value)
     assert sent == []
     # Positive control: a finite request is sent as a number.
-    r = runner.invoke(cli_mod.app, [*SUBMIT, "--vram-required", "7.5", "--", "true"])
+    r = invoke([*SUBMIT, "--vram-required", "7.5", "--", "true"])
     assert r.exit_code == 0, r.output
     [req] = sent
     assert json.loads(req.content)["vram_gb"] == 7.5
@@ -76,10 +82,10 @@ def test_submit_refuses_a_vram_request_that_is_not_a_finite_number(sent, value):
 
 @pytest.mark.parametrize("value", ["inf", "nan"])
 def test_adopt_refuses_a_vram_figure_that_is_not_a_finite_number(sent, value):
-    r = runner.invoke(cli_mod.app, [*ADOPT, "--vram-gb", value])
+    r = invoke([*ADOPT, "--vram-gb", value])
     _usage_error(r, "--vram-gb", value)
     assert sent == []
-    r = runner.invoke(cli_mod.app, [*ADOPT, "--vram-gb", "3"])
+    r = invoke([*ADOPT, "--vram-gb", "3"])
     assert r.exit_code == 0, r.output
     [req] = sent
     assert (req.url.path, json.loads(req.content)["vram_gb"]) == ("/adopt", 3.0)
@@ -87,9 +93,9 @@ def test_adopt_refuses_a_vram_figure_that_is_not_a_finite_number(sent, value):
 
 @pytest.mark.parametrize("value", ["nan", "inf", "-1"])
 def test_status_watch_refuses_an_interval_it_cannot_sleep(sent, value):
-    r = runner.invoke(cli_mod.app, ["status", "5", "--watch", "--interval", value])
+    r = invoke(["status", "5", "--watch", "--interval", value])
     _usage_error(r, "--interval", value)
     assert sent == []
-    r = runner.invoke(cli_mod.app, ["status", "5", "--watch", "--interval", "0"])
+    r = invoke(["status", "5", "--watch", "--interval", "0"])
     assert r.exit_code == 0, r.output
     assert ("job 5 running" in r.stdout, "job 5 completed" in r.stdout) == (True, True)
