@@ -346,11 +346,16 @@ def test_stale_threshold_is_read_from_the_environment(rig, monkeypatch):
     assert rig.get_worker("chatty").state == "online"
 
 
-def test_a_bad_stale_threshold_falls_back_to_the_default(rig, monkeypatch):
+def test_a_bad_stale_threshold_is_refused_and_the_default_applies_when_unset(rig, monkeypatch):
     monkeypatch.setenv("JOBD_STALE_WORKER_THRESHOLD_S", "soon")
     rig.worker("quiet", 90)
     rig.worker("chatty", 45)
 
+    with pytest.raises(ValueError, match="^JOBD_STALE_WORKER_THRESHOLD_S='soon' is not a whole"):
+        rig.sweep()
+    assert rig.get_worker("quiet").state == "online"  # nothing was marked on a guess
+
+    monkeypatch.delenv("JOBD_STALE_WORKER_THRESHOLD_S")
     rig.sweep()
 
     assert rig.get_worker("quiet").state == "stale"

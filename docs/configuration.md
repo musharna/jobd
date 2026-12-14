@@ -13,6 +13,8 @@ Security-sensitive variables (`JOBD_API_TOKEN`, `JOBD_ALLOW_NO_AUTH`,
 
 ## Broker (`jobd`)
 
+The sweep's numeric variables below (`JOBD_JOB_RETENTION_DAYS`, `JOBD_LOG_RETENTION_DAYS`, `JOBD_ENV_SCRUB_HOURS`, `JOBD_VERSION_DRIFT_WARN_HOURS`, `JOBD_STALE_WORKER_THRESHOLD_S`, `JOBD_ORPHAN_SETTLE_S`) stop the broker at start-up, naming the variable and its value, when set to something that is not a bare number (`30d`); unset or blank means the default. `JOBD_EVENTS_MAX_BYTES` is the deliberate exception (fail-soft, see its row).
+
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `JOBD_HOST` | `127.0.0.1` | Interface uvicorn binds to. Set to the tailscale IP in production; the deploy-lint keeps the committed compose value loopback/CGNAT-only. |
@@ -38,6 +40,8 @@ Security-sensitive variables (`JOBD_API_TOKEN`, `JOBD_ALLOW_NO_AUTH`,
 
 ## Worker (`jobd-worker`)
 
+A numeric variable below that is set to something that is not a bare number (`JOBD_WORKER_MAX_WALL_S=4h`) stops the worker at start-up with the variable and its value; unset or blank means the default.
+
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `JOBD_URL` | `http://127.0.0.1:8765` | Broker base URL. |
@@ -46,7 +50,7 @@ Security-sensitive variables (`JOBD_API_TOKEN`, `JOBD_ALLOW_NO_AUTH`,
 | `JOBD_WORKER_HOST` | machine hostname | Name this worker registers under. |
 | `JOBD_WORKER_ALIASES` | none | Comma-separated extra names `host_pin` can match. |
 | `JOBD_WORKER_TAGS` | none | Comma-separated capability tags appended to the auto-detected set. |
-| `JOBD_WORKER_CONFIG` | `~/.config/jobd/worker.yaml` | Worker config file (tags etc.); wins over auto-detect and `JOBD_WORKER_TAGS`. |
+| `JOBD_WORKER_CONFIG` | `~/.config/jobd/worker.yaml` | Worker config file (tags etc.); wins over auto-detect and `JOBD_WORKER_TAGS`. A missing default file means no overrides; a named file that is missing, and any file that cannot be read or parsed, is not a mapping, has a `tags:` that is not a list or a `gpu:` that is not true/false, stops the worker with the reason. |
 | `JOBD_WORKER_MOUNT_ROOTS` | auto-detected | Comma-separated mount-root prefixes advertised for cwd routing; overrides detection entirely. |
 | `JOBD_WORKER_MAX_CONCURRENT_JOBS` | `1` | In-flight job slots. |
 | `JOBD_WORKER_IDLE_TIMEOUT_S` | unset (unbounded) | Worker-wide default idle watchdog: kill a job with no new output for this long. Per-job `idle_timeout_s` wins. |

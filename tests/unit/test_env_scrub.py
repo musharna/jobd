@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select, update
 
@@ -164,11 +165,14 @@ def test_zero_means_scrub_at_next_sweep(client_logs, monkeypatch):
     assert client.app.state.scrub_terminal_env() == 1
 
 
-def test_invalid_setting_falls_back_to_default(client_logs, monkeypatch):
-    monkeypatch.setenv("JOBD_ENV_SCRUB_HOURS", "garbage")
+def test_invalid_setting_is_refused_not_replaced_by_the_default(client_logs, monkeypatch):
     client, _logs = client_logs
     jid = _submit(client)
     _force(client, jid, state="completed", finished_hours_ago=2)
+    monkeypatch.setenv("JOBD_ENV_SCRUB_HOURS", "garbage")
+    with pytest.raises(ValueError, match="^JOBD_ENV_SCRUB_HOURS='garbage' is not a number"):
+        client.app.state.scrub_terminal_env()
+    monkeypatch.setenv("JOBD_ENV_SCRUB_HOURS", "1")  # the control
     assert client.app.state.scrub_terminal_env() == 1
 
 

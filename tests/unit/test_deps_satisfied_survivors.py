@@ -200,11 +200,12 @@ def test_the_settle_window_is_hit_to_the_microsecond(db, frozen, monkeypatch):
     assert got == {2, 4} and isinstance(got, set)
 
 
-def test_an_unparseable_or_unset_window_is_the_default(db, frozen, monkeypatch):
+def test_an_unset_window_is_the_default_and_an_unparseable_one_is_refused(db, frozen, monkeypatch):
     default = timedelta(seconds=state_mod.ORPHAN_SETTLE_S_DEFAULT)
     rows = _rows((1, FROZEN - default, None), (2, FROZEN - default + US, None))
     monkeypatch.setenv("JOBD_ORPHAN_SETTLE_S", "soon")
-    assert _unsettled(db, rows) == {2}
+    with pytest.raises(ValueError, match="^JOBD_ORPHAN_SETTLE_S='soon' is not a number"):
+        _unsettled(db, rows)
     monkeypatch.delenv("JOBD_ORPHAN_SETTLE_S")
     assert _unsettled(db, rows) == {2}
     monkeypatch.setenv("JOBD_ORPHAN_SETTLE_S", "1e9")  # positive control: the knob is read

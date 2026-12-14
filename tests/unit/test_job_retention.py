@@ -77,13 +77,14 @@ def test_retention_disabled_by_default(client_logs, monkeypatch):
     assert log.exists()
 
 
-def test_invalid_env_falls_back_to_disabled(client_logs, monkeypatch):
+def test_invalid_env_is_refused_not_read_as_disabled(client_logs, monkeypatch):
     monkeypatch.setenv("JOBD_JOB_RETENTION_DAYS", "garbage")
     client, logs = client_logs
     jid = _submit(client)
     _set_state(client, jid, "completed", finished_days_ago=100)
 
-    assert client.app.state.prune_old_jobs() == 0
+    with pytest.raises(ValueError, match="^JOBD_JOB_RETENTION_DAYS='garbage' is not a whole"):
+        client.app.state.prune_old_jobs()
     assert _exists(client, jid)
 
 

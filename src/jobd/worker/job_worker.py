@@ -35,9 +35,11 @@ from jobd import __version__ as _jobd_version
 from jobd import cgroup_walk as _cgroup_walk
 from jobd import procident as _procident
 from jobd import subreaper as _subreaper
+from jobd.envnum import env_number
 
 from . import adopt as _adopt
 from .capabilities import Capabilities
+from .capabilities import _load_config_overrides as _load_worker_config
 from .capabilities import detect as _detect_caps
 
 # subreaper + cgroup_walk ship in the jobd package alongside this worker module,
@@ -213,12 +215,9 @@ def _post_event(client, event, *, job_id=None, project=None, **payload):
 # The live admission gate at /next-job (#41) remains the safety net for
 # overstated ads or foreign holders.
 def _max_concurrent_jobs() -> int:
-    raw = os.environ.get("JOBD_WORKER_MAX_CONCURRENT_JOBS", "1").strip()
-    try:
-        n = int(raw)
-    except ValueError:
-        return 1
-    return max(1, n)
+    """In-flight slots: JOBD_WORKER_MAX_CONCURRENT_JOBS, at least 1. A value
+    that is not a whole number raises (`main` checks it at start-up)."""
+    return max(1, env_number("JOBD_WORKER_MAX_CONCURRENT_JOBS", 1, int))
 
 
 # Per-job in-flight allocation. Keyed by job_id; each entry carries the ad
@@ -279,14 +278,10 @@ def _drain_grace_s() -> float:
     """Per-job grace budget during a drain (JOBD_WORKER_DRAIN_GRACE_S,
     default 60). Caps each job's checkpoint_grace_s so a 300s checkpoint
     window can't pin shutdown past the systemd stop budget — raising this
-    requires raising TimeoutStopSec in job-worker.service in step."""
-    raw = os.environ.get("JOBD_WORKER_DRAIN_GRACE_S", "").strip()
-    if not raw:
-        return DRAIN_GRACE_DEFAULT_S
-    try:
-        v = float(raw)
-    except ValueError:
-        return DRAIN_GRACE_DEFAULT_S
+    requires raising TimeoutStopSec in job-worker.service in step. Zero or
+    negative is the default too; a value that is not a number raises (`main`
+    checks it at start-up)."""
+    v = env_number("JOBD_WORKER_DRAIN_GRACE_S", DRAIN_GRACE_DEFAULT_S, float)
     return v if v > 0 else DRAIN_GRACE_DEFAULT_S
 
 
@@ -1173,20 +1168,45 @@ def heartbeat_loop(client: httpx.Client, tracked_pids: set[int], stop_event: thr
                     client, r.json().get("adopted") or [], tracked_pids, stop_event
                 )
         except Exception as e:
-            log.error("heartbeat error: %s", e)
+            # The heartbeat thread must outlive any one failed beat. A broker
+            # outage is one line a beat; anything else is a bug and carries
+            # its traceback.
+            log.error("heartbeat error: %s", e, exc_info=not isinstance(e, httpx.TransportError))
         stop_event.wait(HEARTBEAT_INTERVAL_S)
 
 
 def _env_int(name: str) -> int | None:
-    """Read a non-negative int from env, or None if unset/invalid."""
-    raw = os.environ.get(name, "").strip()
-    if not raw:
-        return None
-    try:
-        v = int(raw)
-        return v if v > 0 else None
-    except ValueError:
-        return None
+    """A positive whole number from env, or None (unbounded) when unset, blank,
+    zero or negative. A value that is not a whole number raises: it used to read
+    as None, so `JOBD_WORKER_MAX_WALL_S=4h` silently meant no wall cap at all
+    (`main` checks these at start-up)."""
+    v = env_number(name, 0, int)
+    return v if v > 0 else None
+
+
+# The numeric knobs read per job or per drain, checked once before the worker
+# starts so a typo stops it at once rather than failing the first job.
+_ENV_INT_KNOBS = (
+    "JOBD_WORKER_IDLE_TIMEOUT_S",
+    "JOBD_WORKER_MAX_WALL_S",
+    "JOBD_WORKER_FIRST_OUTPUT_TIMEOUT_S",
+)
+
+
+def _check_startup_config() -> None:
+    """Raise ValueError, with the variable or file and the value, for any
+    worker setting that cannot be used: the numeric env knobs and worker.yaml
+    (capabilities.WorkerConfigError).
+
+    It reads worker.yaml without detecting capabilities: detection probes
+    NVML, whose nvmlInit() has no timeout, and `main` runs this before the
+    subreaper and the stale-scope sweep, which a hung GPU driver must not hold
+    up (NVML is deferred to first use for the same reason; see _nvml_ok)."""
+    for name in _ENV_INT_KNOBS:
+        _env_int(name)
+    _max_concurrent_jobs()
+    _drain_grace_s()
+    _load_worker_config()
 
 
 def _missing_launcher_path(cmd: list[str], cwd: str) -> str | None:
@@ -1627,6 +1647,9 @@ class _WorkloadRun:
         self.initiate_termination("cancel", reason, WATCHDOG_KILL_GRACE_S)
 
     def poll_signals(self) -> None:
+        # GET /signal polls in a row that got no answer: the first is logged,
+        # the rest counted until one is answered, so an outage is two lines.
+        unanswered = 0
         while not self.stop_signal.is_set():
             now = time.monotonic()
             # Wall-clock cap: total runtime exceeded. Trips even when the job
@@ -1673,9 +1696,44 @@ class _WorkloadRun:
                     )
                     self._watchdog_kill("idle_timeout", self.idle_timeout_s)
                     return
+            # This loop also runs the watchdogs above, so no failure here ends
+            # it: each is logged and the next poll tries again. A signal not
+            # read now stays pending on the broker. Every exception from the
+            # GET is caught, not only transport errors: DecodingError and
+            # TooManyRedirects are httpx errors that are not, and one escaping
+            # here ended this thread, and with it every watchdog, for the job.
+            get_error: Exception | None = None
             try:
                 r = self.client.get(f"/jobs/{self.job_id}/signal", timeout=5.0)
-                if r.status_code == 200:
+            except Exception as e:  # noqa: BLE001 — see above: the loop must outlive it
+                get_error = e
+                failure: str | None = repr(e)
+            else:
+                failure = None if r.status_code == 200 else f"HTTP {r.status_code}"
+            if failure is not None:
+                if unanswered == 0:
+                    # An outage is one line; anything else carries its traceback.
+                    log.warning(
+                        "job %s: GET /signal got no answer (%s); polling on, and a cancel "
+                        "or preempt waits until it is answered",
+                        self.job_id,
+                        failure,
+                        exc_info=(
+                            None
+                            if get_error is None or isinstance(get_error, httpx.TransportError)
+                            else get_error
+                        ),
+                    )
+                unanswered += 1
+            else:
+                if unanswered:
+                    log.info(
+                        "job %s: GET /signal answered again after %d failed poll(s)",
+                        self.job_id,
+                        unanswered,
+                    )
+                    unanswered = 0
+                try:
                     sig = r.json().get("signal")
                     if sig in ("cancel", "preempt"):
                         if sig == "preempt":
@@ -1688,8 +1746,15 @@ class _WorkloadRun:
                             grace_s = 60
                         self.initiate_termination(sig, None, grace_s)
                         return
-            except Exception:
-                pass
+                except Exception:
+                    # Not an outage: a reply outside the broker's contract, or a
+                    # bug here. It used to be passed over in silence, so a cancel
+                    # could go unheard with nothing in the log.
+                    log.exception(
+                        "job %s: GET /signal answered but its reply could not be acted on; "
+                        "a pending cancel or preempt may be going unheard",
+                        self.job_id,
+                    )
             self.stop_signal.wait(SIGNAL_POLL_INTERVAL_S)
 
     def drain_hook(self, reason: str, grace_cap_s: float) -> None:
@@ -1977,7 +2042,7 @@ def run_job(client: httpx.Client, job: dict, tracked_pids: set[int]) -> None:
         _terminal_posted = True
         _post_complete_with_retry(client, job_id, complete_payload)
     except Exception as _exc:
-        log.error("job %s: run_job raised after dispatch: %r", job_id, _exc)
+        log.error("job %s: run_job raised after dispatch: %r", job_id, _exc, exc_info=True)
     finally:
         # F2 (audit 2026-07-12): stop the signal-poll thread. The normal path
         # sets this once the process exits (after wait_with_grace), but a raise BEFORE that loop
@@ -2026,6 +2091,12 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--jobd-url", default=os.environ.get("JOBD_URL", _DEFAULT_JOBD_URL))
     args = parser.parse_args()
+    # Before anything with a side effect (subreaper, scope sweep, broker client):
+    # a setting the worker cannot use stops it here, naming the setting.
+    try:
+        _check_startup_config()
+    except ValueError as e:
+        raise SystemExit(f"jobd-worker: {e}") from e
     set_scope_namespace(args.jobd_url)
 
     # Audit 2026-05-18 (runtime-zombies S4): set PR_SET_CHILD_SUBREAPER so
@@ -2074,7 +2145,8 @@ def main():
         try:
             run_job(client, job, tracked_pids)
         except Exception as e:
-            log.error("run_job error: %s", e)
+            # run_job posts its own failures; one escaping it is a bug.
+            log.error("run_job error: %s", e, exc_info=True)
         finally:
             _unregister_drain_hook(int(job["id"]))
             _unregister_in_flight_pid(int(job["id"]))
@@ -2200,7 +2272,10 @@ def main():
                     time.sleep(2)
             job_threads = [t for t in job_threads if t.is_alive()]
         except Exception as e:
-            log.error("poll error: %s", e)
+            # The poll loop must outlive any one failed poll. A broker outage
+            # is one line a poll; anything else is a bug and carries its
+            # traceback.
+            log.error("poll error: %s", e, exc_info=not isinstance(e, httpx.TransportError))
             time.sleep(5)
 
     # stop_event set (SIGTERM/SIGINT): drain in-flight jobs in this thread —

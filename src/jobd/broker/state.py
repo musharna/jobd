@@ -9,7 +9,6 @@ so this module isn't fully web-framework-free.
 from __future__ import annotations
 
 import json
-import os
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,6 +27,7 @@ from jobd.broker.constants import (
 )
 from jobd.broker.events import _emit_event
 from jobd.db import Job, Worker
+from jobd.envnum import env_number
 from jobd.models import JobRequires, JobState
 
 
@@ -137,10 +137,7 @@ def _unsettled_orphans(session, rows) -> set[int]:
     which is the pre-0.5.54 behavior. Both reads are direct row selects, so they
     are as fresh as the parent-state read (see the freshness note above).
     """
-    try:
-        settle_s = float(os.environ.get("JOBD_ORPHAN_SETTLE_S", ORPHAN_SETTLE_S_DEFAULT))
-    except ValueError:
-        settle_s = ORPHAN_SETTLE_S_DEFAULT
+    settle_s = orphan_settle_s()
     now = datetime.now(UTC).replace(tzinfo=None)
     hosts = {r[4] for r in rows if r[4]}
     last_hb = (
@@ -162,6 +159,12 @@ def _unsettled_orphans(session, rows) -> set[int]:
             continue
         unsettled.add(jid)
     return unsettled
+
+
+def orphan_settle_s() -> float:
+    """JOBD_ORPHAN_SETTLE_S. A value that is not a number raises ValueError
+    naming it (build_app checks it at start-up); it used to read as 1800."""
+    return env_number("JOBD_ORPHAN_SETTLE_S", ORPHAN_SETTLE_S_DEFAULT, float)
 
 
 def _job_requires_idempotent(job: Job) -> bool:

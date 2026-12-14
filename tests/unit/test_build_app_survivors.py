@@ -433,6 +433,9 @@ def test_the_lifespan_sweeps_every_interval_and_logs_a_failed_sweep(
         # The first sweep raised and the loop went on to a second.
         assert len(sweeps.calls) == 2
         assert _jobd_records(caplog) == [("jobd", logging.WARNING, "sweeper error: boom")]
+        # ...with its traceback, not str(e) alone.
+        [record] = [r for r in caplog.records if r.name == "jobd"]
+        assert record.exc_info is not None and record.exc_info[0] is RuntimeError
     assert spy.park_cancelled.is_set(), "shutdown left the sweep loop running"
 
     # Each pass runs the app's own sweep seam in a thread, then sleeps the interval.

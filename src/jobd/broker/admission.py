@@ -23,6 +23,7 @@ See jobd/broker/submit.py's docstring for what that class of mistake has already
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -48,6 +49,8 @@ from jobd.broker.state import (
 from jobd.db import Job, Worker
 from jobd.matcher import eligible_workers
 from jobd.models import AdmissionRefusal, JobRequires, JobState
+
+log = logging.getLogger("jobd")
 
 
 def refuse_admission(
@@ -202,15 +205,25 @@ def refuse_admission(
                 # to strand them in QUEUED forever).
                 cascaded = _cascade_on_parent_terminal(session, job)
                 session.commit()
+                job_log = job_log_path(logs_dir, job_id)
                 try:
-                    with job_log_path(logs_dir, job_id).open("a") as lf:
+                    with job_log.open("a") as lf:
                         lf.write(
                             f"[broker] cwd {payload.cwd!r} exists on no eligible "
                             f"worker (excluded: {excluded}); failing "
                             f"cwd_unreachable\n"
                         )
-                except OSError:
-                    pass
+                except OSError as e:
+                    # The failure is committed and the cwd_refused event below
+                    # records it, so the request stands; but `job logs` loses
+                    # its explanation, so say that it did (it used to `pass`).
+                    log.warning(
+                        "job %s: could not append the cwd_unreachable line to %r: %s: %s",
+                        job_id,
+                        str(job_log),
+                        type(e).__name__,
+                        e,
+                    )
                 _emit_cwd_refused()
                 _emit_cascade_cancellations(logs_dir, cascaded, job_id, JobState.FAILED.value)
                 if cascaded:

@@ -178,8 +178,9 @@ def test_the_window_comes_from_the_setting(rig, monkeypatch, setting, days):
     _assert_one_pruned_event(_new_events(rig, before), count=1, retention_days=days)
 
 
-@pytest.mark.parametrize("setting", [None, "", "abc", "0", "-3"])
-def test_unset_unparseable_or_non_positive_keeps_everything(rig, monkeypatch, setting):
+# A setting that does not parse is refused: test_broker_env_fails_loud.py.
+@pytest.mark.parametrize("setting", [None, "", "0", "-3"])
+def test_unset_or_non_positive_keeps_everything(rig, monkeypatch, setting):
     if setting is None:
         monkeypatch.delenv("JOBD_JOB_RETENTION_DAYS", raising=False)
     else:

@@ -95,8 +95,10 @@ def test_drain_grace_default_and_env_override(monkeypatch):
     assert job_worker._drain_grace_s() == 60.0
     monkeypatch.setenv("JOBD_WORKER_DRAIN_GRACE_S", "120")
     assert job_worker._drain_grace_s() == 120.0
+    # Not a number: refused, naming it (it used to read as 60 without a word).
     monkeypatch.setenv("JOBD_WORKER_DRAIN_GRACE_S", "garbage")
-    assert job_worker._drain_grace_s() == 60.0
+    with pytest.raises(ValueError, match="JOBD_WORKER_DRAIN_GRACE_S='garbage'"):
+        job_worker._drain_grace_s()
 
 
 # ---- drain_in_flight -----------------------------------------------------
