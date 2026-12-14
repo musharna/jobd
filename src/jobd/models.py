@@ -25,6 +25,14 @@ INT64_MIN = -(2**63)
 INT64_MAX = 2**63 - 1
 Int64 = Annotated[int, Field(ge=INT64_MIN, le=INT64_MAX)]
 
+# A float the broker reads from a request. Strict JSON keeps the tokens NaN and
+# Infinity out of a body (jobd.strict_json), but pydantic also reads a float
+# from a string and takes "nan", "inf" and "Infinity" as what they spell: a NaN
+# then failed a NOT NULL column (a 500), an infinity inserted a job whose
+# response could not be written (a 500) or held /next-job's long-poll forever.
+# tests/test_api_finite_floats.py checks every request float is Finite.
+Finite = Annotated[float, Field(allow_inf_nan=False)]
+
 
 def _as_utc_iso(v: datetime | None) -> str | None:
     """Serialize a datetime as ISO-8601 with explicit UTC offset.
@@ -133,7 +141,7 @@ class JobSubmit(BaseModel):
     # the broker: this field > profile_spec.vram_gb > 0. Matcher then
     # falls through to cuda-Ngb tier tags in `requires.needs` and the
     # 2 GB GPU_IMPLICIT_FLOOR_GB if still 0 with `requires.gpu==True`.
-    vram_gb: float = Field(default=0, ge=0)
+    vram_gb: Finite = Field(default=0, ge=0)
     max_wall_s: int | None = Field(default=None, ge=1, le=7 * 24 * 3600)
     idle_timeout_s: int | None = Field(default=None, ge=1, le=24 * 3600)
     # Audit 2026-05-18 (runtime-zombies S3): cap how long a job can sit queued
@@ -250,7 +258,7 @@ class JobAdopt(BaseModel):
     cmd: list[str] = Field(..., min_length=1)
     cwd: str
     gpu: bool = False
-    vram_gb: float = Field(default=0, ge=0)
+    vram_gb: Finite = Field(default=0, ge=0)
     submitted_via: Literal["cli", "mcp"] | None = None
 
 
@@ -365,9 +373,9 @@ class WorkerInfo(BaseModel):
 
 class WorkerHeartbeat(BaseModel):
     host: str
-    free_vram_gb: float
-    unregistered_vram_gb: float
-    free_ram_gb: float
+    free_vram_gb: Finite
+    unregistered_vram_gb: Finite
+    free_ram_gb: Finite
     idle_cpus: Int64
     host_aliases: list[str] = Field(default_factory=list)
     arch: str = "unknown"
@@ -404,9 +412,9 @@ class WorkerHeartbeat(BaseModel):
 
 class NextJobQuery(BaseModel):
     host: str
-    free_vram_gb: float
-    unregistered_vram_gb: float
-    free_ram_gb: float
+    free_vram_gb: Finite
+    unregistered_vram_gb: Finite
+    free_ram_gb: Finite
     idle_cpus: Int64
     arch: str = "unknown"
     os: str = "unknown"
@@ -416,7 +424,7 @@ class NextJobQuery(BaseModel):
     # Server-side long-poll: seconds the broker may hold this request waiting for
     # a dispatchable job before returning null. 0 (default) = legacy instant
     # return, so older workers and tests that don't set it are unaffected.
-    wait_s: float = 0.0
+    wait_s: Finite = 0.0
 
 
 class AdmissionRefusal(BaseModel):
@@ -434,10 +442,10 @@ class AdmissionRefusal(BaseModel):
     reason: str = "gpu_contention"
     cwd: str | None = None
     # Optional so a cwd_missing refusal can omit them; the GPU path still sends both.
-    required_gb: float | None = None
-    free_gb: float | None = None
+    required_gb: Finite | None = None
+    free_gb: Finite | None = None
     foreign_pids: list[Int64] = Field(default_factory=list)
-    foreign_vram_gb: float = 0.0
+    foreign_vram_gb: Finite = 0.0
 
 
 class CompletePayload(BaseModel):
