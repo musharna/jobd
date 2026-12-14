@@ -215,3 +215,26 @@ def test_no_window_keeps_the_bounded_active_set_path():
     assert "window" not in out
     assert all(c.request.url.params.get("state_filter") for c in route.calls)
     assert not any(c.request.url.params.get("offset") for c in route.calls)
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "when", ["0001-01-01T00:00:00+05:00", "9999-12-31T23:59:59-05:00"], ids=["year-0", "year-10000"]
+)
+def test_a_timestamp_outside_utcs_range_is_invalid_arguments_not_an_internal_error(when):
+    # Read in its own offset these are valid; in UTC they fall before year 1 or
+    # after 9999, and astimezone raised OverflowError, which the server reported
+    # as internal_error, "not caused by your arguments" (found by
+    # tests/property/test_entrypoint_fuzz.py).
+    with pytest.raises(ArgumentError, match=r"outside the years 1 to 9999 in UTC") as e:
+        parse_when("finished_after", when)
+    assert e.value.hint.startswith("Pass ISO-8601")
+    _mock(_fleet())
+    server = build_server(client=JobdClient(base_url="http://broker.test"))
+    is_err, body = _call(server, "jobd_list", {"finished_after": when})
+    assert is_err and body["error"]["kind"] == "invalid_arguments", body
+    # Positive control: the last instant each side that UTC holds is read.
+    assert parse_when("x", "0001-01-01T00:00:00-05:00") == datetime(1, 1, 1, 5, tzinfo=UTC)
+    assert parse_when("x", "9999-12-31T23:59:59+05:00") == datetime(
+        9999, 12, 31, 18, 59, 59, tzinfo=UTC
+    )

@@ -377,15 +377,24 @@ def parse_when(name: str, value: str, now: datetime | None = None) -> datetime:
         except ValueError as e:
             raise ArgumentError(f"{name}={value!r}: a relative window {e}",
                                 "Use e.g. 2h, 3d or 1w.") from e  # fmt: skip
+    hint = (
+        "Pass ISO-8601 (2026-10-14T06:00:00Z; no offset means UTC) or a relative "
+        "window (2h, 3d, 1w)."
+    )
     try:
         dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
     except ValueError as e:
+        raise ArgumentError(f"{name}={value!r} is not a timestamp: {e}", hint) from e
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    try:
+        return dt.astimezone(UTC)
+    except OverflowError:
+        # A valid local time whose UTC instant falls before year 1 or after
+        # 9999 (0001-01-01T00:00+05:00): datetime cannot hold it.
         raise ArgumentError(
-            f"{name}={value!r} is not a timestamp: {e}",
-            "Pass ISO-8601 (2026-10-14T06:00:00Z; no offset means UTC) or a relative "
-            "window (2h, 3d, 1w).",
-        ) from e
-    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+            f"{name}={value!r} is outside the years 1 to 9999 in UTC", hint
+        ) from None
 
 
 def _finished(row: dict) -> datetime | None:
