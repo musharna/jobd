@@ -73,19 +73,6 @@ def adopt_job(
                     "Upgrade that worker first."
                 ),
             )
-        duplicate = session.execute(
-            select(Job.id).where(
-                Job.state == JobState.RUNNING.value,
-                Job.worker == req.host,
-                Job.adopt_pid == req.pid,
-                Job.adopt_start_ticks == req.start_ticks,
-            )
-        ).scalar()
-        if duplicate is not None:
-            raise HTTPException(
-                status_code=409,
-                detail=f"pid {req.pid} on {req.host!r} is already adopted as job {duplicate}",
-            )
         now = datetime.now(UTC)
         job = Job(
             project=project,
@@ -106,6 +93,29 @@ def adopt_job(
             adopt_start_ticks=req.start_ticks,
         )
         session.add(job)
+        # Insert FIRST, then look for an earlier adoption of the same process.
+        # The check used to run before the INSERT, outside any write
+        # transaction, so two adopts of one pid both found nothing and both
+        # inserted: two RUNNING jobs watching one process. The INSERT takes
+        # SQLite's single write lock and holds it to commit, so the check below
+        # sees every adoption committed before ours, and any adopt behind us
+        # waits for our commit and then sees this row. The earlier row wins.
+        session.flush()
+        duplicate = session.execute(
+            select(Job.id).where(
+                Job.id != job.id,
+                Job.state == JobState.RUNNING.value,
+                Job.worker == req.host,
+                Job.adopt_pid == req.pid,
+                Job.adopt_start_ticks == req.start_ticks,
+            )
+        ).scalar()
+        if duplicate is not None:
+            session.rollback()
+            raise HTTPException(
+                status_code=409,
+                detail=f"pid {req.pid} on {req.host!r} is already adopted as job {duplicate}",
+            )
         session.commit()
         session.refresh(job)
         info = _to_info(job)

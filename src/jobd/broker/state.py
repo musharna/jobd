@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from fastapi import HTTPException
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 
 from jobd.broker.constants import (
     _DEPENDS_TERMINAL,
@@ -181,7 +181,9 @@ def _job_requires_idempotent(job: Job) -> bool:
         return False
 
 
-def _cas_state(session, job_id: int, expected: tuple[JobState, ...], **values) -> int:
+def _cas_state(
+    session, job_id: int, expected: tuple[JobState, ...], *, fence: tuple = (), **values
+) -> int:
     """Compare-and-swap a job's state: apply `values` only if the row is still
     in one of `expected`. Returns the affected rowcount — 1 = we won, 0 = the
     state changed between the caller's read and this write (another request, or
@@ -191,13 +193,31 @@ def _cas_state(session, job_id: int, expected: tuple[JobState, ...], **values) -
     the read-check-write TOCTOU: without it a `cancel` could overwrite a
     concurrent claim to CANCELLED without setting `signal`, and the worker would
     then run to completion a job the user was told was cancelled; likewise a
-    late `/complete` could clobber a sweeper-set ORPHANED (and vice versa)."""
+    late `/complete` could clobber a sweeper-set ORPHANED (and vice versa).
+
+    `fence` adds predicates to the same WHERE, for a decision that rested on
+    more of the row than its state (see `_same_claim`)."""
     result = session.execute(
         Job.__table__.update()  # type: ignore[attr-defined]  # SQLAlchemy: Table.update on __table__
-        .where(Job.id == job_id, Job.state.in_([s.value for s in expected]))
+        .where(Job.id == job_id, Job.state.in_([s.value for s in expected]), *fence)
         .values(**values)
     )
     return int(result.rowcount)
+
+
+def _same_claim(job: Job) -> tuple:
+    """WHERE predicates: the row still carries the claim `job` was read with.
+
+    A worker report (/started, /complete, /refuse-admission) is checked against
+    the claim by `_reject_stale_worker` on a READ. Between that read and the
+    write, the sweeper can requeue the job and another worker claim it, or a
+    duplicate of the same report can requeue it for a retry; a write guarded on
+    state alone then lands on the next claim. Fencing the write on the owner and
+    dispatch_seq it was validated against makes the check and the write one
+    atomic step. A claim bumps dispatch_seq and sets worker; a requeue clears
+    worker; so any of them moves the row off this predicate."""
+    owner = Job.worker.is_(None) if job.worker is None else Job.worker == job.worker
+    return (owner, func.coalesce(Job.dispatch_seq, 0) == (job.dispatch_seq or 0))
 
 
 def _requeue_or_honor_cancel(
@@ -207,6 +227,7 @@ def _requeue_or_honor_cancel(
     *,
     now: datetime,
     reset_queue_clock: bool = True,
+    fence: tuple = (),
     **requeue_values,
 ) -> str:
     """Tear down a claim: requeue the job — unless a user cancel is pending.
@@ -224,8 +245,8 @@ def _requeue_or_honor_cancel(
     Returns "cancelled" (caller must refresh, cascade, and emit job_cancelled
     after its commit — a cancel is a failed-side terminal), "requeued" (normal
     requeue; any non-cancel signal cleared), or "lost" (the row left
-    `expected` under us — caller must not touch it)."""
-    if _honor_pending_cancel(session, job_id, expected, now=now):
+    `expected`, or `fence`, under us — caller must not touch it)."""
+    if _honor_pending_cancel(session, job_id, expected, now=now, fence=fence):
         return "cancelled"
     # M-1 (audit 2026-07-10): reset the scheduling_timeout queue-clock on
     # requeue, so a job that dispatched, ran for hours, then got reclaimed on a
@@ -246,6 +267,7 @@ def _requeue_or_honor_cancel(
             Job.id == job_id,
             Job.state.in_([s.value for s in expected]),
             or_(Job.signal.is_(None), Job.signal != "cancel"),
+            *fence,
         )
         .values(**values)
     )
@@ -253,7 +275,7 @@ def _requeue_or_honor_cancel(
 
 
 def _honor_pending_cancel(
-    session, job_id: int, expected: tuple[JobState, ...], *, now: datetime
+    session, job_id: int, expected: tuple[JobState, ...], *, now: datetime, fence: tuple = ()
 ) -> int:
     """Signal-qualified CAS: transition the job to CANCELLED iff it is still in
     one of `expected` AND a user 'cancel' signal is pending. Returns rowcount
@@ -266,6 +288,7 @@ def _honor_pending_cancel(
             Job.id == job_id,
             Job.state.in_([s.value for s in expected]),
             Job.signal == "cancel",
+            *fence,
         )
         .values(
             state=JobState.CANCELLED.value,
@@ -582,7 +605,7 @@ def _resurrectable_orphan():
     )
 
 
-def _land_late_completion(session, job_id: int, **values) -> bool:
+def _land_late_completion(session, job_id: int, *, fence: tuple = (), **values) -> bool:
     """Apply a terminal report to a worker-gone orphan. The caller has proved the
     report comes from the owning worker's own claim (X-Jobd-Worker and
     X-Jobd-Dispatch both present and matching) — the same evidence a heartbeat
@@ -593,7 +616,7 @@ def _land_late_completion(session, job_id: int, **values) -> bool:
     CAS on `_resurrectable_orphan()`, so a deliberate terminal never moves."""
     result = session.execute(
         Job.__table__.update()  # type: ignore[attr-defined]  # SQLAlchemy: Table.update on __table__
-        .where(Job.id == job_id, _resurrectable_orphan())
+        .where(Job.id == job_id, _resurrectable_orphan(), *fence)
         .values(**values)
     )
     return bool(result.rowcount)
