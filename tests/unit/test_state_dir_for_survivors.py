@@ -52,6 +52,10 @@ def test_the_variable_is_read_by_its_exact_upper_case_name(monkeypatch):
         ("sqlite:///jobd.db", LOGS),  # the working directory: no dir of its own
         ("sqlite:///./jobd.db", LOGS),
         ("sqlite:///:memory:", LOGS),
+        # ":memory:" anywhere in the URL counts as no file, even under a directory;
+        # SQLite's own name for it is lower case, so ":MEMORY:" is a file.
+        ("sqlite:////data/:memory:", LOGS),
+        ("sqlite:////data/:MEMORY:", Path("/data")),
         ("sqlite://", LOGS),
         ("postgresql://u@h/jobd", LOGS),
     ],
