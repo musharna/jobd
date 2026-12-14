@@ -44,6 +44,7 @@ from jobd.broker.state import (
     _honor_pending_cancel,
     _reject_stale_worker,
     _requeue_or_honor_cancel,
+    _same_claim,
 )
 from jobd.db import Job, Worker
 from jobd.matcher import eligible_workers
@@ -97,6 +98,10 @@ def refuse_admission(
                 ),
             )
         prior_worker = job.worker
+        # Every write below is fenced to the claim just validated: requeued and
+        # re-claimed since, the job is ASSIGNED to another worker, and this
+        # refusal must not requeue or fail THAT run (_same_claim).
+        claim = _same_claim(job)
 
         # A pending user cancel makes the refusal disposition moot: the
         # user already asked to stop this job (and was told "cancelling"),
@@ -106,7 +111,9 @@ def refuse_admission(
         # failed/cwd_unreachable on the terminal branch. Signal-qualified
         # CAS; the per-branch teardowns below re-check for a cancel that
         # lands after this point.
-        if _honor_pending_cancel(session, job_id, (JobState.ASSIGNED,), now=datetime.now(UTC)):
+        if _honor_pending_cancel(
+            session, job_id, (JobState.ASSIGNED,), now=datetime.now(UTC), fence=claim
+        ):
             session.refresh(job)  # sync ORM state so the cascade fires
             cascaded = _cascade_on_parent_terminal(session, job)
             session.commit()
@@ -182,6 +189,7 @@ def refuse_admission(
                     session,
                     job_id,
                     (JobState.ASSIGNED,),
+                    fence=claim,
                     state=JobState.FAILED,
                     worker=None,
                     finished_at=datetime.now(UTC),
@@ -239,6 +247,7 @@ def refuse_admission(
                 # refuse-admission re-route: the job never ran here, so keep
                 # its scheduling_timeout clock running (audit 2026-07-12 M-1).
                 reset_queue_clock=False,
+                fence=claim,
             )
             if outcome == "lost":
                 session.refresh(job)
@@ -283,6 +292,7 @@ def refuse_admission(
             # refuse-admission re-route: the job never ran here, so keep its
             # scheduling_timeout clock running (audit 2026-07-12 M-1).
             reset_queue_clock=False,
+            fence=claim,
         )
         if outcome == "lost":
             session.refresh(job)

@@ -168,10 +168,48 @@ _UNAUTHENTICATED_PATHS = _PUBLIC_PROBE_PATHS
 
 
 async def require_token(request: Request, authorization: str | None = Header(default=None)) -> None:
-    """FastAPI dependency. Wire globally via FastAPI(dependencies=[Depends(require_token)])."""
+    """FastAPI dependency. Wire globally via FastAPI(dependencies=[Depends(require_token)]).
+
+    A second check behind BearerTokenMiddleware, which is the one that runs before
+    the body is read: by the time FastAPI runs a dependency it has already read and
+    parsed the request body.
+    """
     if request.url.path in _UNAUTHENTICATED_PATHS:
         return
     _check_token(authorization)
+
+
+class BearerTokenMiddleware(BaseHTTPMiddleware):
+    """Refuse a request without the token BEFORE anything reads its body.
+
+    The token used to be checked only by `require_token`, a FastAPI dependency, and
+    FastAPI reads and JSON-parses a route's body before it runs the route's
+    dependencies. Every route with a body model therefore took a tokenless caller's
+    whole body into memory, parsed it, and only then answered 401. Nothing bounds that
+    body, so anyone who could reach the port could make the broker hold as much memory
+    as they sent. Here the check runs on the headers alone, so a refused request's body
+    is never read.
+
+    Exempt exactly what was reachable without a token before: the two probes and the
+    /metrics mount (which no router dependency ever covered) — `_acl_exempt`, the one
+    list both walls consult. The answer is the one the dependency gave: same status,
+    same `{"detail": ...}` body.
+    """
+
+    async def dispatch(self, request: Request, call_next):
+        if not _acl_exempt(request.url.path):
+            try:
+                _check_token(request.headers.get("authorization"))
+            except HTTPException as e:
+                return JSONResponse(status_code=e.status_code, content={"detail": e.detail})
+        return await call_next(request)
+
+
+def install_token_gate(app: FastAPI) -> None:
+    """Install BearerTokenMiddleware. Call BEFORE install_tailnet_acl: the middleware
+    added last runs first, and the source-IP ACL must stay the outer wall, so a
+    non-tailnet caller is told 403 whatever it sends."""
+    app.add_middleware(BearerTokenMiddleware)
 
 
 def _is_loopback_host(host: str) -> bool:

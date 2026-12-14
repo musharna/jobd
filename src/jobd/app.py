@@ -25,7 +25,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
 from jobd import __version__
-from jobd.auth import install_tailnet_acl, require_token
+from jobd.auth import install_tailnet_acl, install_token_gate, require_token
 from jobd.broker.constants import (
     AUTO_PREEMPT_MIN_RUNTIME_SECONDS,  # noqa: F401  # re-exported: tests read jobd.app.AUTO_PREEMPT_MIN_RUNTIME_SECONDS
     SWEEP_INTERVAL_SECONDS,
@@ -126,6 +126,10 @@ def build_app(
         redoc_url=None,
         openapi_url=None,
     )
+    # Order matters: the middleware added last runs first. The token gate goes in
+    # first so the source-IP ACL wraps it; both answer from the headers alone, so a
+    # refused caller's body is never read (FastAPI reads it before dependencies run).
+    install_token_gate(app)
     install_tailnet_acl(app)
 
     # Connection pool (audit 2026-07-12): SQLAlchemy's QueuePool defaults to

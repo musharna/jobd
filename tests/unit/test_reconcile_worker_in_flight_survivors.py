@@ -194,10 +194,10 @@ def test_a_row_that_left_its_state_before_the_write_is_not_recorded(db, frozen, 
             complete_lands(session, job_id)
         return real_cas(session, job_id, expected, **values)
 
-    def honour(session, job_id, expected, *, now):
+    def honour(session, job_id, expected, *, now, fence=()):
         if job_id == raced_requeue:
             complete_lands(session, job_id)
-        return real_honour(session, job_id, expected, now=now)
+        return real_honour(session, job_id, expected, now=now, fence=fence)
 
     monkeypatch.setattr(state_mod, "_cas_state", cas)
     monkeypatch.setattr(state_mod, "_honor_pending_cancel", honour)

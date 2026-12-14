@@ -168,8 +168,8 @@ def test_requeue_does_not_drop_a_cancel_that_lands_after_the_honour_check(db, mo
     calm = _claimed(db, signal=None, last_enqueued_at=T0)
     real = state_mod._honor_pending_cancel
 
-    def honour_then_cancel_lands(session, job_id, expected, *, now):
-        n = real(session, job_id, expected, now=now)
+    def honour_then_cancel_lands(session, job_id, expected, *, now, fence=()):
+        n = real(session, job_id, expected, now=now, fence=fence)
         if job_id == raced:
             from sqlalchemy import update
 
