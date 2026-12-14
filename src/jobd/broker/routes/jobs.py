@@ -13,6 +13,7 @@ import codecs
 import json
 import logging
 from datetime import UTC, datetime, timedelta
+from typing import Annotated
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request, Response
 from sqlalchemy import func, or_, select
@@ -31,6 +32,7 @@ from jobd.broker.context import BrokerDeps
 from jobd.broker.events import _emit_event
 from jobd.broker.jobinfo import _build_eta_ctx, _to_info, presentable_warning_clause
 from jobd.broker.joblog import job_log_path
+from jobd.broker.routes.strict import StrictJSONRoute
 from jobd.broker.scheduling import _build_snapshots
 from jobd.broker.state import (
     _arm_cancel_signal,
@@ -40,6 +42,7 @@ from jobd.broker.state import (
     _land_late_completion,
     _reject_stale_worker,
     _requeue_or_honor_cancel,
+    _same_claim,
     _uncascade_on_parent_resurrect,
 )
 from jobd.broker.submit import submit_job
@@ -52,6 +55,7 @@ from jobd.models import (
     AdmissionRefusal,
     CancelRequest,
     CompletePayload,
+    Int64,
     JobAdopt,
     JobInfo,
     JobRequires,
@@ -63,7 +67,7 @@ log = logging.getLogger("jobd")
 
 
 def build_router(deps: BrokerDeps) -> APIRouter:
-    router = APIRouter()
+    router = APIRouter(route_class=StrictJSONRoute)
     SessionLocal = deps.session_local
     logs_dir = deps.logs_dir
     state = deps.state
@@ -103,9 +107,9 @@ def build_router(deps: BrokerDeps) -> APIRouter:
         state_filter: JobState | None = None,
         project: str | None = None,
         warnings_only: bool = False,
-        array_id: int | None = None,
+        array_id: Int64 | None = None,
         limit: int | None = Query(None, ge=1, le=LIST_LIMIT_MAX),
-        offset: int = Query(0, ge=0),
+        offset: Annotated[Int64, Query(ge=0)] = 0,
     ):
         """List jobs, newest first.
 
@@ -154,7 +158,7 @@ def build_router(deps: BrokerDeps) -> APIRouter:
             return [_to_info(j, eta_ctx) for j in jobs]
 
     @router.get("/jobs/{job_id}", response_model=JobInfo)
-    def get_job(job_id: int):
+    def get_job(job_id: Int64):
         with SessionLocal() as session:
             job = session.get(Job, job_id)
             if job is None:
@@ -164,10 +168,10 @@ def build_router(deps: BrokerDeps) -> APIRouter:
 
     @router.post("/jobs/{job_id}/log")
     async def append_log(
-        job_id: int,
+        job_id: Int64,
         request: Request,
         x_jobd_worker: str | None = Header(default=None),
-        x_jobd_dispatch: int | None = Header(default=None),
+        x_jobd_dispatch: Annotated[Int64 | None, Header()] = None,
     ):
         with SessionLocal() as session:
             job = session.get(Job, job_id)
@@ -220,9 +224,9 @@ def build_router(deps: BrokerDeps) -> APIRouter:
 
     @router.post("/jobs/{job_id}/started", response_model=JobInfo)
     def started_job(
-        job_id: int,
+        job_id: Int64,
         x_jobd_worker: str | None = Header(default=None),
-        x_jobd_dispatch: int | None = Header(default=None),
+        x_jobd_dispatch: Annotated[Int64 | None, Header()] = None,
     ):
         """Worker reports subprocess.Popen returned: assigned -> running.
 
@@ -251,8 +255,16 @@ def build_router(deps: BrokerDeps) -> APIRouter:
             # Guarded assigned->running: win only if the row is still ASSIGNED,
             # so a /started that races a concurrent sweeper orphan (or a cancel
             # that already went terminal) can't re-open a job that has left
-            # ASSIGNED. Terminal / already-running states remain no-ops.
-            won = _cas_state(session, job_id, (JobState.ASSIGNED,), state=JobState.RUNNING)
+            # ASSIGNED. Terminal / already-running states remain no-ops. And
+            # only on the claim just validated: requeued and re-claimed since,
+            # it is ASSIGNED to someone else (_same_claim).
+            won = _cas_state(
+                session,
+                job_id,
+                (JobState.ASSIGNED,),
+                fence=_same_claim(job),
+                state=JobState.RUNNING,
+            )
             if won:
                 session.commit()
                 session.refresh(job)
@@ -268,7 +280,9 @@ def build_router(deps: BrokerDeps) -> APIRouter:
                 session.refresh(job)
             return _to_info(job)
 
-    def _retry_failed_attempt(session, job: Job, exit_code: int | None) -> JobInfo | None:
+    def _retry_failed_attempt(
+        session, job: Job, exit_code: int | None, claim: tuple
+    ) -> JobInfo | None:
         """Put a failed attempt back in the queue. None = lost the row to a
         concurrent transition; the caller falls through to the terminal path,
         whose own compare-and-swap then decides."""
@@ -293,6 +307,8 @@ def build_router(deps: BrokerDeps) -> APIRouter:
             # not while it is deliberately held back.
             last_enqueued_at=not_before,
             reset_queue_clock=False,
+            # A re-sent /complete must not requeue the retry's next claim.
+            fence=claim,
         )
         if outcome == "lost":
             return None
@@ -332,10 +348,10 @@ def build_router(deps: BrokerDeps) -> APIRouter:
 
     @router.post("/jobs/{job_id}/complete", response_model=JobInfo)
     def complete_job(
-        job_id: int,
+        job_id: Int64,
         payload: CompletePayload,
         x_jobd_worker: str | None = Header(default=None),
-        x_jobd_dispatch: int | None = Header(default=None),
+        x_jobd_dispatch: Annotated[Int64 | None, Header()] = None,
     ):
         exit_code = payload.exit_code
         final_state = payload.final_state
@@ -362,6 +378,9 @@ def build_router(deps: BrokerDeps) -> APIRouter:
                 job_seq=job.dispatch_seq,
                 reporting_seq=x_jobd_dispatch,
             )
+            # The claim that check passed on. Every write below is fenced to it,
+            # so the check and the write cannot be split by another writer.
+            claim = _same_claim(job)
             # final_state must name a valid terminal state. Reject garbage so a
             # typo'd worker payload can't strand the job in a non-enum state that
             # later raises ValueError in JobState(job.state) on every read.
@@ -393,7 +412,7 @@ def build_router(deps: BrokerDeps) -> APIRouter:
                 and (job.attempt or 0) < (job.max_retries or 0)
                 and job.state in (JobState.ASSIGNED.value, JobState.RUNNING.value)
             ):
-                retried = _retry_failed_attempt(session, job, exit_code)
+                retried = _retry_failed_attempt(session, job, exit_code, claim)
                 if retried is not None:
                     return retried
             # Terminal is terminal: a job already in a terminal state ignores a
@@ -404,6 +423,10 @@ def build_router(deps: BrokerDeps) -> APIRouter:
             # non-terminal state) rather than a read-then-check so it can't race
             # a concurrent sweeper orphan: read-check-write let a late /complete
             # clobber a just-set ORPHANED back to COMPLETED (and vice versa).
+            # Fenced to the claim validated above (`claim`): QUEUED is
+            # non-terminal too, so without it a duplicate of this report, racing
+            # the one that requeued the job for a retry, turned the retry into
+            # FAILED, and a report from a reclaimed run ended the next claim's.
             complete_values: dict = dict(
                 state=final_state,
                 exit_code=exit_code,
@@ -418,7 +441,7 @@ def build_router(deps: BrokerDeps) -> APIRouter:
             complete_values.update(
                 peak_fields(job_id, payload.peak_vram_gb, payload.peak_vram_method)
             )
-            won = _cas_state(session, job_id, NON_TERMINAL_STATES, **complete_values)
+            won = _cas_state(session, job_id, NON_TERMINAL_STATES, fence=claim, **complete_values)
             restored: list[tuple[int, str]] = []
             if not won and x_jobd_worker is not None and x_jobd_dispatch is not None:
                 # _reject_stale_worker above has matched both headers to this
@@ -427,7 +450,10 @@ def build_router(deps: BrokerDeps) -> APIRouter:
                 # the orphaning cascade-cancelled come back before the real
                 # outcome cascades.
                 won = _land_late_completion(
-                    session, job_id, **{**complete_values, "termination_reason": termination_reason}
+                    session,
+                    job_id,
+                    fence=claim,
+                    **{**complete_values, "termination_reason": termination_reason},
                 )
                 if won:
                     session.refresh(job)
@@ -470,7 +496,7 @@ def build_router(deps: BrokerDeps) -> APIRouter:
             return _to_info(job)
 
     @router.post("/jobs/{job_id}/cancel", response_model=JobInfo)
-    def cancel_job(job_id: int, req: CancelRequest | None = None):
+    def cancel_job(job_id: Int64, req: CancelRequest | None = None):
         reason = req.reason if req is not None else None
         with SessionLocal() as session:
             job = session.get(Job, job_id)
@@ -527,7 +553,7 @@ def build_router(deps: BrokerDeps) -> APIRouter:
             return _to_info(job)
 
     @router.post("/jobs/{job_id}/preempt", response_model=JobInfo)
-    def preempt_job(job_id: int):
+    def preempt_job(job_id: Int64):
         """Preempt a running/assigned job. Worker SIGTERMs the child with
         the same grace flow as cancel; final state will be 'preempted'.
         Refuses if job is not running/assigned (409) or not preemptible (409)."""
@@ -554,7 +580,7 @@ def build_router(deps: BrokerDeps) -> APIRouter:
             return _to_info(job)
 
     @router.post("/jobs/{job_id}/preempt-blockers")
-    def preempt_blockers(job_id: int, force: bool = False):
+    def preempt_blockers(job_id: Int64, force: bool = False):
         """Manual escalation: find a preemptible blocker for queued job
         `job_id` on its eligible workers and signal it now (skipping the
         sweeper's queue-age and runtime guards). With `force=true`, also
@@ -645,7 +671,7 @@ def build_router(deps: BrokerDeps) -> APIRouter:
             return {"signaled": candidate.id, "worker": candidate.worker}
 
     @router.get("/jobs/{job_id}/signal")
-    def get_signal(job_id: int):
+    def get_signal(job_id: Int64):
         with SessionLocal() as session:
             job = session.get(Job, job_id)
             if job is None:
@@ -653,7 +679,7 @@ def build_router(deps: BrokerDeps) -> APIRouter:
             return {"signal": job.signal}
 
     @router.post("/jobs/{job_id}/checkpoint-complete")
-    def checkpoint_complete(job_id: int):
+    def checkpoint_complete(job_id: Int64):
         """Worker observed the user's `jobd-checkpoint-complete` token in
         job stdout during a preempt grace window. Pure observability:
         appends a `checkpoint_complete` event to events.jsonl. No state
@@ -676,10 +702,10 @@ def build_router(deps: BrokerDeps) -> APIRouter:
 
     @router.post("/jobs/{job_id}/refuse-admission", response_model=JobInfo)
     def refuse_admission(
-        job_id: int,
+        job_id: Int64,
         payload: AdmissionRefusal,
         x_jobd_worker: str | None = Header(default=None),
-        x_jobd_dispatch: int | None = Header(default=None),
+        x_jobd_dispatch: Annotated[Int64 | None, Header()] = None,
     ):
         # Thin adapter. The admission decision tree — stale-worker rejection, the
         # ASSIGNED guard, pending-cancel honouring, and the requeue / terminal-fail /
@@ -696,7 +722,7 @@ def build_router(deps: BrokerDeps) -> APIRouter:
         )
 
     @router.get("/jobs/{job_id}/output")
-    def get_output(job_id: int, tail: int = 8192):
+    def get_output(job_id: Int64, tail: Int64 = 8192):
         """Return the last `tail` bytes of the job's captured stdout+stderr.
 
         The worker streams log chunks to /log, which the broker appends to
@@ -741,7 +767,7 @@ def build_router(deps: BrokerDeps) -> APIRouter:
         }
 
     @router.get("/wait/{job_id}")
-    async def wait_job(job_id: int, offset: int = Query(0, ge=0)):
+    async def wait_job(job_id: Int64, offset: Annotated[Int64, Query(ge=0)] = 0):
         # `offset` resumes the stream after a dropped connection: each log
         # event's SSE `id` is the byte offset of the log text delivered so far,
         # and a client that reconnects with `?offset=<id>` gets the rest of the

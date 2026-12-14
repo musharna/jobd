@@ -19,6 +19,8 @@
      "jobd/auth.py:require_token": 1,
      "jobd/broker/routes/events.py:build_router.<locals>.get_events": 1,
      "jobd/broker/routes/events.py:build_router.<locals>.get_events.<locals>._match": 132,
+     "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler": 1,
+     "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler.<locals>.strict_handler": 1,
      "jobd/events.py:_iter_lines_reverse": 1,
      "jobd/events.py:read_events": 1
     },
@@ -26,7 +28,7 @@
    },
    "http": 1,
    "matcher_calls": 0,
-   "py_calls": 144,
+   "py_calls": 146,
    "sql": 0,
    "witness": {
     "kinds": "d563e4599d9ca682",
@@ -48,11 +50,15 @@
      "jobd/auth.py:_token_required": 4,
      "jobd/auth.py:require_token": 2,
      "jobd/broker/adopt.py:adopted_jobs_for_host": 1,
+     "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler": 2,
+     "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler.<locals>.strict_handler": 2,
+     "jobd/broker/routes/strict.py:_StrictJSONRequest.json": 1,
      "jobd/broker/routes/workers.py:build_router.<locals>.heartbeat": 1,
      "jobd/broker/routes/workers.py:build_router.<locals>.list_workers": 1,
      "jobd/broker/state.py:_promote_launched": 1,
      "jobd/models.py:WorkerInfo._ser_dt": 4,
-     "jobd/models.py:_as_utc_iso": 4
+     "jobd/models.py:_as_utc_iso": 4,
+     "jobd/strict_json.py:loads": 1
     },
     "sql": {
      "SELECT jobs": 1,
@@ -62,7 +68,7 @@
    },
    "http": 2,
    "matcher_calls": 0,
-   "py_calls": 30,
+   "py_calls": 36,
    "sql": 4,
    "witness": {
     "host": "charlie",
@@ -83,7 +89,9 @@
      "jobd/auth.py:_token_required": 2,
      "jobd/auth.py:require_token": 1,
      "jobd/broker/joblog.py:job_log_path": 1,
-     "jobd/broker/routes/jobs.py:build_router.<locals>.get_output": 1
+     "jobd/broker/routes/jobs.py:build_router.<locals>.get_output": 1,
+     "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler": 1,
+     "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler.<locals>.strict_handler": 1
     },
     "sql": {
      "SELECT jobs": 1
@@ -91,7 +99,7 @@
    },
    "http": 1,
    "matcher_calls": 0,
-   "py_calls": 11,
+   "py_calls": 13,
    "sql": 1,
    "witness": {
     "size": 114,
@@ -116,6 +124,8 @@
      "jobd/broker/jobinfo.py:_redact_env": 1,
      "jobd/broker/jobinfo.py:_to_info": 1,
      "jobd/broker/routes/jobs.py:build_router.<locals>.get_job": 1,
+     "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler": 1,
+     "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler.<locals>.strict_handler": 1,
      "jobd/estimator.py:make_predict_cache": 1,
      "jobd/models.py:JobInfo._ser_dt": 4,
      "jobd/models.py:_as_utc_iso": 4
@@ -126,7 +136,7 @@
    },
    "http": 1,
    "matcher_calls": 0,
-   "py_calls": 23,
+   "py_calls": 25,
    "sql": 3,
    "witness": {
     "exit": 0,
@@ -153,6 +163,8 @@
      "jobd/broker/jobinfo.py:_redact_env": 2,
      "jobd/broker/jobinfo.py:_to_info": 2,
      "jobd/broker/routes/jobs.py:build_router.<locals>.list_jobs": 1,
+     "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler": 1,
+     "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler.<locals>.strict_handler": 1,
      "jobd/config.py:canonical_project_name": 1,
      "jobd/estimator.py:make_predict_cache": 1,
      "jobd/models.py:JobInfo._ser_dt": 8,
@@ -164,7 +176,7 @@
    },
    "http": 1,
    "matcher_calls": 0,
-   "py_calls": 35,
+   "py_calls": 37,
    "sql": 4,
    "witness": {
     "ids": [
@@ -192,6 +204,8 @@
      "jobd/broker/jobinfo.py:_redact_env": 40,
      "jobd/broker/jobinfo.py:_to_info": 40,
      "jobd/broker/routes/jobs.py:build_router.<locals>.list_jobs": 1,
+     "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler": 1,
+     "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler.<locals>.strict_handler": 1,
      "jobd/ctest_eta.py:predict_ctest": 12,
      "jobd/estimator.py:WallPrediction.basis": 12,
      "jobd/estimator.py:_PredictCache.get": 76,
@@ -210,7 +224,7 @@
    },
    "http": 1,
    "matcher_calls": 0,
-   "py_calls": 808,
+   "py_calls": 810,
    "sql": 6,
    "witness": {
     "ids": "4077514da5d5d808",
@@ -238,6 +252,9 @@
      "jobd/broker/jobinfo.py:_redact_env": 1,
      "jobd/broker/jobinfo.py:_to_info": 1,
      "jobd/broker/routes/jobs.py:build_router.<locals>.submit": 1,
+     "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler": 1,
+     "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler.<locals>.strict_handler": 1,
+     "jobd/broker/routes/strict.py:_StrictJSONRequest.json": 1,
      "jobd/broker/scheduling.py:_build_snapshots": 2,
      "jobd/broker/scheduling.py:_serialization_warning": 1,
      "jobd/broker/submit.py:submit_job": 1,
@@ -280,7 +297,8 @@
      "jobd/models.py:JobSubmit._launchable_cwd": 1,
      "jobd/models.py:_as_utc_iso": 4,
      "jobd/models.py:_refuse_nul": 3,
-     "jobd/models.py:_refuse_nul_args": 1
+     "jobd/models.py:_refuse_nul_args": 1,
+     "jobd/strict_json.py:loads": 1
     },
     "sql": {
      "INSERT jobs": 1,
@@ -290,7 +308,7 @@
    },
    "http": 1,
    "matcher_calls": 53,
-   "py_calls": 108,
+   "py_calls": 112,
    "sql": 7,
    "witness": {
     "id": 41,
@@ -312,6 +330,9 @@
      "jobd/auth.py:_token_required": 2,
      "jobd/auth.py:require_token": 1,
      "jobd/broker/routes/jobs.py:build_router.<locals>.submit": 1,
+     "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler": 1,
+     "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler.<locals>.strict_handler": 1,
+     "jobd/broker/routes/strict.py:_StrictJSONRequest.json": 1,
      "jobd/broker/scheduling.py:_build_snapshots": 2,
      "jobd/broker/scheduling.py:_serialization_warning": 1,
      "jobd/broker/submit.py:submit_job": 1,
@@ -343,7 +364,8 @@
      "jobd/models.py:JobSubmit._launchable_cmd": 1,
      "jobd/models.py:JobSubmit._launchable_cwd": 1,
      "jobd/models.py:_refuse_nul": 3,
-     "jobd/models.py:_refuse_nul_args": 1
+     "jobd/models.py:_refuse_nul_args": 1,
+     "jobd/strict_json.py:loads": 1
     },
     "sql": {
      "SELECT jobs": 1,
@@ -352,7 +374,7 @@
    },
    "http": 1,
    "matcher_calls": 66,
-   "py_calls": 94,
+   "py_calls": 98,
    "sql": 3,
    "witness": {
     "state": "dry-run",
@@ -375,6 +397,8 @@
      "jobd/auth.py:_check_token": 2,
      "jobd/auth.py:_token_required": 2,
      "jobd/auth.py:require_token": 1,
+     "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler": 1,
+     "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler.<locals>.strict_handler": 1,
      "jobd/broker/routes/workers.py:build_router.<locals>.list_workers": 1,
      "jobd/models.py:WorkerInfo._ser_dt": 4,
      "jobd/models.py:_as_utc_iso": 4
@@ -385,7 +409,7 @@
    },
    "http": 1,
    "matcher_calls": 0,
-   "py_calls": 18,
+   "py_calls": 20,
    "sql": 1,
    "witness": [
     [
@@ -425,6 +449,8 @@
      "jobd/auth.py:require_token": 1,
      "jobd/broker/routes/events.py:build_router.<locals>.get_events": 1,
      "jobd/broker/routes/events.py:build_router.<locals>.get_events.<locals>._match": 132,
+     "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler": 1,
+     "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler.<locals>.strict_handler": 1,
      "jobd/client.py:JobdClient.__init__": 1,
      "jobd/client.py:JobdClient._request": 1,
      "jobd/client.py:JobdClient.events": 1,
@@ -446,7 +472,7 @@
    },
    "http": 1,
    "matcher_calls": 0,
-   "py_calls": 159,
+   "py_calls": 161,
    "sql": 0,
    "witness": {
     "kinds": [
@@ -476,6 +502,8 @@
      "jobd/broker/jobinfo.py:_redact_env": 12,
      "jobd/broker/jobinfo.py:_to_info": 12,
      "jobd/broker/routes/jobs.py:build_router.<locals>.list_jobs": 3,
+     "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler": 3,
+     "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler.<locals>.strict_handler": 3,
      "jobd/client.py:JobdClient.__init__": 1,
      "jobd/client.py:JobdClient._request": 3,
      "jobd/client.py:JobdClient.list_jobs_with_total": 3,
@@ -513,7 +541,7 @@
    },
    "http": 3,
    "matcher_calls": 0,
-   "py_calls": 593,
+   "py_calls": 599,
    "sql": 14,
    "witness": {
     "counts": {
@@ -555,6 +583,8 @@
      "jobd/broker/jobinfo.py:_redact_env": 2,
      "jobd/broker/jobinfo.py:_to_info": 2,
      "jobd/broker/routes/jobs.py:build_router.<locals>.list_jobs": 1,
+     "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler": 1,
+     "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler.<locals>.strict_handler": 1,
      "jobd/client.py:JobdClient.__init__": 1,
      "jobd/client.py:JobdClient._request": 1,
      "jobd/client.py:JobdClient.list_jobs_with_total": 1,
@@ -585,7 +615,7 @@
    },
    "http": 1,
    "matcher_calls": 0,
-   "py_calls": 60,
+   "py_calls": 62,
    "sql": 4,
    "witness": {
     "counts": {
@@ -612,6 +642,8 @@
      "jobd/auth.py:require_token": 1,
      "jobd/broker/joblog.py:job_log_path": 1,
      "jobd/broker/routes/jobs.py:build_router.<locals>.get_output": 1,
+     "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler": 1,
+     "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler.<locals>.strict_handler": 1,
      "jobd/client.py:JobdClient.__init__": 1,
      "jobd/client.py:JobdClient._request": 1,
      "jobd/client.py:JobdClient.logs": 1,
@@ -633,7 +665,7 @@
    },
    "http": 1,
    "matcher_calls": 0,
-   "py_calls": 26,
+   "py_calls": 28,
    "sql": 1,
    "witness": {
     "size": 114,
@@ -658,6 +690,8 @@
      "jobd/broker/jobinfo.py:_redact_env": 1,
      "jobd/broker/jobinfo.py:_to_info": 1,
      "jobd/broker/routes/jobs.py:build_router.<locals>.get_job": 1,
+     "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler": 1,
+     "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler.<locals>.strict_handler": 1,
      "jobd/client.py:JobdClient.__init__": 1,
      "jobd/client.py:JobdClient._request": 1,
      "jobd/client.py:JobdClient.status": 1,
@@ -685,7 +719,7 @@
    },
    "http": 1,
    "matcher_calls": 0,
-   "py_calls": 42,
+   "py_calls": 44,
    "sql": 3,
    "witness": {
     "host": "charlie",
@@ -714,6 +748,9 @@
      "jobd/broker/jobinfo.py:_redact_env": 1,
      "jobd/broker/jobinfo.py:_to_info": 1,
      "jobd/broker/routes/jobs.py:build_router.<locals>.submit": 1,
+     "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler": 1,
+     "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler.<locals>.strict_handler": 1,
+     "jobd/broker/routes/strict.py:_StrictJSONRequest.json": 1,
      "jobd/broker/scheduling.py:_build_snapshots": 2,
      "jobd/broker/scheduling.py:_serialization_warning": 1,
      "jobd/broker/submit.py:submit_job": 1,
@@ -771,7 +808,8 @@
      "jobd/models.py:JobSubmit._launchable_cwd": 1,
      "jobd/models.py:_as_utc_iso": 4,
      "jobd/models.py:_refuse_nul": 4,
-     "jobd/models.py:_refuse_nul_args": 1
+     "jobd/models.py:_refuse_nul_args": 1,
+     "jobd/strict_json.py:loads": 1
     },
     "sql": {
      "INSERT jobs": 1,
@@ -781,7 +819,7 @@
    },
    "http": 1,
    "matcher_calls": 25,
-   "py_calls": 101,
+   "py_calls": 105,
    "sql": 7,
    "witness": {
     "job_id": 41,
@@ -802,6 +840,9 @@
      "jobd/auth.py:_token_required": 2,
      "jobd/auth.py:require_token": 1,
      "jobd/broker/routes/jobs.py:build_router.<locals>.submit": 1,
+     "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler": 1,
+     "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler.<locals>.strict_handler": 1,
+     "jobd/broker/routes/strict.py:_StrictJSONRequest.json": 1,
      "jobd/broker/scheduling.py:_build_snapshots": 2,
      "jobd/broker/scheduling.py:_serialization_warning": 1,
      "jobd/broker/submit.py:submit_job": 1,
@@ -849,7 +890,8 @@
      "jobd/models.py:JobSubmit._launchable_cmd": 1,
      "jobd/models.py:JobSubmit._launchable_cwd": 1,
      "jobd/models.py:_refuse_nul": 4,
-     "jobd/models.py:_refuse_nul_args": 1
+     "jobd/models.py:_refuse_nul_args": 1,
+     "jobd/strict_json.py:loads": 1
     },
     "sql": {
      "SELECT jobs": 1,
@@ -858,7 +900,7 @@
    },
    "http": 1,
    "matcher_calls": 66,
-   "py_calls": 112,
+   "py_calls": 116,
    "sql": 3,
    "witness": {
     "state": "dry-run",
@@ -881,6 +923,8 @@
      "jobd/auth.py:_check_token": 2,
      "jobd/auth.py:_token_required": 2,
      "jobd/auth.py:require_token": 1,
+     "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler": 1,
+     "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler.<locals>.strict_handler": 1,
      "jobd/broker/routes/workers.py:build_router.<locals>.list_workers": 1,
      "jobd/client.py:JobdClient.__init__": 1,
      "jobd/client.py:JobdClient._request": 1,
@@ -906,7 +950,7 @@
    },
    "http": 1,
    "matcher_calls": 0,
-   "py_calls": 34,
+   "py_calls": 36,
    "sql": 1,
    "witness": {
     "health": "healthy",
@@ -935,6 +979,9 @@
      "jobd/broker/events.py:_emit_event": 4,
      "jobd/broker/jobinfo.py:_presentable_warning": 4,
      "jobd/broker/jobinfo.py:_to_info": 4,
+     "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler": 4,
+     "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler.<locals>.strict_handler": 4,
+     "jobd/broker/routes/strict.py:_StrictJSONRequest.json": 4,
      "jobd/broker/routes/workers.py:build_router.<locals>.next_job": 4,
      "jobd/broker/routes/workers.py:build_router.<locals>.next_job.<locals>._attempt": 4,
      "jobd/broker/routes/workers.py:build_router.<locals>.next_job.<locals>._attempt.<locals>.<genexpr>": 42,
@@ -954,7 +1001,8 @@
      "jobd/matcher.py:pick_next_job": 4,
      "jobd/matcher.py:pick_next_job.<locals>.<lambda>": 42,
      "jobd/models.py:JobInfo._ser_dt": 16,
-     "jobd/models.py:_as_utc_iso": 16
+     "jobd/models.py:_as_utc_iso": 16,
+     "jobd/strict_json.py:loads": 4
     },
     "sql": {
      "SELECT jobs": 12,
@@ -964,7 +1012,7 @@
    },
    "http": 4,
    "matcher_calls": 101,
-   "py_calls": 311,
+   "py_calls": 327,
    "sql": 20,
    "witness": [
     [

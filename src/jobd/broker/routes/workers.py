@@ -15,13 +15,14 @@ from contextlib import suppress
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, literal, select
 
 from jobd.broker.adopt import adopted_jobs_for_host, adoption_fills_host
 from jobd.broker.constants import _LONGPOLL_RECHECK_S
 from jobd.broker.context import BrokerDeps
 from jobd.broker.events import _emit_event
 from jobd.broker.jobinfo import _to_info
+from jobd.broker.routes.strict import StrictJSONRoute
 from jobd.broker.state import (
     _deps_satisfied_bulk,
     _emit_cascade_cancellations,
@@ -41,7 +42,7 @@ from jobd.models import (
 
 
 def build_router(deps: BrokerDeps) -> APIRouter:
-    router = APIRouter()
+    router = APIRouter(route_class=StrictJSONRoute)
     SessionLocal = deps.session_local
     logs_dir = deps.logs_dir
     state = deps.state
@@ -99,14 +100,33 @@ def build_router(deps: BrokerDeps) -> APIRouter:
     @router.post("/heartbeat")
     def heartbeat(hb: WorkerHeartbeat):
         with SessionLocal() as session:
+            now = datetime.now(UTC)
             worker = session.execute(
                 select(Worker).where(Worker.host == hb.host)
             ).scalar_one_or_none()
-            is_first_heartbeat = worker is None
-            now = datetime.now(UTC)
+            is_first_heartbeat = False
             if worker is None:
-                worker = Worker(host=hb.host, last_heartbeat=now)
-                session.add(worker)
+                # Register the host with ONE statement: insert it unless a row
+                # exists. This was an ORM add on "not found"; two first
+                # heartbeats for a host (a POST re-sent after a client-side
+                # timeout, a fleet re-registering after a broker restart) both
+                # saw no row, both inserted, and the loser's commit raised
+                # IntegrityError on uq_worker_host out of the endpoint as a 500.
+                # On SQLite the INSERT ... SELECT runs its NOT EXISTS under the
+                # write lock it takes, so exactly one caller inserts; the others
+                # insert nothing and update the row it made.
+                is_first_heartbeat = bool(
+                    session.execute(
+                        Worker.__table__.insert().from_select(  # type: ignore[attr-defined]  # SQLAlchemy: Table.insert on __table__
+                            ["host", "last_heartbeat"],
+                            select(
+                                literal(hb.host, Worker.host.type),
+                                literal(now, Worker.last_heartbeat.type),
+                            ).where(~exists().where(Worker.host == hb.host)),
+                        )
+                    ).rowcount
+                )
+                worker = session.execute(select(Worker).where(Worker.host == hb.host)).scalar_one()
             worker.host_aliases_json = json.dumps(hb.host_aliases)
             worker.last_heartbeat = now
             worker.free_vram_gb = hb.free_vram_gb
@@ -138,7 +158,7 @@ def build_router(deps: BrokerDeps) -> APIRouter:
             promoted = _promote_launched(
                 session,
                 hb.host,
-                {int(k) for k, pids in (hb.in_flight_pids or {}).items() if pids and k.isdigit()},
+                {job_id for job_id, pids in (hb.in_flight_pids or {}).items() if pids},
             )
             if hb.in_flight_job_ids is not None:
                 (

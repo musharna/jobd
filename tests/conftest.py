@@ -19,6 +19,26 @@ def _bypass_auth_for_tests(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _host_terminal_cannot_reach_typer(monkeypatch):
+    """Render every in-process CLI run as on a plain, unforced terminal.
+
+    Typer reads GITHUB_ACTIONS, FORCE_COLOR and PY_COLORS (FORCE_TERMINAL) and
+    TERMINAL_WIDTH (MAX_WIDTH) once, at import. On a GitHub runner that forces
+    rich's terminal, so a usage error came out in colour inside a panel and a
+    test that searched it for its message passed here and failed in CI, twice
+    (#266, #299). Holding both unset, and rich's own colour variables removed,
+    makes the host's terminal unable to change what a test reads. A test that
+    wants colour asks for it, as tests/unit/cli_rig.py does.
+    """
+    from typer import rich_utils
+
+    monkeypatch.setattr(rich_utils, "FORCE_TERMINAL", None, raising=True)
+    monkeypatch.setattr(rich_utils, "MAX_WIDTH", None, raising=True)
+    for var in ("FORCE_COLOR", "PY_COLORS", "TTY_COMPATIBLE", "TTY_INTERACTIVE"):
+        monkeypatch.delenv(var, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _test_scope_namespace():
     """Name every scope a test creates in a namespace no real broker has.
 
