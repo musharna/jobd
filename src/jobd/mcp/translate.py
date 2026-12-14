@@ -71,8 +71,11 @@ def _parse_iso(ts: object) -> datetime | None:
     # The value is whatever the broker's JSON held; only a string can be a timestamp.
     if not isinstance(ts, str) or not ts:
         return None
-    if ts.endswith("Z"):
-        ts = ts[:-1] + "+00:00"
+    # No "Z" -> "+00:00" rewrite: fromisoformat reads "Z" itself on every
+    # supported Python (>= 3.11). The rewrite turned a date-only "2026-04-26Z"
+    # into "2026-04-26+00:00", which fromisoformat reads as a NAIVE midnight
+    # (any character separates date from time), and xlate_job_info then raised
+    # TypeError subtracting it from an aware finished_at.
     try:
         return datetime.fromisoformat(ts)
     except ValueError:
