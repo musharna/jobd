@@ -1,0 +1,1 @@
+- The broker refuses a request float spelled as a non-finite string (`"nan"`, `"inf"`, `"Infinity"`) with a 422 naming the field: a heartbeat or `/next-job` carrying one answered 500, `/submit` with `"vram_gb": "inf"` queued the job and then answered 500, and `/next-job` with `"wait_s": "inf"` never returned.

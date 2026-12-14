@@ -45,6 +45,7 @@ def _parse_since(s: str) -> datetime:
 def _emit_event(
     logs_dir: Path,
     event: str,
+    /,
     *,
     source: str,
     job_id: int | None = None,
@@ -56,6 +57,10 @@ def _emit_event(
     Schema: {ts, source, event, job_id, project, payload}.
     Best-effort: errors are logged at WARNING and swallowed so observability
     never breaks broker liveness.
+
+    `logs_dir` and `event` are positional-only so that `**payload` can carry a
+    key of either name: POST /events forwards a caller's payload here, and a
+    `logs_dir` key used to collide with the parameter (an uncaught 500).
     """
     # M-3: mirror every event to a Prometheus Counter for rate-based alerting.
     # Guarded like the jsonl append below — observability never breaks liveness.
