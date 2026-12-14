@@ -866,10 +866,17 @@ def _worker_health_banner(client: JobdClient) -> None:
 def _parse_array_token(s: str) -> int | None:
     """Parse an array id token like `A42` / `a42` → 42. Returns None if `s` is
     not in that form (so callers can distinguish a bad value from a plain int).
+
+    `isdecimal`, not `isdigit`: `isdigit` is also true of superscripts and
+    circled digits ("A²"), which int() refuses. int() also refuses more than
+    4300 digits; such a token is not an array id either.
     """
-    if len(s) >= 2 and s[0] in ("A", "a") and s[1:].isdigit():
+    if len(s) < 2 or s[0] not in ("A", "a") or not s[1:].isdecimal():
+        return None
+    try:
         return int(s[1:])
-    return None
+    except ValueError:
+        return None
 
 
 @app.command(name="list")
