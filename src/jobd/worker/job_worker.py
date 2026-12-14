@@ -1454,7 +1454,12 @@ def _spawn_workload(
             bufsize=0,
             text=False,
         )
-    except (OSError, FileNotFoundError) as e:
+    # ValueError too: Popen raises it, before any process exists, for an argument,
+    # cwd or env value holding a NUL byte or an env name holding '='. The broker
+    # refuses those at submit now, but a row queued earlier (or handed out by an
+    # older broker) still arrives; uncaught, it escaped run_job without a terminal
+    # post and the job sat `assigned` until the reconcile requeued it.
+    except (OSError, ValueError) as e:
         log.error("failed to start job %s: %s", job_id, e)
         try:
             client.post(

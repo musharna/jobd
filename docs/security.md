@@ -8,7 +8,7 @@ jobd is **remote-code-execution-as-a-service by design**: clients POST `{cmd, cw
 
    **Why host networking, not port-publish:** Docker's default userland-proxy NATs all cross-host inbound traffic to the bridge gateway IP before it reaches the container, which would defeat the source-IP ACL. Host networking sidesteps the proxy entirely.
 
-2. **Shared bearer token** — every request needs `Authorization: Bearer <JOBD_API_TOKEN>`, **except the three endpoints listed under [Unauthenticated surface](#unauthenticated-surface) below**. The broker fails-loud at startup if neither `JOBD_API_TOKEN` nor `JOBD_ALLOW_NO_AUTH=1` is set.
+2. **Shared bearer token** — every request needs `Authorization: Bearer <JOBD_API_TOKEN>`, **except the three endpoints listed under [Unauthenticated surface](#unauthenticated-surface) below**. The broker fails-loud at startup if neither `JOBD_API_TOKEN` nor `JOBD_ALLOW_NO_AUTH=1` is set. The token is checked from the request headers, inside the source-IP ACL and before anything reads the request body, so a caller without it cannot make the broker buffer a body (`BearerTokenMiddleware` in `src/jobd/auth.py`).
 
 Both layers must be in place. Either alone is insufficient: a `JOBD_HOST=0.0.0.0` or public-interface bind defeats (1); a leaked token over a tailnet you don't fully trust defeats (2).
 

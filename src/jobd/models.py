@@ -49,6 +49,34 @@ def _as_utc_iso(v: datetime | None) -> str | None:
     return v.isoformat()
 
 
+# What `subprocess.Popen` (and POSIX under it) cannot start a process with: a NUL
+# byte in any argument, directory or environment string, and `=` in an environment
+# NAME. Popen refuses these with ValueError before a process exists. The broker used
+# to accept them, so the job queued and dispatched normally and every worker that
+# claimed it failed to launch it. Refused at the door instead, with the field named.
+def _refuse_nul(value: str, where: str) -> str:
+    if "\x00" in value:
+        raise ValueError(f"{where} contains a NUL byte, which no process can be started with")
+    return value
+
+
+def _refuse_nul_args(args: list[str], where: str) -> list[str]:
+    for i, arg in enumerate(args):
+        _refuse_nul(arg, f"{where}[{i}]")
+    return args
+
+
+def _refuse_unlaunchable_env(env: dict[str, str]) -> dict[str, str]:
+    for name, value in env.items():
+        if "=" in name or "\x00" in name:
+            raise ValueError(
+                f"env name {name!r} contains '=' or a NUL byte, "
+                "which no process environment can hold"
+            )
+        _refuse_nul(value, f"env[{name!r}]")
+    return env
+
+
 class JobState(StrEnum):
     QUEUED = "queued"
     ASSIGNED = "assigned"
@@ -119,6 +147,13 @@ class SweepAxis(BaseModel):
 
     key: str = Field(..., min_length=1)
     values: list[str] = Field(..., min_length=1)
+
+    # Each value is substituted into the command and env after validation, so it
+    # must be launchable itself.
+    @field_validator("values")
+    @classmethod
+    def _launchable_values(cls, v: list[str]) -> list[str]:
+        return _refuse_nul_args(v, "sweep value")
 
 
 class JobSubmit(BaseModel):
@@ -202,6 +237,21 @@ class JobSubmit(BaseModel):
     def clamp_delta(cls, v: int) -> int:
         return max(-50, min(50, v))
 
+    @field_validator("cmd")
+    @classmethod
+    def _launchable_cmd(cls, v: list[str]) -> list[str]:
+        return _refuse_nul_args(v, "cmd")
+
+    @field_validator("cwd")
+    @classmethod
+    def _launchable_cwd(cls, v: str) -> str:
+        return _refuse_nul(v, "cwd")
+
+    @field_validator("env")
+    @classmethod
+    def _launchable_env(cls, v: dict[str, str]) -> dict[str, str]:
+        return _refuse_unlaunchable_env(v)
+
     @model_validator(mode="after")
     def _check_sweep(self) -> JobSubmit:
         if not self.sweep:
@@ -260,6 +310,19 @@ class JobAdopt(BaseModel):
     gpu: bool = False
     vram_gb: Finite = Field(default=0, ge=0)
     submitted_via: Literal["cli", "mcp"] | None = None
+
+    # No real process's argv or cwd holds a NUL, so such a request names nothing
+    # adoptable. Refused here rather than by the JobSubmit that /adopt builds from
+    # these fields, whose ValidationError would surface as a 500.
+    @field_validator("cmd")
+    @classmethod
+    def _real_cmd(cls, v: list[str]) -> list[str]:
+        return _refuse_nul_args(v, "cmd")
+
+    @field_validator("cwd")
+    @classmethod
+    def _real_cwd(cls, v: str) -> str:
+        return _refuse_nul(v, "cwd")
 
 
 class JobInfo(BaseModel):
