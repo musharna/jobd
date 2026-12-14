@@ -276,7 +276,11 @@
      "jobd/matcher.py:vram_request_gb": 1,
      "jobd/models.py:JobInfo._ser_dt": 4,
      "jobd/models.py:JobSubmit._check_sweep": 1,
-     "jobd/models.py:_as_utc_iso": 4
+     "jobd/models.py:JobSubmit._launchable_cmd": 1,
+     "jobd/models.py:JobSubmit._launchable_cwd": 1,
+     "jobd/models.py:_as_utc_iso": 4,
+     "jobd/models.py:_refuse_nul": 3,
+     "jobd/models.py:_refuse_nul_args": 1
     },
     "sql": {
      "INSERT jobs": 1,
@@ -286,7 +290,7 @@
    },
    "http": 1,
    "matcher_calls": 53,
-   "py_calls": 102,
+   "py_calls": 108,
    "sql": 7,
    "witness": {
     "id": 41,
@@ -335,7 +339,11 @@
      "jobd/matcher.py:vram_fit_warning": 1,
      "jobd/matcher.py:vram_fit_warning.<locals>.<genexpr>": 1,
      "jobd/matcher.py:vram_request_gb": 2,
-     "jobd/models.py:JobSubmit._check_sweep": 1
+     "jobd/models.py:JobSubmit._check_sweep": 1,
+     "jobd/models.py:JobSubmit._launchable_cmd": 1,
+     "jobd/models.py:JobSubmit._launchable_cwd": 1,
+     "jobd/models.py:_refuse_nul": 3,
+     "jobd/models.py:_refuse_nul_args": 1
     },
     "sql": {
      "SELECT jobs": 1,
@@ -344,7 +352,7 @@
    },
    "http": 1,
    "matcher_calls": 66,
-   "py_calls": 88,
+   "py_calls": 94,
    "sql": 3,
    "witness": {
     "state": "dry-run",
@@ -759,7 +767,11 @@
      "jobd/mcp/translate.py:xlate_submit_payload": 1,
      "jobd/models.py:JobInfo._ser_dt": 4,
      "jobd/models.py:JobSubmit._check_sweep": 1,
-     "jobd/models.py:_as_utc_iso": 4
+     "jobd/models.py:JobSubmit._launchable_cmd": 1,
+     "jobd/models.py:JobSubmit._launchable_cwd": 1,
+     "jobd/models.py:_as_utc_iso": 4,
+     "jobd/models.py:_refuse_nul": 4,
+     "jobd/models.py:_refuse_nul_args": 1
     },
     "sql": {
      "INSERT jobs": 1,
@@ -769,7 +781,7 @@
    },
    "http": 1,
    "matcher_calls": 25,
-   "py_calls": 94,
+   "py_calls": 101,
    "sql": 7,
    "witness": {
     "job_id": 41,
@@ -833,7 +845,11 @@
      "jobd/mcp/tools.py:_build_submit_payload": 1,
      "jobd/mcp/tools.py:jobd_submit": 1,
      "jobd/mcp/translate.py:xlate_submit_payload": 1,
-     "jobd/models.py:JobSubmit._check_sweep": 1
+     "jobd/models.py:JobSubmit._check_sweep": 1,
+     "jobd/models.py:JobSubmit._launchable_cmd": 1,
+     "jobd/models.py:JobSubmit._launchable_cwd": 1,
+     "jobd/models.py:_refuse_nul": 4,
+     "jobd/models.py:_refuse_nul_args": 1
     },
     "sql": {
      "SELECT jobs": 1,
@@ -842,7 +858,7 @@
    },
    "http": 1,
    "matcher_calls": 66,
-   "py_calls": 105,
+   "py_calls": 112,
    "sql": 3,
    "witness": {
     "state": "dry-run",
