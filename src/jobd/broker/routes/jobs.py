@@ -40,6 +40,7 @@ from jobd.broker.state import (
     _land_late_completion,
     _reject_stale_worker,
     _requeue_or_honor_cancel,
+    _same_claim,
     _uncascade_on_parent_resurrect,
 )
 from jobd.broker.submit import submit_job
@@ -251,8 +252,16 @@ def build_router(deps: BrokerDeps) -> APIRouter:
             # Guarded assigned->running: win only if the row is still ASSIGNED,
             # so a /started that races a concurrent sweeper orphan (or a cancel
             # that already went terminal) can't re-open a job that has left
-            # ASSIGNED. Terminal / already-running states remain no-ops.
-            won = _cas_state(session, job_id, (JobState.ASSIGNED,), state=JobState.RUNNING)
+            # ASSIGNED. Terminal / already-running states remain no-ops. And
+            # only on the claim just validated: requeued and re-claimed since,
+            # it is ASSIGNED to someone else (_same_claim).
+            won = _cas_state(
+                session,
+                job_id,
+                (JobState.ASSIGNED,),
+                fence=_same_claim(job),
+                state=JobState.RUNNING,
+            )
             if won:
                 session.commit()
                 session.refresh(job)
@@ -268,7 +277,9 @@ def build_router(deps: BrokerDeps) -> APIRouter:
                 session.refresh(job)
             return _to_info(job)
 
-    def _retry_failed_attempt(session, job: Job, exit_code: int | None) -> JobInfo | None:
+    def _retry_failed_attempt(
+        session, job: Job, exit_code: int | None, claim: tuple
+    ) -> JobInfo | None:
         """Put a failed attempt back in the queue. None = lost the row to a
         concurrent transition; the caller falls through to the terminal path,
         whose own compare-and-swap then decides."""
@@ -293,6 +304,8 @@ def build_router(deps: BrokerDeps) -> APIRouter:
             # not while it is deliberately held back.
             last_enqueued_at=not_before,
             reset_queue_clock=False,
+            # A re-sent /complete must not requeue the retry's next claim.
+            fence=claim,
         )
         if outcome == "lost":
             return None
@@ -362,6 +375,9 @@ def build_router(deps: BrokerDeps) -> APIRouter:
                 job_seq=job.dispatch_seq,
                 reporting_seq=x_jobd_dispatch,
             )
+            # The claim that check passed on. Every write below is fenced to it,
+            # so the check and the write cannot be split by another writer.
+            claim = _same_claim(job)
             # final_state must name a valid terminal state. Reject garbage so a
             # typo'd worker payload can't strand the job in a non-enum state that
             # later raises ValueError in JobState(job.state) on every read.
@@ -393,7 +409,7 @@ def build_router(deps: BrokerDeps) -> APIRouter:
                 and (job.attempt or 0) < (job.max_retries or 0)
                 and job.state in (JobState.ASSIGNED.value, JobState.RUNNING.value)
             ):
-                retried = _retry_failed_attempt(session, job, exit_code)
+                retried = _retry_failed_attempt(session, job, exit_code, claim)
                 if retried is not None:
                     return retried
             # Terminal is terminal: a job already in a terminal state ignores a
@@ -404,6 +420,10 @@ def build_router(deps: BrokerDeps) -> APIRouter:
             # non-terminal state) rather than a read-then-check so it can't race
             # a concurrent sweeper orphan: read-check-write let a late /complete
             # clobber a just-set ORPHANED back to COMPLETED (and vice versa).
+            # Fenced to the claim validated above (`claim`): QUEUED is
+            # non-terminal too, so without it a duplicate of this report, racing
+            # the one that requeued the job for a retry, turned the retry into
+            # FAILED, and a report from a reclaimed run ended the next claim's.
             complete_values: dict = dict(
                 state=final_state,
                 exit_code=exit_code,
@@ -418,7 +438,7 @@ def build_router(deps: BrokerDeps) -> APIRouter:
             complete_values.update(
                 peak_fields(job_id, payload.peak_vram_gb, payload.peak_vram_method)
             )
-            won = _cas_state(session, job_id, NON_TERMINAL_STATES, **complete_values)
+            won = _cas_state(session, job_id, NON_TERMINAL_STATES, fence=claim, **complete_values)
             restored: list[tuple[int, str]] = []
             if not won and x_jobd_worker is not None and x_jobd_dispatch is not None:
                 # _reject_stale_worker above has matched both headers to this
@@ -427,7 +447,10 @@ def build_router(deps: BrokerDeps) -> APIRouter:
                 # the orphaning cascade-cancelled come back before the real
                 # outcome cascades.
                 won = _land_late_completion(
-                    session, job_id, **{**complete_values, "termination_reason": termination_reason}
+                    session,
+                    job_id,
+                    fence=claim,
+                    **{**complete_values, "termination_reason": termination_reason},
                 )
                 if won:
                     session.refresh(job)

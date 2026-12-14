@@ -863,6 +863,8 @@ def sweep_once(session_local, logs_dir: Path, wake_dispatchers: Callable[[], Non
         # not leave events.jsonl claiming a signal/warning the DB never recorded.
         auto_preempt_records: list[dict] = []
         sweep_warning_records: list[tuple[int, str, str]] = []
+        # (job as read, warning to set; None clears it), written after the loop.
+        warning_writes: list[tuple[Job, str | None]] = []
         for j in stale_queued:
             sq_req: JobRequires | None = None
             if j.requires_json and j.requires_json != "{}":
@@ -937,14 +939,10 @@ def sweep_once(session_local, logs_dir: Path, wake_dispatchers: Callable[[], Non
                     f"advertise required capabilities"
                 )
                 if j.warning != new_w:
-                    j.warning = new_w
-                    j.warning_at = now
-                    sweep_warning_records.append((j.id, j.project, new_w))
+                    warning_writes.append((j, new_w))
             elif blocker_warning is not None:
                 if j.warning != blocker_warning:
-                    j.warning = blocker_warning
-                    j.warning_at = now
-                    sweep_warning_records.append((j.id, j.project, blocker_warning))
+                    warning_writes.append((j, blocker_warning))
             elif j.warning and (
                 j.warning.startswith(_UNMATCHEABLE_WARNING_PREFIX)
                 or j.warning.startswith(_BLOCKED_WARNING_PREFIX)
@@ -952,8 +950,29 @@ def sweep_once(session_local, logs_dir: Path, wake_dispatchers: Callable[[], Non
                 # State improved — clear stale unmatcheable/blocked warnings.
                 # "will queue behind" warnings set at submit are preserved
                 # since they describe a different (predictive) signal.
-                j.warning = None
-                j.warning_at = None
+                warning_writes.append((j, None))
+        # Each warning was decided from the row as read above, so each write is
+        # a compare-and-swap on that read: still QUEUED, and still carrying the
+        # warning we read. These were plain ORM attribute sets, flushed here as
+        # UPDATE ... WHERE id=? alone, so a cascade-cancel committing in between
+        # had its `parent_failed:` stamp overwritten — the one key the
+        # un-cascade and the env scrub's exclusion match on, so a resurrected
+        # parent's child stayed cancelled. Applied together, just before the
+        # commit, as the flush was: the write lock is taken no earlier.
+        for j, to_write in warning_writes:
+            read = Job.warning.is_(None) if j.warning is None else Job.warning == j.warning
+            if (
+                _cas_state(
+                    session,
+                    j.id,
+                    (JobState.QUEUED,),
+                    fence=(read,),
+                    warning=to_write,
+                    warning_at=now if to_write is not None else None,
+                )
+                and to_write is not None
+            ):
+                sweep_warning_records.append((j.id, j.project, to_write))
         session.commit()
         for rec in auto_preempt_records:
             _emit_event(logs_dir, "auto_preempt", source="broker", **rec)
