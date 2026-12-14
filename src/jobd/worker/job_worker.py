@@ -39,6 +39,7 @@ from jobd.envnum import env_number
 
 from . import adopt as _adopt
 from .capabilities import Capabilities
+from .capabilities import _load_config_overrides as _load_worker_config
 from .capabilities import detect as _detect_caps
 
 # subreaper + cgroup_walk ship in the jobd package alongside this worker module,
@@ -1195,12 +1196,17 @@ _ENV_INT_KNOBS = (
 def _check_startup_config() -> None:
     """Raise ValueError, with the variable or file and the value, for any
     worker setting that cannot be used: the numeric env knobs and worker.yaml
-    (capabilities.WorkerConfigError)."""
+    (capabilities.WorkerConfigError).
+
+    It reads worker.yaml without detecting capabilities: detection probes
+    NVML, whose nvmlInit() has no timeout, and `main` runs this before the
+    subreaper and the stale-scope sweep, which a hung GPU driver must not hold
+    up (NVML is deferred to first use for the same reason; see _nvml_ok)."""
     for name in _ENV_INT_KNOBS:
         _env_int(name)
     _max_concurrent_jobs()
     _drain_grace_s()
-    _caps()
+    _load_worker_config()
 
 
 def _missing_launcher_path(cmd: list[str], cwd: str) -> str | None:
@@ -1687,20 +1693,31 @@ class _WorkloadRun:
                     return
             # This loop also runs the watchdogs above, so no failure here ends
             # it: each is logged and the next poll tries again. A signal not
-            # read now stays pending on the broker.
+            # read now stays pending on the broker. Every exception from the
+            # GET is caught, not only transport errors: DecodingError and
+            # TooManyRedirects are httpx errors that are not, and one escaping
+            # here ended this thread, and with it every watchdog, for the job.
+            get_error: Exception | None = None
             try:
                 r = self.client.get(f"/jobs/{self.job_id}/signal", timeout=5.0)
-            except httpx.TransportError as e:
+            except Exception as e:  # noqa: BLE001 — see above: the loop must outlive it
+                get_error = e
                 failure: str | None = repr(e)
             else:
                 failure = None if r.status_code == 200 else f"HTTP {r.status_code}"
             if failure is not None:
                 if unanswered == 0:
+                    # An outage is one line; anything else carries its traceback.
                     log.warning(
                         "job %s: GET /signal got no answer (%s); polling on, and a cancel "
                         "or preempt waits until it is answered",
                         self.job_id,
                         failure,
+                        exc_info=(
+                            None
+                            if get_error is None or isinstance(get_error, httpx.TransportError)
+                            else get_error
+                        ),
                     )
                 unanswered += 1
             else:

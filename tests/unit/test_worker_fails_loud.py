@@ -22,7 +22,9 @@ worker, no thread, no scope, no subprocess).
 from __future__ import annotations
 
 import logging
+import sys
 from collections.abc import Iterator
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -347,3 +349,95 @@ def test_quiet_polls_still_log_nothing(monkeypatch, records):
     assert client.gets == 4
     assert run.got_signal is None
     assert records == []
+
+
+# --- review round 2 ---------------------------------------------------------------
+#
+# poll_signals caught only httpx.TransportError around the GET, so any other
+# exception from it (DecodingError and TooManyRedirects are httpx errors that
+# are not transport errors) escaped and ended the signal thread for the rest
+# of the job: no cancel, no preempt, no wall/idle/first-output watchdog.
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        httpx.DecodingError("bad gzip body"),
+        httpx.TooManyRedirects("redirect loop"),
+        RuntimeError("unexpected"),
+        httpx.ConnectError("refused"),  # the control: a transport error, as before
+    ],
+    ids=["decoding", "redirects", "runtime", "transport-control"],
+)
+def test_a_get_that_raises_anything_keeps_the_loop_polling_and_a_later_cancel_lands(
+    monkeypatch, records, error
+):
+    replies = [error, error, _MainResp(200, {"signal": "cancel"})]
+    run, client = _poll(monkeypatch, replies, polls=9)
+
+    assert client.gets == 3  # it polled past both failures...
+    assert run.got_signal == "cancel"  # ...and acted on the cancel after them
+    traceback = None if isinstance(error, httpx.TransportError) else type(error)
+    assert [(r.levelno, r.getMessage(), _exc_type(r)) for r in records] == [
+        (
+            logging.WARNING,
+            f"job 7: GET /signal got no answer ({error!r}); polling on, and a "
+            "cancel or preempt waits until it is answered",
+            traceback,
+        ),
+        (logging.INFO, "job 7: GET /signal answered again after 2 failed poll(s)", None),
+    ]
+
+
+# main's start-up config check called _caps(), which runs capability detection
+# and so NVML: nvmlInit() has no timeout, and on a host whose GPU driver is hung
+# it blocks before the subreaper is set and stale scopes are swept.
+
+
+def test_main_sets_the_subreaper_and_sweeps_scopes_before_any_nvml_probe(world, monkeypatch):
+    def probe(name, result=None):
+        def record(*args, **kwargs):
+            world.trace.append(("nvml-probe", name))
+            return result
+
+        return record
+
+    fake_nvml = SimpleNamespace(
+        nvmlInit=probe("nvmlInit"),
+        nvmlShutdown=probe("nvmlShutdown"),
+        nvmlDeviceGetCount=probe("nvmlDeviceGetCount", 0),
+        NVMLError=Exception,
+    )
+    monkeypatch.setitem(sys.modules, "pynvml", fake_nvml)
+    monkeypatch.setattr(jw, "pynvml", fake_nvml)
+    monkeypatch.setattr(jw, "_NVML_OK", None)
+    monkeypatch.setattr(jw, "_detect_caps", probe("detect", jw.Capabilities()))
+    world.script = ["stop"]
+
+    trace = world.run()
+
+    assert trace[:3] == [("setup_logging",), ("subreaper",), ("sweep",)]
+    probes = [i for i, step in enumerate(trace) if step[0] == "nvml-probe"]
+    assert probes == [], f"NVML probed during start-up: {[trace[i] for i in probes]}"
+
+    # The control: the recorder sees a probe when one happens.
+    jw._caps()
+    assert world.trace[-1] == ("nvml-probe", "detect")
+
+
+def test_main_still_refuses_an_unusable_worker_yaml_before_the_subreaper(
+    world, monkeypatch, tmp_path
+):
+    """Validating worker.yaml without NVML keeps the refusal ahead of every side effect."""
+    cfg = tmp_path / "worker.yaml"
+    cfg.write_text("gpu: false\ntags: [a, b\n")
+    monkeypatch.setenv("JOBD_WORKER_CONFIG", str(cfg))
+    monkeypatch.setattr(jw, "_detect_caps", lambda: pytest.fail("start-up probed capabilities"))
+    with pytest.raises(SystemExit, match="cannot be read: ParserError"):
+        world.run()
+    assert world.trace == [("setup_logging",)]
+
+    cfg.write_text("gpu: false\n")  # the control: a usable file starts the worker
+    world.script = ["stop"]
+    started = len(world.trace)
+    assert world.run()[started : started + 3] == [("setup_logging",), ("subreaper",), ("sweep",)]
