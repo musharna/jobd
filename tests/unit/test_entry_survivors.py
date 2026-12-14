@@ -62,6 +62,11 @@ def test_each_package_the_extra_brings_names_the_extra_when_missing(
         )
         assert stopped.value.__cause__ is None
         assert stopped.value.__suppress_context__ is True
+    # Positive control: with the module importable the same command runs its main.
+    monkeypatch.setattr(
+        _entry.importlib, "import_module", lambda name: SimpleNamespace(main=lambda: name)
+    )
+    assert getattr(_entry, func)() == module
 
 
 @pytest.mark.parametrize(("func", "command", "extra", "module", "needs"), CASES)
