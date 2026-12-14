@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any, ClassVar, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
 from pydantic import (
     BaseModel,
@@ -14,6 +14,24 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+
+# The range of SQLite's INTEGER, a signed 64-bit integer (and of BIGINT on the
+# other backends). JSON and Python ints have no such limit, and an integer the
+# broker accepted beyond it raised OverflowError where it was bound into a
+# query: a 500, after any earlier writes in the request. Every integer the HTTP
+# API accepts, in a body, path, query or header, is held to it;
+# tests/test_api_int64_bounds.py walks the OpenAPI schema to keep it so.
+INT64_MIN = -(2**63)
+INT64_MAX = 2**63 - 1
+Int64 = Annotated[int, Field(ge=INT64_MIN, le=INT64_MAX)]
+
+# A float the broker reads from a request. Strict JSON keeps the tokens NaN and
+# Infinity out of a body (jobd.strict_json), but pydantic also reads a float
+# from a string and takes "nan", "inf" and "Infinity" as what they spell: a NaN
+# then failed a NOT NULL column (a 500), an infinity inserted a job whose
+# response could not be written (a 500) or held /next-job's long-poll forever.
+# tests/test_api_finite_floats.py checks every request float is Finite.
+Finite = Annotated[float, Field(allow_inf_nan=False)]
 
 
 def _as_utc_iso(v: datetime | None) -> str | None:
@@ -109,21 +127,21 @@ class JobSubmit(BaseModel):
     project: str
     profile: str | None = None
     host_pin: str = "any"
-    priority_delta: int = 0
+    priority_delta: Int64 = 0
     # `None` = caller didn't pass --preemptible, defer to project defaults /
     # profile / global. Explicit `True`/`False` overrides those.
     preemptible: bool | None = None
     env: dict[str, str] = Field(default_factory=dict)
     session_id: str | None = None
     requires: JobRequires | None = None
-    depends_on: list[int] = Field(default_factory=list)
+    depends_on: list[Int64] = Field(default_factory=list)
     depends_on_any_exit: bool = False
     fast_path: bool | None = None
     # Explicit GPU VRAM the job needs at dispatch (GB). Resolution order at
     # the broker: this field > profile_spec.vram_gb > 0. Matcher then
     # falls through to cuda-Ngb tier tags in `requires.needs` and the
     # 2 GB GPU_IMPLICIT_FLOOR_GB if still 0 with `requires.gpu==True`.
-    vram_gb: float = Field(default=0, ge=0)
+    vram_gb: Finite = Field(default=0, ge=0)
     max_wall_s: int | None = Field(default=None, ge=1, le=7 * 24 * 3600)
     idle_timeout_s: int | None = Field(default=None, ge=1, le=24 * 3600)
     # Audit 2026-05-18 (runtime-zombies S3): cap how long a job can sit queued
@@ -228,10 +246,10 @@ class JobAdopt(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    pid: int = Field(..., ge=1)
+    pid: int = Field(..., ge=1, le=INT64_MAX)
     # /proc/<pid>/stat field 22. With `pid` it names one process; the worker
     # refuses the adoption if the pid it finds started at any other tick.
-    start_ticks: int = Field(..., ge=0)
+    start_ticks: int = Field(..., ge=0, le=INT64_MAX)
     # The worker host the process lives on. The job is bound to it.
     host: str = Field(..., min_length=1)
     project: str
@@ -240,7 +258,7 @@ class JobAdopt(BaseModel):
     cmd: list[str] = Field(..., min_length=1)
     cwd: str
     gpu: bool = False
-    vram_gb: float = Field(default=0, ge=0)
+    vram_gb: Finite = Field(default=0, ge=0)
     submitted_via: Literal["cli", "mcp"] | None = None
 
 
@@ -355,10 +373,10 @@ class WorkerInfo(BaseModel):
 
 class WorkerHeartbeat(BaseModel):
     host: str
-    free_vram_gb: float
-    unregistered_vram_gb: float
-    free_ram_gb: float
-    idle_cpus: int
+    free_vram_gb: Finite
+    unregistered_vram_gb: Finite
+    free_ram_gb: Finite
+    idle_cpus: Int64
     host_aliases: list[str] = Field(default_factory=list)
     arch: str = "unknown"
     os: str = "unknown"
@@ -368,17 +386,20 @@ class WorkerHeartbeat(BaseModel):
     # Multislotting observability: the worker's JOBD_WORKER_MAX_CONCURRENT_JOBS
     # and its live in-flight job count. Defaults (1/0) keep pre-field workers
     # reading as single-slot, idle.
-    max_concurrent: int = 1
-    running: int = 0
+    max_concurrent: Int64 = 1
+    running: Int64 = 0
     # SIGTERM-drain Phase 2 (docs/runbook.md, "Drain / restart a worker"): the job ids this
     # worker currently holds in flight. None = old worker that doesn't report;
     # the broker's heartbeat reconcile skips it entirely. An empty list is a
     # real claim of "nothing in flight" and DOES reconcile.
-    in_flight_job_ids: list[int] | None = None
+    in_flight_job_ids: list[Int64] | None = None
     # Issue #7 (per-job PID inventory): {job_id: [pids]} — each job's
     # top-level pid plus its live scope-cgroup pids. Feeds /gpu-holders'
     # known/job_id/worker attribution. None = old worker that doesn't report.
-    in_flight_pids: dict[str, list[int]] | None = None
+    # JSON keys are strings; typed as the job ids they are, so one that is not
+    # (a word, "²", 2**63) is refused here rather than stored and then failing
+    # int() in the reconcile or in /gpu-holders.
+    in_flight_pids: dict[Int64, list[Int64]] | None = None
     # Improvement audit 2026-07-12: the worker's own `jobd.__version__`. Workers
     # are upgraded host-by-host over SSH, so the fleet routinely runs mixed
     # versions — and until now the broker had no way to know: a worker running
@@ -391,10 +412,10 @@ class WorkerHeartbeat(BaseModel):
 
 class NextJobQuery(BaseModel):
     host: str
-    free_vram_gb: float
-    unregistered_vram_gb: float
-    free_ram_gb: float
-    idle_cpus: int
+    free_vram_gb: Finite
+    unregistered_vram_gb: Finite
+    free_ram_gb: Finite
+    idle_cpus: Int64
     arch: str = "unknown"
     os: str = "unknown"
     gpu: bool = False
@@ -403,7 +424,7 @@ class NextJobQuery(BaseModel):
     # Server-side long-poll: seconds the broker may hold this request waiting for
     # a dispatchable job before returning null. 0 (default) = legacy instant
     # return, so older workers and tests that don't set it are unaffected.
-    wait_s: float = 0.0
+    wait_s: Finite = 0.0
 
 
 class AdmissionRefusal(BaseModel):
@@ -421,10 +442,10 @@ class AdmissionRefusal(BaseModel):
     reason: str = "gpu_contention"
     cwd: str | None = None
     # Optional so a cwd_missing refusal can omit them; the GPU path still sends both.
-    required_gb: float | None = None
-    free_gb: float | None = None
-    foreign_pids: list[int] = Field(default_factory=list)
-    foreign_vram_gb: float = 0.0
+    required_gb: Finite | None = None
+    free_gb: Finite | None = None
+    foreign_pids: list[Int64] = Field(default_factory=list)
+    foreign_vram_gb: Finite = 0.0
 
 
 class CompletePayload(BaseModel):
@@ -436,7 +457,7 @@ class CompletePayload(BaseModel):
     raised an opaque 422 with no field names. final_state still gets its
     richer terminal-set validation in the handler (400 with the allowed set)."""
 
-    exit_code: int | None = None
+    exit_code: Int64 | None = None
     final_state: str | None = None
     termination_reason: str | None = None
     # Issue #271: the job's GPU memory peak and how it was measured ('process'
@@ -457,13 +478,13 @@ class SetPriorityRequest(BaseModel):
     handler raising KeyError/ValueError -> 500. The [0,100] clamp stays in the
     handler (out-of-range is clamped, not rejected, preserving prior behavior)."""
 
-    priority: int
+    priority: Int64
 
 
 class NudgePriorityRequest(BaseModel):
     """Body for POST /projects/{name}/nudge. See SetPriorityRequest re: 422."""
 
-    delta: int
+    delta: Int64
 
 
 class ClassifyResult(BaseModel):
@@ -548,7 +569,7 @@ class EventIngest(BaseModel):
     # Free-form BY DESIGN (hooks name their own events) but bounded: an
     # unbounded name would land verbatim in events.jsonl rows and error logs.
     event: str = Field(min_length=1, max_length=64)
-    job_id: int | None = None
+    job_id: Int64 | None = None
     project: str | None = None
     payload: dict[str, Any] = Field(default_factory=dict)
 

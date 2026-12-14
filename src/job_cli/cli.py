@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import socket
@@ -46,6 +47,29 @@ app = typer.Typer(
 )
 
 BASE = os.environ.get("JOBD_URL", "http://127.0.0.1:8765")
+
+
+def _finite_float(minimum: float | None = None) -> Callable[[Any], float]:
+    """Parser for a number option that must be finite, and at least `minimum`.
+
+    Click's own FLOAT reads `inf`, `-inf` and `nan`, which nothing downstream
+    can use: a request body holding one cannot be written as JSON, and
+    `time.sleep` raises on it (and on a negative interval). Each escaped as a
+    traceback instead of a usage error.
+    """
+
+    def parse(value: Any) -> float:
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            raise typer.BadParameter(f"{value!r} is not a valid float.") from None
+        if not math.isfinite(number):
+            raise typer.BadParameter(f"{value!r} is not a finite number.")
+        if minimum is not None and number < minimum:
+            raise typer.BadParameter(f"{value!r} is less than {minimum:g}.")
+        return number
+
+    return parse
 
 
 def _version_callback(value: bool) -> None:
@@ -182,6 +206,8 @@ def submit(
     vram_required: float | None = typer.Option(
         None,
         "--vram-required",
+        parser=_finite_float(),
+        metavar="FLOAT",
         help="GB of GPU VRAM the job needs at dispatch. Resolution: this flag > "
         "max cuda-Ngb tier tag in --needs > 2 GB implicit floor for --gpu jobs. "
         "Append `# CONCURRENT_OK` to the command to bypass the worker-side "
@@ -840,10 +866,17 @@ def _worker_health_banner(client: JobdClient) -> None:
 def _parse_array_token(s: str) -> int | None:
     """Parse an array id token like `A42` / `a42` → 42. Returns None if `s` is
     not in that form (so callers can distinguish a bad value from a plain int).
+
+    `isdecimal`, not `isdigit`: `isdigit` is also true of superscripts and
+    circled digits ("A²"), which int() refuses. int() also refuses more than
+    4300 digits; such a token is not an array id either.
     """
-    if len(s) >= 2 and s[0] in ("A", "a") and s[1:].isdigit():
+    if len(s) < 2 or s[0] not in ("A", "a") or not s[1:].isdecimal():
+        return None
+    try:
         return int(s[1:])
-    return None
+    except ValueError:
+        return None
 
 
 @app.command(name="list")
@@ -1021,7 +1054,13 @@ def _status_array(c, array_id: int, watch: bool, interval: float) -> None:
 def status(
     target: str = typer.Argument(..., help="job id, or an array id like A42"),
     watch: bool = typer.Option(False, "--watch", "-w", help="poll until terminal"),
-    interval: float = typer.Option(2.0, "--interval", help="poll interval seconds (with --watch)"),
+    interval: float = typer.Option(
+        2.0,
+        "--interval",
+        parser=_finite_float(minimum=0),
+        metavar="FLOAT",
+        help="poll interval seconds (with --watch)",
+    ),
 ):
     """Print one job's state, or an array's aggregate state when target=A<id>.
 
@@ -1083,7 +1122,11 @@ def adopt(
     project: str = typer.Option(..., "--project", help="project to list/price the job under"),
     gpu: bool = typer.Option(False, "--gpu", help="the process uses the GPU"),
     vram_gb: float = typer.Option(
-        0.0, "--vram-gb", help="GPU memory to reserve for it (implies --gpu)"
+        0.0,
+        "--vram-gb",
+        parser=_finite_float(),
+        metavar="FLOAT",
+        help="GPU memory to reserve for it (implies --gpu)",
     ),
     host: str | None = typer.Option(
         None,
