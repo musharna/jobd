@@ -214,17 +214,21 @@ def test_read_events_skips_a_row_with_no_usable_ts_under_a_cutoff_and_reads_past
     assert _ids(out) == [4, 6, 7, 8, 9]
 
 
-def test_read_events_does_not_open_the_backup_once_the_live_file_crosses_the_cutoff(
+def test_read_events_does_not_read_the_backup_once_the_live_file_crosses_the_cutoff(
     tmp_path, monkeypatch
 ):
+    # Both files are opened together (one rotation state); this records which
+    # of them is read.
     opened = []
-    real = events._iter_lines_reverse
+    real = events._iter_file_lines_reverse
 
-    def spy(path, *a, **kw):
-        opened.append(path.name)
-        return real(path, *a, **kw)
+    def spy(f, *a, **kw):
+        from pathlib import Path
 
-    monkeypatch.setattr(events, "_iter_lines_reverse", spy)
+        opened.append(Path(f.name).name)
+        return real(f, *a, **kw)
+
+    monkeypatch.setattr(events, "_iter_file_lines_reverse", spy)
     _write(tmp_path / events.ROTATED_FILENAME, [_row(0), _row(1)])
     _write(tmp_path / events.EVENTS_FILENAME, [_row(2), _row(3), _row(4)])
 
