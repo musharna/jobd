@@ -1,0 +1,325 @@
+"""Property tests for jobd.mcp.tools' main invariants.
+
+The fake broker below honours the real GET /jobs contract the tools rely on
+(state_filter, project, limit, offset, newest first, X-Total-Count over the
+filtered set); `test_fake_broker_matches_the_real_one` drives the real app with
+the same rows and checks the two agree, so the fake cannot drift into a belief.
+Expected values are computed from the job set directly, never from the code
+under test.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
+
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
+
+from jobd.mcp import tools
+from jobd.mcp.tools import (
+    MAX_WAIT_S,
+    ArgumentError,
+    _build_submit_payload,
+    jobd_list,
+    jobd_submit,
+    parse_when,
+)
+from jobd.models import TERMINAL_STATES, JobState
+from tests.mcp.test_audit_2026_09_22 import _hb, _real_broker_client
+
+PROPS = settings(
+    max_examples=200,
+    deadline=None,
+    suppress_health_check=[HealthCheck.too_slow, HealthCheck.function_scoped_fixture],
+)
+ALL_STATES = [s.value for s in JobState]
+T0 = datetime(2026, 10, 1, tzinfo=UTC)
+NOW = datetime(2026, 12, 15, 12, tzinfo=UTC)
+
+
+class FakeBroker:
+    def __init__(self, rows: list[dict]) -> None:
+        self.rows = sorted(rows, key=lambda r: r["id"], reverse=True)
+        self.calls: list[dict] = []
+
+    def list_jobs_with_total(self, *, state=None, project=None, limit=None, offset=0):
+        self.calls.append({"state": state, "project": project, "limit": limit, "offset": offset})
+        out = [
+            r
+            for r in self.rows
+            if (not state or r["state"] == state) and (not project or r["project"] == project)
+        ]
+        total = len(out)
+        out = out[offset:]
+        if limit is not None:
+            out = out[:limit]
+        return [dict(r) for r in out], total
+
+
+@st.composite
+def job_sets(draw, max_jobs: int = 25) -> list[dict]:
+    n = draw(st.integers(0, max_jobs))
+    ids = draw(st.lists(st.integers(1, 10_000), min_size=n, max_size=n, unique=True))
+    rows = []
+    for i in ids:
+        state = draw(st.sampled_from(ALL_STATES))
+        fin = None
+        if state in TERMINAL_STATES:
+            fin = T0 + timedelta(minutes=draw(st.integers(0, 60 * 24 * 30)))
+        rows.append(
+            {
+                "id": i,
+                "state": state,
+                "project": draw(st.sampled_from(["a", "b"])),
+                "worker": None,
+                "submitted_at": (T0 - timedelta(days=60)).isoformat(),
+                "started_at": (fin - timedelta(seconds=5)).isoformat() if fin else None,
+                "finished_at": fin.isoformat() if fin else None,
+            }
+        )
+    return rows
+
+
+def _check_page(out: dict, matching: list[dict], limit: int) -> None:
+    ids = [j["job_id"] for j in out["jobs"]]
+    newest = sorted((r["id"] for r in matching), reverse=True)
+    assert len(ids) == len(set(ids)), "a job listed twice"
+    assert ids == newest[:limit], (ids, newest)
+    assert out.get("truncated", 0) == len(matching) - len(ids)
+    assert "truncated" not in out or out["truncated"] > 0
+    by_id = {r["id"]: r for r in matching}
+    for j in out["jobs"]:
+        assert j["state"] == by_id[j["job_id"]]["state"]
+        assert set(j) == set(tools._LIST_SUMMARY_FIELDS)
+
+
+@PROPS
+@given(
+    rows=job_sets(),
+    states=st.none() | st.lists(st.sampled_from(ALL_STATES), max_size=12),
+    project=st.none() | st.sampled_from(["a", "b"]),
+    limit=st.integers(-5, 260),
+)
+def test_list_returns_the_newest_matching_jobs_once_with_exact_counts(rows, states, project, limit):
+    broker = FakeBroker(rows)
+    args: dict = {"limit": limit}
+    if states is not None:
+        args["state"] = states
+    if project is not None:
+        args["project"] = project
+    out = jobd_list(broker, args)
+
+    named = tools._LIST_DEFAULT_STATES if states is None else (states or ALL_STATES)
+    in_project = [r for r in rows if project is None or r["project"] == project]
+    matching = [r for r in in_project if r["state"] in named]
+    _check_page(out, matching, max(1, min(limit, 200)))
+    tally = Counter(r["state"] for r in in_project)
+    assert out["counts"] == {s: tally.get(s, 0) for s in dict.fromkeys(named)}
+    # Bounded: every broker read carries a limit no larger than the page.
+    assert all(c["limit"] is not None and c["limit"] <= 200 for c in broker.calls)
+
+
+@PROPS
+@given(
+    rows=job_sets(),
+    states=st.none() | st.lists(st.sampled_from(ALL_STATES), max_size=6),
+    after_min=st.none() | st.integers(-100, 60 * 24 * 31),
+    span_min=st.integers(1, 60 * 24 * 31),
+    limit=st.integers(1, 30),
+    page=st.integers(1, 7),
+)
+def test_finished_window_is_half_open_and_counts_cover_it(
+    rows, states, after_min, span_min, limit, page
+):
+    after = T0 + timedelta(minutes=after_min) if after_min is not None else None
+    before = (after or T0) + timedelta(minutes=span_min)
+    args: dict = {"finished_before": before.isoformat(), "limit": limit}
+    if after is not None:
+        args["finished_after"] = after.isoformat()
+    if states is not None:
+        args["state"] = states
+    broker = FakeBroker(rows)
+    # A small page makes the scan cross page boundaries on small job sets.
+    with patch.object(tools, "_WINDOW_PAGE", page):
+        out = jobd_list(broker, args)
+
+    wanted = list(dict.fromkeys(states)) if states else sorted(TERMINAL_STATES)
+    matching = [
+        r
+        for r in rows
+        if r["state"] in wanted
+        and r["finished_at"]
+        and (after is None or after <= datetime.fromisoformat(r["finished_at"]))
+        and datetime.fromisoformat(r["finished_at"]) < before
+    ]
+    _check_page(out, matching, limit)
+    tally = Counter(r["state"] for r in matching)
+    assert out["counts"] == {s: tally.get(s, 0) for s in wanted}
+    assert out["window"]["finished_before"] == before.isoformat()
+    assert out["window"]["finished_after"] == (after.isoformat() if after else None)
+
+
+def test_fake_broker_matches_the_real_one(app):
+    """The fake's paging, filtering and X-Total-Count agree with the real app
+    for every state, project and page split used above."""
+    c = _real_broker_client(app)
+    tc = c._client
+    _hb(tc, "box")
+    for i in range(7):
+        r = tc.post(
+            "/submit",
+            json={"cmd": ["true"], "cwd": "/tmp", "project": "ab"[i % 2]},
+        )
+        assert r.status_code == 200, r.text
+    real_rows = tc.get("/jobs").json()
+    for j in real_rows[:3]:
+        assert tc.post(f"/jobs/{j['id']}/cancel").status_code == 200
+    real_rows = tc.get("/jobs").json()
+    assert {r["state"] for r in real_rows} == {"queued", "cancelled"}  # rig sanity
+    fake = FakeBroker(real_rows)
+    for state in (None, "queued", "cancelled", "failed"):
+        for project in (None, "a", "b"):
+            for limit, offset in ((1, 0), (2, 1), (3, 3), (50, 0), (2, 6)):
+                kw = {"state": state, "project": project, "limit": limit, "offset": offset}
+                got_real = c.list_jobs_with_total(**kw)
+                got_fake = fake.list_jobs_with_total(**kw)
+                assert [r["id"] for r in got_real[0]] == [r["id"] for r in got_fake[0]], kw
+                assert got_real[1] == got_fake[1], kw
+
+
+# --- parse_when -----------------------------------------------------------------
+
+
+@PROPS
+@given(st.datetimes(timezones=st.timezones() | st.none()))
+def test_parse_when_iso_round_trips_to_the_same_utc_instant(dt):
+    try:
+        expected = (dt if dt.tzinfo else dt.replace(tzinfo=UTC)).astimezone(UTC)
+    except OverflowError:
+        expected = None  # the UTC instant is outside datetime's range
+    text = dt.isoformat()
+    if expected is None:
+        try:
+            parse_when("x", text, NOW)
+        except ArgumentError:
+            return
+        raise AssertionError(f"{text!r} accepted though its UTC instant is out of range")
+    got = parse_when("x", text, NOW)
+    assert got == expected
+    assert got.utcoffset() == timedelta(0)
+
+
+@PROPS
+@given(st.integers(1, 5000), st.sampled_from("hdw"), st.sampled_from(["", " "]))
+def test_parse_when_relative_is_that_long_before_now(n, unit, pad):
+    delta = timedelta(**{{"h": "hours", "d": "days", "w": "weeks"}[unit]: n})
+    assert parse_when("x", f"{pad}{n}{pad}{unit}{pad}", NOW) == NOW - delta
+
+
+@PROPS
+@given(st.text(max_size=40))
+def test_parse_when_returns_aware_utc_or_raises_argument_error(text):
+    try:
+        got = parse_when("finished_after", text, NOW)
+    except ArgumentError as e:
+        assert "finished_after" in str(e) and e.hint
+        return
+    assert got.utcoffset() == timedelta(0)
+
+
+def test_parse_when_refuses_zero_and_garbage_and_accepts_the_valid_form():
+    assert parse_when("w", "2h", NOW) == NOW - timedelta(hours=2)  # positive control
+    for bad in ("0h", "2y", "", "yesterday", "99999999999999999999w"):
+        try:
+            parse_when("w", bad, NOW)
+        except ArgumentError:
+            continue
+        raise AssertionError(f"{bad!r} accepted")
+
+
+# --- _build_submit_payload --------------------------------------------------------
+
+
+@PROPS
+@given(
+    first=st.fixed_dictionaries(
+        {},
+        optional={
+            "needs": st.lists(st.text(max_size=5), max_size=3),
+            "gpu": st.booleans(),
+            "host": st.text(max_size=5),
+            "dry_run": st.booleans(),
+        },
+    ),
+    extra=st.dictionaries(st.sampled_from(["env", "priority", "max_retries"]), st.integers()),
+)
+def test_build_submit_payload_keeps_every_field_and_stamps_mcp(first, extra):
+    args = {"command": "c", "project": "p", "cwd": "/w", **first, "extra": extra, "wait": True}
+    out = _build_submit_payload(args)
+    assert out == {
+        "command": "c",
+        "project": "p",
+        "cwd": "/w",
+        "submitted_via": "mcp",
+        **first,
+        **extra,
+    }
+
+
+# --- array wait --------------------------------------------------------------------
+
+
+class ScriptedBroker:
+    """An array submit whose members walk through scripted states, one per read
+    (the last repeats)."""
+
+    def __init__(self, script: dict[int, list[str]]) -> None:
+        self.script = {j: list(s) for j, s in script.items()}
+        self.reads = 0
+
+    def submit(self, body):
+        ids = sorted(self.script)
+        return {"array_id": ids[0], "count": len(ids), "job_ids": ids, "warnings": ["w"]}
+
+    def status(self, job_id):
+        self.reads += 1
+        seq = self.script[job_id]
+        state = seq.pop(0) if len(seq) > 1 else seq[0]
+        return {"id": job_id, "state": state, "exit_code": 0 if state == "completed" else None}
+
+
+@PROPS
+@given(
+    script=st.dictionaries(
+        st.integers(1, 500),
+        st.lists(st.sampled_from(["queued", "running", "completed", "failed"]), min_size=1),
+        min_size=1,
+        max_size=6,
+    ),
+    timeout=st.integers(0, 400),
+)
+def test_array_wait_aggregate_agrees_with_its_members(script, timeout):
+    now = [0.0]
+    broker = ScriptedBroker(script)
+    with (
+        patch.object(tools.time, "monotonic", lambda: now[0]),
+        patch.object(tools.time, "sleep", lambda s: now.__setitem__(0, now[0] + s)),
+    ):
+        out = jobd_submit(
+            broker,
+            {"command": "x", "project": "p", "cwd": "/w", "wait": True, "wait_timeout_s": timeout},
+        )
+    ids = sorted(script)
+    assert [m["job_id"] for m in out["members"]] == ids == out["job_ids"]
+    states = [m["state"] for m in out["members"]]
+    assert out["states"] == dict(Counter(states))
+    assert out["all_completed"] == all(s == "completed" for s in states)
+    unfinished = any(s not in TERMINAL_STATES for s in states)
+    assert out.get("timed_out", False) == unfinished
+    assert ("hint" in out) == unfinished
+    assert out.get("clamped", False) == (timeout > MAX_WAIT_S)
+    assert out["warnings"] == ["w"]
+    # Never waits past the (clamped) deadline by more than one poll interval.
+    assert now[0] <= min(timeout, MAX_WAIT_S) + tools.POLL_INTERVAL_S
