@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
-from sqlalchemy import ColumnElement, and_, or_, select
+from sqlalchemy import ColumnElement, and_, func, or_, select
 
 from jobd.broker.constants import (
     _AUTO_PREEMPT_WARNING_PREFIX,
@@ -92,13 +92,16 @@ def presentable_warning_clause() -> ColumnElement[bool]:
     `job list --warnings` filtered on the raw column, so it listed finished and
     running jobs whose warning the same response then hid: rows with a blank
     ⚠ column, picked for a warning nobody is shown.
+
+    The prefix test is an equality on a substring, not `LIKE`: SQLite's `LIKE`
+    ignores ASCII case, where `str.startswith` does not.
     """
     return and_(
         Job.warning.is_not(None),
         Job.warning != "",
         or_(
             Job.state == JobState.QUEUED.value,
-            *(Job.warning.startswith(p, autoescape=True) for p in _DURABLE_WARNING_PREFIXES),
+            *(func.substr(Job.warning, 1, len(p)) == p for p in _DURABLE_WARNING_PREFIXES),
         ),
     )
 
