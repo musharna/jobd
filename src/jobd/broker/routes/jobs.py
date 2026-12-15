@@ -12,6 +12,7 @@ import asyncio
 import codecs
 import json
 import logging
+import os
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
@@ -39,6 +40,7 @@ from jobd.broker.state import (
     _cas_state,
     _cascade_on_parent_terminal,
     _emit_cascade_cancellations,
+    _excluded_workers,
     _land_late_completion,
     _reject_stale_worker,
     _requeue_or_honor_cancel,
@@ -173,21 +175,28 @@ def build_router(deps: BrokerDeps) -> APIRouter:
         x_jobd_worker: str | None = Header(default=None),
         x_jobd_dispatch: Annotated[Int64 | None, Header()] = None,
     ):
-        with SessionLocal() as session:
-            job = session.get(Job, job_id)
-            if job is None:
-                raise HTTPException(status_code=404, detail=f"no such job: {job_id}")
-            # Drop log chunks from a stale worker (M2): a partition-reclaimed job
-            # re-dispatched elsewhere must not have the original worker's output
-            # interleaved into the new run's log file.
-            _reject_stale_worker(
-                job.worker,
-                x_jobd_worker,
-                job_id,
-                "log append",
-                job_seq=job.dispatch_seq,
-                reporting_seq=x_jobd_dispatch,
-            )
+        # This route is async (it streams the body), so its blocking I/O — the
+        # session read here and the file append below — runs in a thread: on
+        # the loop, a pool checkout, a busy SQLite or a slow disk stalled every
+        # request the process was serving, once per chunk per worker.
+        def _check_owner() -> None:
+            with SessionLocal() as session:
+                job = session.get(Job, job_id)
+                if job is None:
+                    raise HTTPException(status_code=404, detail=f"no such job: {job_id}")
+                # Drop log chunks from a stale worker (M2): a partition-reclaimed
+                # job re-dispatched elsewhere must not have the original worker's
+                # output interleaved into the new run's log file.
+                _reject_stale_worker(
+                    job.worker,
+                    x_jobd_worker,
+                    job_id,
+                    "log append",
+                    job_seq=job.dispatch_seq,
+                    reporting_seq=x_jobd_dispatch,
+                )
+
+        await asyncio.to_thread(_check_owner)
         # Bounded read: reject an oversized chunk from the Content-Length header
         # when one is declared, and cap the streamed read either way — the old
         # `await request.body()` buffered an arbitrarily large body into memory
@@ -205,6 +214,7 @@ def build_router(deps: BrokerDeps) -> APIRouter:
                 raise HTTPException(status_code=413, detail="log chunk too large")
         body = bytes(received)
         log_file = job_log_path(logs_dir, job_id)
+
         # A full disk must not turn every log chunk into a 500 (audit 2026-07-25
         # M-1). It used to: ENOSPC propagated, FastAPI returned 500, the
         # worker's stream_output swallowed it and kept going — so the job
@@ -214,9 +224,12 @@ def build_router(deps: BrokerDeps) -> APIRouter:
         # broker liveness"); a log append is the same class of write. Report the
         # drop in the body rather than raising, so the worker does not retry a
         # write that cannot succeed and the loss is visible, not silent.
-        try:
+        def _append() -> None:
             with log_file.open("ab") as f:
                 f.write(body)
+
+        try:
+            await asyncio.to_thread(_append)
         except OSError as e:
             log.warning("job %s: log append failed (%s) — dropped %d bytes", job_id, e, len(body))
             return {"bytes": 0, "dropped": len(body), "reason": type(e).__name__}
@@ -573,10 +586,29 @@ def build_router(deps: BrokerDeps) -> APIRouter:
                 )
             # Guarded so a job that reached a terminal state between the check
             # above and this write doesn't get a stale 'preempt' signal stamped
-            # on it (which a later reclaim/retry would honor and mis-kill).
-            _cas_state(session, job_id, (JobState.RUNNING, JobState.ASSIGNED), signal="preempt")
+            # on it (which a later reclaim/retry would honor and mis-kill). And
+            # fenced off a pending cancel: the user's cancel is the stronger
+            # word, and overwriting it ended the job `preempted`.
+            won = _cas_state(
+                session,
+                job_id,
+                (JobState.RUNNING, JobState.ASSIGNED),
+                fence=(or_(Job.signal.is_(None), Job.signal != "cancel"),),
+                signal="preempt",
+            )
             session.commit()
             session.refresh(job)
+            if not won:
+                # The row the checks above passed on is gone: say why, rather
+                # than answer 200 for a preempt that was never recorded.
+                if job.signal == "cancel":
+                    detail = f"job {job_id} has a pending cancel; it is not preempted"
+                else:
+                    detail = (
+                        f"job {job_id} is {job.state} — preempt only applies to "
+                        "running/assigned jobs"
+                    )
+                raise HTTPException(status_code=409, detail=detail)
             return _to_info(job)
 
     @router.post("/jobs/{job_id}/preempt-blockers")
@@ -610,7 +642,17 @@ def build_router(deps: BrokerDeps) -> APIRouter:
                 session.execute(select(Worker).where(Worker.state == "online")).scalars().all()
             )
             snapshots = _build_snapshots(list(workers))
-            elig = eligible_workers(req, job.host_pin, snapshots, vram_gb=job.vram_gb)
+            # Only hosts /next-job could hand this job to: it also drops a host
+            # that refused the job for a missing cwd and one whose advertised
+            # mount_roots do not cover the cwd. Preempting a job on either frees
+            # a slot this job can never take.
+            excluded = set(_excluded_workers(job))
+            elig = [
+                ws
+                for ws in eligible_workers(req, job.host_pin, snapshots, vram_gb=job.vram_gb)
+                if ws.host not in excluded
+                and (not ws.mount_roots or any(job.cwd.startswith(r) for r in ws.mount_roots))
+            ]
             if not elig:
                 return {"signaled": None, "reason": "no eligible workers online"}
 
@@ -641,11 +683,13 @@ def build_router(deps: BrokerDeps) -> APIRouter:
             # CAS on the states the candidate was selected in (same guard as
             # the sweeper's auto-preempt): a /complete or requeue landing
             # between the SELECT and this write must not get a stale 'preempt'
-            # stamped over it (audit 2026-07-05 A1).
+            # stamped over it (audit 2026-07-05 A1). Fenced on the signal it
+            # was selected with too: a user cancel armed in between must win.
             won = _cas_state(
                 session,
                 candidate.id,
                 (JobState.ASSIGNED, JobState.RUNNING),
+                fence=(Job.signal.is_(None),),
                 signal="preempt",
                 warning=f"{_AUTO_PREEMPT_WARNING_PREFIX}{job.id} (manual)",
                 warning_at=now,
@@ -742,7 +786,18 @@ def build_router(deps: BrokerDeps) -> APIRouter:
                 raise HTTPException(status_code=404, detail=f"no such job: {job_id}")
             log_pruned_at = job.log_pruned_at
         log_file = job_log_path(logs_dir, job_id)
-        if not log_file.exists():
+        tail = max(0, min(tail, 1_048_576))  # clamp to 1 MiB
+        # One open, then size and read from that descriptor: an exists() /
+        # stat() / open() sequence let the retention prune unlink the file
+        # between two of them (a 500), and a writer appending after the stat
+        # made the unbounded read() return more than `tail`.
+        try:
+            with log_file.open("rb") as f:
+                size = os.fstat(f.fileno()).st_size
+                if size > tail:
+                    f.seek(size - tail)
+                data = f.read(tail)
+        except FileNotFoundError:
             return {
                 "tail": "",
                 "size_bytes": 0,
@@ -751,12 +806,13 @@ def build_router(deps: BrokerDeps) -> APIRouter:
                 "pruned": log_pruned_at is not None,
                 "pruned_at": log_pruned_at.isoformat() if log_pruned_at else None,
             }
-        size = log_file.stat().st_size
-        tail = max(0, min(tail, 1_048_576))  # clamp to 1 MiB
-        with log_file.open("rb") as f:
-            if size > tail:
-                f.seek(size - tail)
-            data = f.read()
+        if size > tail:
+            # The cut can land inside a UTF-8 character: drop its continuation
+            # bytes (at most 3) rather than decode them to a leading U+FFFD.
+            skip = 0
+            while skip < min(3, len(data)) and data[skip] & 0xC0 == 0x80:
+                skip += 1
+            data = data[skip:]
         return {
             "tail": data.decode("utf-8", errors="replace"),
             "size_bytes": size,
@@ -793,11 +849,15 @@ def build_router(deps: BrokerDeps) -> APIRouter:
                 # held open across an SSE yield/await.
                 nonlocal position
                 while True:
-                    if not log_file.exists():
+                    # Open, not exists()-then-open: the retention prune can
+                    # unlink the file between the two, and the raise ended the
+                    # stream with no terminal event.
+                    try:
+                        with log_file.open("rb") as f:
+                            f.seek(position)
+                            chunk = f.read(WAIT_STREAM_CHUNK_BYTES)
+                    except FileNotFoundError:
                         return
-                    with log_file.open("rb") as f:
-                        f.seek(position)
-                        chunk = f.read(WAIT_STREAM_CHUNK_BYTES)
                     if not chunk:
                         return
                     position += len(chunk)
