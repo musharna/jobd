@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import UTC, datetime
 from pathlib import Path
@@ -40,6 +41,28 @@ def _parse_since(s: str) -> datetime:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=UTC)
     return dt
+
+
+def _as_valid_text(row: dict) -> dict:
+    """`row`, with each lone surrogate in its strings replaced by U+FFFD.
+
+    A lone surrogate (from a POST /events body's ``"\\ud800"``, or a file name
+    that is not UTF-8, which Python decodes to U+DC80..U+DCFF) is written to
+    events.jsonl as a ``\\ud800`` escape and read back as the surrogate, which
+    no UTF-8 response can carry: every ``GET /events`` reaching the row was a
+    500. Only the bad characters are replaced, as `jobd.events` already does
+    for bytes that are not UTF-8; a high/low pair still joins into the one
+    character it reads back as. The row is returned as is when it is clean.
+    """
+    text = json.dumps(row, default=str, ensure_ascii=False)
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        # A surrogate can only sit inside a JSON string, so replacing it
+        # leaves the document well-formed.
+        text = text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+        return json.loads(text)
+    return row
 
 
 def _emit_event(
@@ -86,6 +109,6 @@ def _emit_event(
         "payload": payload,
     }
     try:
-        _events.append_event(logs_dir, row)
+        _events.append_event(logs_dir, _as_valid_text(row))
     except Exception as e:
         log.warning("event emit failed (%s): %s", event, e)
