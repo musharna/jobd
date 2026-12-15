@@ -206,7 +206,22 @@ def _populate_eta(info: JobInfo, job: Job, eta_ctx: dict) -> None:
             eta_ctx["now"],
         )
         if start is not None:
-            info.eta_start_p50_s = start
+            # A retry waiting out its delay is not offered by /next-job before
+            # `not_before`, however empty the queue, so the hold is a floor.
+            info.eta_start_p50_s = max(start, _hold_left_s(job, eta_ctx["now"]))
+
+
+def _hold_left_s(job: Job, now: datetime) -> float:
+    """Seconds until a queued job's retry hold (`not_before`) ends; 0 if none.
+
+    Rows read back from SQLite hold naive UTC, as `remaining_for_running` assumes.
+    """
+    if job.not_before is None:
+        return 0.0
+    not_before = job.not_before
+    if not_before.tzinfo is None:
+        not_before = not_before.replace(tzinfo=UTC)
+    return max(0.0, (not_before - now).total_seconds())
 
 
 def _build_eta_ctx(session) -> dict:
