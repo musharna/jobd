@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -16,6 +17,9 @@ from jobd.models import KNOWN_EVENTS
 from jobd.timewindow import relative_window
 
 log = logging.getLogger("jobd")
+
+# Held from the `ts` stamp to the end of the append; see _emit_event.
+_stamp_and_append_lock = threading.Lock()
 
 
 def _parse_since(s: str) -> datetime:
@@ -100,15 +104,22 @@ def _emit_event(
     except Exception as e:  # pragma: no cover - defensive
         log.warning("event metric inc failed (%s): %s", event, e)
 
-    row = {
-        "ts": datetime.now(UTC).isoformat(),
-        "source": source,
-        "event": event,
-        "job_id": job_id,
-        "project": project,
-        "payload": payload,
-    }
     try:
-        _events.append_event(logs_dir, _as_valid_text(row))
+        envelope = _as_valid_text(
+            {
+                "source": source,
+                "event": event,
+                "job_id": job_id,
+                "project": project,
+                "payload": payload,
+            }
+        )
+        # Stamp and append under one lock: `read_events` stops at the first row
+        # older than its `since` cutoff, which is sound only if file order is ts
+        # order. Stamped before the append's own lock, a concurrent emit could
+        # stamp later and land first, hiding this row behind it.
+        with _stamp_and_append_lock:
+            row = {"ts": datetime.now(UTC).isoformat(), **envelope}
+            _events.append_event(logs_dir, row)
     except Exception as e:
         log.warning("event emit failed (%s): %s", event, e)
