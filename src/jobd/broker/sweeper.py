@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import json
 import logging
+import math
+import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -50,6 +52,7 @@ from jobd.broker.scheduling import (
 from jobd.broker.state import (
     _cas_state,
     _cascade_on_parent_terminal,
+    _deps_satisfied_bulk,
     _emit_cascade_cancellations,
     _job_requires_idempotent,
     _requeue_or_honor_cancel,
@@ -77,16 +80,60 @@ def log_retention_days() -> int:
     return env_number("JOBD_LOG_RETENTION_DAYS", LOG_RETENTION_DAYS_DEFAULT, int)
 
 
+def _not_nan(name: str, value: float) -> float:
+    """`value`, refusing NaN as `env_number` refuses any other non-number.
+
+    `float()` parses "nan", and no window can be NaN hours long: it passed
+    check_env and then raised ValueError in every sweep, so (for the scrub)
+    secrets stayed at rest in plaintext with only a log line to say why."""
+    if math.isnan(value):
+        raw = os.environ.get(name, "").strip()
+        raise ValueError(
+            f"{name}={raw!r} is not a number: write the bare number, or unset it "
+            "for the default (a negative value disables the pass)"
+        )
+    return value
+
+
 def env_scrub_hours() -> float:
-    return env_number("JOBD_ENV_SCRUB_HOURS", ENV_SCRUB_HOURS_DEFAULT, float)
+    return _not_nan(
+        "JOBD_ENV_SCRUB_HOURS",
+        env_number("JOBD_ENV_SCRUB_HOURS", ENV_SCRUB_HOURS_DEFAULT, float),
+    )
 
 
 def version_drift_warn_hours() -> float:
-    return env_number("JOBD_VERSION_DRIFT_WARN_HOURS", VERSION_DRIFT_WARN_HOURS_DEFAULT, float)
+    return _not_nan(
+        "JOBD_VERSION_DRIFT_WARN_HOURS",
+        env_number("JOBD_VERSION_DRIFT_WARN_HOURS", VERSION_DRIFT_WARN_HOURS_DEFAULT, float),
+    )
 
 
 def stale_worker_threshold_s() -> int:
     return env_number("JOBD_STALE_WORKER_THRESHOLD_S", STALE_WORKER_THRESHOLD_S_DEFAULT, int)
+
+
+def _cutoff(now: datetime, **window: float) -> datetime | None:
+    """`now - timedelta(**window)`, or None when that instant is before the
+    first datetime Python can represent (or the window is past timedelta's own
+    range, `inf` included). Nothing stored can be older than that, so None
+    means "nothing qualifies" — the reading a million-day retention asks for.
+    These raised OverflowError on every sweep instead."""
+    try:
+        return now - timedelta(**window)
+    except OverflowError:
+        return None
+
+
+# Rows per IN (...) list. SQLite refuses a statement with more than 32766 bound
+# parameters ("too many SQL variables"; 999 before 3.32), and a retention pass
+# that bound one per row failed every sweep once its backlog passed that.
+_ID_CHUNK = 500
+
+
+def _chunks(ids: list[int]) -> Iterator[list[int]]:
+    for start in range(0, len(ids), _ID_CHUNK):
+        yield ids[start : start + _ID_CHUNK]
 
 
 def check_env() -> None:
@@ -118,7 +165,9 @@ def prune_old_jobs(session_local, logs_dir: Path, now: datetime | None = None) -
         return 0
     if now is None:
         now = datetime.now(UTC).replace(tzinfo=None)
-    cutoff = now - timedelta(days=retention_days)
+    cutoff = _cutoff(now, days=retention_days)
+    if cutoff is None:
+        return 0
     terminal = [s.value for s in TERMINAL_STATES]
     with session_local() as session:
         pruned_ids = list(
@@ -132,7 +181,8 @@ def prune_old_jobs(session_local, logs_dir: Path, now: datetime | None = None) -
         )
         if not pruned_ids:
             return 0
-        session.execute(Job.__table__.delete().where(Job.id.in_(pruned_ids)))  # type: ignore[attr-defined]  # SQLAlchemy: Table.delete on __table__
+        for chunk in _chunks(pruned_ids):
+            session.execute(Job.__table__.delete().where(Job.id.in_(chunk)))  # type: ignore[attr-defined]  # SQLAlchemy: Table.delete on __table__
         session.commit()
     # Unlink each per-job .log AFTER the rows are gone: a leftover log for a
     # deleted row is harmless disk, whereas deleting the log of a row that
@@ -177,7 +227,9 @@ def prune_old_logs(session_local, logs_dir: Path, now: datetime | None = None) -
         return 0
     if now is None:
         now = datetime.now(UTC).replace(tzinfo=None)
-    cutoff = now - timedelta(days=retention_days)
+    cutoff = _cutoff(now, days=retention_days)
+    if cutoff is None:
+        return 0
     terminal = [s.value for s in TERMINAL_STATES]
     with session_local() as session:
         candidates = list(
@@ -207,11 +259,12 @@ def prune_old_logs(session_local, logs_dir: Path, now: datetime | None = None) -
                 # Leave UNSTAMPED so the next sweep retries this one.
                 log.warning("log retention: could not unlink %s.log: %s", jid, e)
         if settled:
-            session.execute(
-                Job.__table__.update()  # type: ignore[attr-defined]  # SQLAlchemy: Table.update on __table__
-                .where(Job.id.in_(settled))
-                .values(log_pruned_at=now)
-            )
+            for chunk in _chunks(settled):
+                session.execute(
+                    Job.__table__.update()  # type: ignore[attr-defined]  # SQLAlchemy: Table.update on __table__
+                    .where(Job.id.in_(chunk))
+                    .values(log_pruned_at=now)
+                )
             session.commit()
     if unlinked:
         _emit_event(
@@ -256,7 +309,9 @@ def scrub_terminal_env(session_local, logs_dir: Path, now: datetime | None = Non
         return 0
     if now is None:
         now = datetime.now(UTC).replace(tzinfo=None)
-    cutoff = now - timedelta(hours=scrub_hours)
+    cutoff = _cutoff(now, hours=scrub_hours)
+    if cutoff is None:
+        return 0
     terminal = [s.value for s in TERMINAL_STATES]
     scrubbed = 0
     with session_local() as session:
@@ -332,6 +387,9 @@ def warn_version_drift(session_local, logs_dir: Path, now: datetime | None = Non
         return 0
     if now is None:
         now = datetime.now(UTC).replace(tzinfo=None)
+    # drift > warn window  <=>  mismatch began before now - window. None: a
+    # window longer than the calendar, which no episode can outlast.
+    warn_before = _cutoff(now, hours=warn_hours)
     warned: list[tuple[str, str | None, float]] = []
     with session_local() as session:
         workers = session.execute(select(Worker).where(Worker.state == "online")).scalars().all()
@@ -345,7 +403,11 @@ def warn_version_drift(session_local, logs_dir: Path, now: datetime | None = Non
                 w.version_mismatch_since = now
                 continue
             drift = now - w.version_mismatch_since
-            if w.version_drift_warned_at is None and drift > timedelta(hours=warn_hours):
+            if (
+                w.version_drift_warned_at is None
+                and warn_before is not None
+                and w.version_mismatch_since < warn_before
+            ):
                 w.version_drift_warned_at = now
                 warned.append((w.host, w.version, drift.total_seconds() / 3600))
         session.commit()
@@ -432,7 +494,8 @@ def sweep_once(session_local, logs_dir: Path, wake_dispatchers: Callable[[], Non
     offline/stale; reclaim ASSIGNED jobs from dead workers; reclaim or orphan
     RUNNING jobs (wall-clock backstop + dead-worker check, honoring pending
     cancels); then the phase-2 queue probes — auto-preempt a blocker for a
-    starved high-priority job, set/clear unmatcheable + blocked warnings — and
+    starved high-priority job that could dispatch now, set/clear unmatcheable +
+    blocked warnings — and
     finally retention pruning. Events are emitted only after each phase's
     commit."""
     # SQLite stores datetimes as naive UTC; compare naive-to-naive.
@@ -569,9 +632,11 @@ def sweep_once(session_local, logs_dir: Path, wake_dispatchers: Callable[[], Non
         # above still wins for fully-dead workers. Configurable via
         # JOBD_STALE_WORKER_THRESHOLD_S.
         stale_threshold_s = stale_worker_threshold_s()
-        stale_cutoff = now - timedelta(seconds=stale_threshold_s)
+        stale_cutoff = _cutoff(now, seconds=stale_threshold_s)
         going_stale = (
-            session.execute(
+            []
+            if stale_cutoff is None  # a threshold longer than the calendar
+            else session.execute(
                 _current(
                     select(Worker).where(
                         Worker.last_heartbeat < stale_cutoff,
@@ -879,6 +944,15 @@ def sweep_once(session_local, logs_dir: Path, wake_dispatchers: Callable[[], Non
         sweep_warning_records: list[tuple[int, str, str]] = []
         # (job as read, warning to set; None clears it), written after the loop.
         warning_writes: list[tuple[Job, str | None]] = []
+        # The starvation probe below acts for a job only if /next-job could
+        # hand it out now: dependencies satisfied (one batched read, the
+        # matcher's own policy) and any retry delay over. It used to ask only
+        # "has it waited 5 min", so a child whose parent was still running
+        # preempted that very parent (or flagged it as a `blocked:` holder to
+        # preempt by hand), and a retry sitting out its retry_delay_s preempted
+        # a job for a slot it could not take — again every few minutes, since
+        # the freed worker went straight back to other work.
+        dispatchable = _deps_satisfied_bulk(stale_queued, session)
         for j in stale_queued:
             sq_req: JobRequires | None = None
             if j.requires_json and j.requires_json != "{}":
@@ -897,7 +971,11 @@ def sweep_once(session_local, logs_dir: Path, wake_dispatchers: Callable[[], Non
             )
 
             blocker_warning: str | None = None
-            if matcheable:
+            if (
+                matcheable
+                and j.id in dispatchable
+                and (j.not_before is None or j.not_before.replace(tzinfo=None) <= now)
+            ):
                 age_s = (now - j.submitted_at).total_seconds()
                 if age_s >= QUEUE_BLOCKED_THRESHOLD_SECONDS:
                     elig = eligible_workers(sq_req, j.host_pin, snapshots, vram_gb=j.vram_gb)
