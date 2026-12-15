@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from dataclasses import dataclass, field, fields
 from pathlib import Path, PurePosixPath
 from typing import Literal
@@ -114,7 +115,11 @@ def _parse_defaults(raw: dict | None) -> ProjectDefaults:
                 kwargs["requires"] = None
             elif isinstance(v, dict):
                 kwargs["requires"] = JobRequires(**v)
-            # any other shape is ignored
+            else:
+                # Dropped like any other mistyped default, and as loudly: a
+                # `requires: [cuda]` that vanished without a word sent GPU
+                # work to any host.
+                log.warning("projects.yaml defaults.requires=%r is not a mapping — ignoring it", v)
         elif v is not None and k in _DEFAULTS_BOUNDS:
             lo, hi = _DEFAULTS_BOUNDS[k]
             if not isinstance(v, int) or isinstance(v, bool) or not (lo <= v <= hi):
@@ -226,6 +231,20 @@ def _document(text: str, where: str) -> dict:
     return _shaped(yaml.safe_load(text), dict, f"{where}: the top level")
 
 
+def _priority(value: object, where: str) -> int:
+    """A project's top-level `priority:` as an int, as `int()` reads it.
+
+    `int()` refuses a null, a list or a mapping with TypeError and `.inf` with
+    OverflowError, which escaped the loader naming neither file nor project
+    (and contradicted its "wrong shape is a ValueError"). Every value `int()`
+    accepted before is still accepted unchanged.
+    """
+    try:
+        return int(value)  # type: ignore[call-overload]
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError(f"{where}: priority {value!r} is not an integer") from None
+
+
 def load_projects(path: Path | str) -> dict[str, ProjectEntry]:
     """Load projects.yaml into {name: ProjectEntry}.
 
@@ -260,6 +279,16 @@ def load_projects(path: Path | str) -> dict[str, ProjectEntry]:
                     f"a project with roots must be a full entry"
                 )
             continue
+        if not isinstance(name, str):
+            # YAML reads an unquoted `2024:` or `null:` as an int or None, and
+            # every consumer of the table folds names with `.casefold()`, so
+            # such an entry loaded here and then stopped the broker with an
+            # AttributeError naming neither file nor key. A submit's project is
+            # always a string, so the entry could never have matched anyway.
+            raise ValueError(
+                f"{Path(path).name}: project name {name!r} is not a string "
+                f"({type(name).__name__}); quote it"
+            )
         defaults = _parse_defaults(cfg.get("defaults"))
         roots = _parse_roots(cfg.get("roots"), name)
         if name == "_default" and roots:
@@ -269,7 +298,8 @@ def load_projects(path: Path | str) -> dict[str, ProjectEntry]:
                 "projects.yaml '_default': may not declare roots; it is the fallback "
                 "priority row, not a project"
             )
-        out[name] = ProjectEntry(priority=int(cfg["priority"]), defaults=defaults, roots=roots)
+        priority = _priority(cfg["priority"], f"{Path(path).name} {name!r}")
+        out[name] = ProjectEntry(priority=priority, defaults=defaults, roots=roots)
     if "_default" not in out:
         out["_default"] = ProjectEntry(priority=40)
     return out
@@ -323,7 +353,9 @@ def load_project_overrides(path: Path | str) -> dict[str, int]:
     for name, priority in raw.items():
         try:
             out[str(name)] = max(0, min(100, int(priority)))
-        except (TypeError, ValueError):
+        # OverflowError: `int(.inf)`. Without it one hand-edited `.inf` escaped
+        # this per-entry skip and the broker could neither boot nor reload.
+        except (TypeError, ValueError, OverflowError):
             log.warning("ignoring non-int priority override for %r in %s", name, path)
     return out
 
@@ -419,11 +451,20 @@ def load_profiles(path: Path | str) -> dict[str, ProfileSpec]:
     except OSError as e:
         log.info("no usable profiles.yaml at %s (%s); no profiles defined", path, e)
         return {}
-    data = _document(text, Path(path).name)
-    profiles = _section(data, "profiles", dict, Path(path).name)
+    where = Path(path).name
+    data = _document(text, where)
+    profiles = _section(data, "profiles", dict, where)
     out: dict[str, ProfileSpec] = {}
     for name, cfg in profiles.items():
-        out[name] = ProfileSpec(name=name, **cfg)
+        # A profile with no body (`cpu-light:`) is null, which `**` refused with
+        # a TypeError; null is an empty mapping everywhere else in these files.
+        body = _shaped(cfg, dict, f"{where} profile {name!r}")
+        if "name" in body and body["name"] != name:
+            raise ValueError(
+                f"{where} profile {name!r} sets name: {body['name']!r}; "
+                f"a profile is named by its key"
+            )
+        out[name] = ProfileSpec(**{**body, "name": name})
     return out
 
 
@@ -438,28 +479,85 @@ def load_classifier_rules(path: Path | str) -> list[ClassifierRule]:
     except OSError as e:
         log.info("no usable classifier.yaml at %s (%s); no classifier rules", path, e)
         return []
-    data = _document(text, Path(path).name)
-    rules = _section(data, "rules", list, Path(path).name)
+    where = Path(path).name
+    data = _document(text, where)
+    rules = _section(data, "rules", list, where)
     out: list[ClassifierRule] = []
-    for r in rules:
-        match_regexes: list[str] = []
-        match_contains: list[str] = []
-        for m in _section(r, "match", list, f"{Path(path).name} rule {r.get('id')!r}"):
-            if "command_regex" in m:
-                match_regexes.append(m["command_regex"])
-            if "command_contains" in m:
-                match_contains.append(m["command_contains"])
-        out.append(
-            ClassifierRule(
-                id=r["id"],
-                match_regexes=match_regexes,
-                match_contains=match_contains,
-                suggest_profile=r["suggest_profile"],
-                confidence=r["confidence"],
-                host_aware=r.get("host_aware", False),
-            )
-        )
+    for position, r in enumerate(rules, start=1):
+        rule = _classifier_rule(r, position, where)
+        if rule is not None:
+            out.append(rule)
     return out
+
+
+_CONFIDENCES = ("high", "medium", "low")
+
+
+def _classifier_rule(r: object, position: int, where: str) -> ClassifierRule | None:
+    """One `rules:` entry as a ClassifierRule, or None when it is dropped.
+
+    Two kinds of bad rule, two answers. A rule this loader could never build
+    (not a mapping, no `id` / `suggest_profile` / `confidence`) stopped the
+    broker before, and still does, now as a ValueError naming it. A rule it
+    DID build but `classify` cannot run -- a regex that does not compile, a
+    pattern or id that is not a string, a confidence `ClassifyResult` refuses
+    -- loaded fine and then made every `/classify` that reached it a 500. That
+    rule is dropped here with a warning naming why, so the broker that booted
+    with it still boots and every other rule still answers.
+    """
+    if not isinstance(r, dict):
+        raise ValueError(f"{where} rule #{position} must be a mapping, got {type(r).__name__}")
+    label = repr(r["id"]) if isinstance(r.get("id"), str) else f"#{position}"
+    for key in ("id", "suggest_profile", "confidence"):
+        if key not in r:
+            raise ValueError(f"{where} rule {label} is missing {key}")
+
+    # `id` and `suggest_profile` are `str | None` in ClassifyResult.
+    problems: list[str] = [
+        f"{key} {r[key]!r} is not a string"
+        for key in ("id", "suggest_profile")
+        if r[key] is not None and not isinstance(r[key], str)
+    ]
+    if r["confidence"] not in _CONFIDENCES:
+        problems.append(f"confidence {r['confidence']!r} is not one of {', '.join(_CONFIDENCES)}")
+
+    match_regexes: list[str] = []
+    match_contains: list[str] = []
+    for m in _section(r, "match", list, f"{where} rule {r.get('id')!r}"):
+        if not isinstance(m, dict):
+            # Was a TypeError when the string happened to contain a key name
+            # (`"command_regex" in m` is a substring test) and silence otherwise.
+            log.warning("%s rule %s match item %r is not a mapping — ignoring it", where, label, m)
+            continue
+        if "command_regex" in m:
+            pattern = m["command_regex"]
+            if not isinstance(pattern, str):
+                problems.append(f"command_regex {pattern!r} is not a string")
+            else:
+                try:
+                    re.compile(pattern)
+                except re.error as e:
+                    problems.append(f"command_regex {pattern!r} does not compile: {e}")
+                else:
+                    match_regexes.append(pattern)
+        if "command_contains" in m:
+            substr = m["command_contains"]
+            if not isinstance(substr, str):
+                problems.append(f"command_contains {substr!r} is not a string")
+            else:
+                match_contains.append(substr)
+
+    if problems:
+        log.warning("%s rule %s ignored: %s", where, label, "; ".join(problems))
+        return None
+    return ClassifierRule(
+        id=r["id"],
+        match_regexes=match_regexes,
+        match_contains=match_contains,
+        suggest_profile=r["suggest_profile"],
+        confidence=r["confidence"],
+        host_aware=r.get("host_aware", False),
+    )
 
 
 def project_key(name: str) -> str:
