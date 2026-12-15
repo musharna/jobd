@@ -10,9 +10,15 @@ surrogate again, which no UTF-8 response can carry, so every later
 from __future__ import annotations
 
 import json
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
+from hypothesis import given, settings
+from hypothesis import strategies as st
+from starlette.responses import JSONResponse
+
+from jobd import events as jobd_events
 from jobd.broker.events import _emit_event
 
 
@@ -102,3 +108,89 @@ def test_a_posted_lone_surrogate_does_not_break_get_events(client, logs_dir):
     assert r.status_code == 200, r.text
     rows = [(e["event"], e["project"], e["payload"]) for e in r.json()]
     assert rows == [("x", "p�", {"k�": "�"}), ("ok", None, {"k": "fine"})]
+
+
+# ---- property: any payload comes back, as UTF-8, through the real reader ----
+
+_ENVELOPE_PARAMS = {"source", "job_id", "project"}  # would collide with **payload
+
+
+def _oracle(s: str) -> str:
+    """Independent of the implementation: walk code points, join a high/low
+    pair into its character, and replace every other surrogate with U+FFFD."""
+    out: list[str] = []
+    i = 0
+    while i < len(s):
+        c = ord(s[i])
+        nxt = ord(s[i + 1]) if i + 1 < len(s) else 0
+        if 0xD800 <= c <= 0xDBFF and 0xDC00 <= nxt <= 0xDFFF:
+            out.append(chr(0x10000 + ((c - 0xD800) << 10) + (nxt - 0xDC00)))
+            i += 2
+            continue
+        out.append("�" if 0xD800 <= c <= 0xDFFF else s[i])
+        i += 1
+    return "".join(out)
+
+
+def _expected(v):
+    if isinstance(v, str):
+        return _oracle(v)
+    if isinstance(v, dict):
+        return {_oracle(k): _expected(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_expected(x) for x in v]
+    return v
+
+
+# Text with surrogates drawn often: the categories hypothesis favours rarely
+# reach U+D800..U+DFFF on their own.
+_TEXT = st.text(
+    alphabet=st.one_of(
+        st.characters(codec=None),
+        st.characters(min_codepoint=0xD800, max_codepoint=0xDFFF),
+        st.sampled_from(["\ud83d", "\ude00", "😀", "é", "\x00", '"', "\\"]),
+    ),
+    max_size=12,
+)
+_JSON = st.recursive(
+    st.none()
+    | st.booleans()
+    | st.integers(min_value=-(2**63), max_value=2**63 - 1)
+    | st.floats(allow_nan=False, allow_infinity=False)
+    | _TEXT,
+    lambda inner: st.lists(inner, max_size=4) | st.dictionaries(_TEXT, inner, max_size=4),
+    max_leaves=12,
+)
+
+
+@settings(max_examples=300, deadline=None)
+@given(
+    event=_TEXT.filter(bool),
+    project=st.none() | _TEXT,
+    job_id=st.none() | st.integers(min_value=-(2**63), max_value=2**63 - 1),
+    payload=st.dictionaries(_TEXT.filter(lambda k: k not in _ENVELOPE_PARAMS), _JSON, max_size=5),
+)
+def test_any_row_is_written_once_and_read_back_as_text_a_response_can_carry(
+    event, project, job_id, payload
+):
+    before = datetime.now(UTC)
+    with tempfile.TemporaryDirectory() as d:
+        logs_dir = Path(d)
+        _emit_event(logs_dir, event, source="hook", job_id=job_id, project=project, **payload)
+        lines = _lines(logs_dir)
+        assert len(lines) == 1
+        rows = jobd_events.read_events(logs_dir, match=lambda r: True, cutoff=None, limit=10)
+
+    (row,) = rows
+    assert list(row) == ["ts", "source", "event", "job_id", "project", "payload"]
+    assert before <= datetime.fromisoformat(row["ts"]) <= datetime.now(UTC)
+    assert row["source"] == "hook"
+    assert row["job_id"] == job_id
+    assert row["event"] == _oracle(event)
+    assert row["project"] == (None if project is None else _oracle(project))
+    assert row["payload"] == _expected(payload)
+    # Clean input is written unchanged (the positive control inside the property).
+    if all(_expected(x) == x for x in (event, project, payload)):
+        assert (row["event"], row["project"], row["payload"]) == (event, project, payload)
+    # What GET /events does with it: the real response class renders the page.
+    assert json.loads(JSONResponse(content=rows).body.decode("utf-8")) == rows
