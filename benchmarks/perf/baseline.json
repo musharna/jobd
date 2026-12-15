@@ -280,6 +280,7 @@
      "jobd/matcher.py:_gpu_opt_out_blocks": 7,
      "jobd/matcher.py:_selectors_match": 13,
      "jobd/matcher.py:_selectors_match.<locals>.<genexpr>": 10,
+     "jobd/matcher.py:_tier_gb": 7,
      "jobd/matcher.py:_vram_request_gb": 6,
      "jobd/matcher.py:cwd_routability": 1,
      "jobd/matcher.py:cwd_routability.<locals>.<genexpr>": 1,
@@ -307,8 +308,8 @@
     }
    },
    "http": 1,
-   "matcher_calls": 53,
-   "py_calls": 112,
+   "matcher_calls": 60,
+   "py_calls": 119,
    "sql": 7,
    "witness": {
     "id": 41,
@@ -349,6 +350,7 @@
      "jobd/matcher.py:_gpu_opt_out_blocks": 9,
      "jobd/matcher.py:_selectors_match": 17,
      "jobd/matcher.py:_selectors_match.<locals>.<genexpr>": 13,
+     "jobd/matcher.py:_tier_gb": 9,
      "jobd/matcher.py:_vram_request_gb": 8,
      "jobd/matcher.py:cwd_routability": 1,
      "jobd/matcher.py:cwd_routability.<locals>.<genexpr>": 1,
@@ -373,8 +375,8 @@
     }
    },
    "http": 1,
-   "matcher_calls": 66,
-   "py_calls": 98,
+   "matcher_calls": 75,
+   "py_calls": 107,
    "sql": 3,
    "witness": {
     "state": "dry-run",
@@ -862,6 +864,7 @@
      "jobd/matcher.py:_gpu_opt_out_blocks": 9,
      "jobd/matcher.py:_selectors_match": 17,
      "jobd/matcher.py:_selectors_match.<locals>.<genexpr>": 13,
+     "jobd/matcher.py:_tier_gb": 9,
      "jobd/matcher.py:_vram_request_gb": 8,
      "jobd/matcher.py:cwd_routability": 1,
      "jobd/matcher.py:cwd_routability.<locals>.<genexpr>": 1,
@@ -899,8 +902,8 @@
     }
    },
    "http": 1,
-   "matcher_calls": 66,
-   "py_calls": 116,
+   "matcher_calls": 75,
+   "py_calls": 125,
    "sql": 3,
    "witness": {
     "state": "dry-run",
@@ -995,6 +998,7 @@
      "jobd/matcher.py:_gpu_opt_out_blocks": 5,
      "jobd/matcher.py:_selectors_match": 13,
      "jobd/matcher.py:_selectors_match.<locals>.<genexpr>": 11,
+     "jobd/matcher.py:_tier_gb": 5,
      "jobd/matcher.py:_vram_request_gb": 5,
      "jobd/matcher.py:effective_vram_request_gb": 5,
      "jobd/matcher.py:fits_on_worker": 13,
@@ -1011,8 +1015,8 @@
     }
    },
    "http": 4,
-   "matcher_calls": 101,
-   "py_calls": 327,
+   "matcher_calls": 106,
+   "py_calls": 332,
    "sql": 20,
    "witness": [
     [
