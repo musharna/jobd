@@ -77,7 +77,9 @@ SUBMIT_INPUT = {
         },
         "needs": {
             "type": "array",
-            "items": {"type": "string"},
+            # A blank tag must equal a worker tag to route, and none is blank:
+            # the job never dispatched (2026-12-15).
+            "items": {"type": "string", "pattern": "\\S"},
             "description": "Tool tags (R, python3, cuda). A cuda-Ngb tag picks a card of at least N GB and, with no extra.vram_gb, reserves N GB free, so it never fits a card of exactly N GB.",
         },
         "gpu": {
@@ -89,7 +91,13 @@ SUBMIT_INPUT = {
                 "CLI's --gpu. Forbidding GPU workers (CLI --no-gpu) is not offered here."
             ),
         },
-        "host": {"type": "string", "description": "Host alias pin (laptop, desktop-vm)."},
+        "host": {
+            "type": "string",
+            # Forwarded verbatim as host_pin; no worker host or alias is blank,
+            # so a blank pin queued a job nothing could take (2026-12-15).
+            "pattern": "\\S",
+            "description": "Host alias pin (laptop, desktop-vm). Omit for no pin.",
+        },
         "wait": {
             "type": "boolean",
             "default": False,
@@ -178,6 +186,9 @@ LIST_INPUT = {
         "state": {
             "type": "array",
             "items": {"type": "string", "enum": [s.value for s in JobState]},
+            # jobd_list fetches one page per listed state and concatenates
+            # them, so a repeated state listed each of its jobs twice (2026-12-15).
+            "uniqueItems": True,
             "default": ["queued", "assigned", "running"],
             "description": "States to include — any of: queued, assigned, running, completed, failed, cancelled, preempted, orphaned, scheduling_timeout. Omit for the active set (queued/assigned/running); pass [] for all states.",
         },
