@@ -73,9 +73,9 @@ def test_readyz_never_publishes_the_exception_text(
     def _boom(_sql):
         raise RuntimeError(secretish)
 
-    # Drive the failure branch by making the probe's own `SELECT 1` raise —
+    # Drive the failure branch by making the probe's own query raise —
     # cheaper and more deterministic than standing up an unreachable database.
-    monkeypatch.setattr(probes_mod, "text", _boom)
+    monkeypatch.setattr(probes_mod, "select", _boom)
 
     with TestClient(app) as client:
         r = client.get("/readyz")
