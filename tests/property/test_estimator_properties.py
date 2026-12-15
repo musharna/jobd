@@ -176,7 +176,8 @@ def db():
     )
     init_db(engine)
     migrate(engine)
-    return sessionmaker(engine, future=True)
+    yield sessionmaker(engine, future=True)
+    engine.dispose()
 
 
 HEADS = {"a": ["python", "a.py"], "b": ["python", "b.py"]}
@@ -264,17 +265,24 @@ def test_predict_wall_matches_the_documented_query(db, rows, project) -> None:
 @given(
     p50=st.floats(min_value=0, max_value=1e9),
     spread=st.floats(min_value=0, max_value=1e9),
-    offset_us=st.integers(-(10**13), 10**13),
+    offset_us=st.none() | st.integers(-(10**13), 10**13),
     naive=st.booleans(),
 )
 def test_time_left_is_between_zero_and_the_prediction(p50, spread, offset_us, naive) -> None:
     pred = WallPrediction(p50_s=p50, p90_s=p50 + spread, n_samples=5, clipped=False)
+    if offset_us is None:
+        # Not started yet (no `started_at`): all of the prediction is left.
+        assert remaining_for_running(Job(), pred, NOW) == (pred.p50_s, pred.p90_s)
+        return
     started = NOW - timedelta(microseconds=offset_us)
     job = Job(started_at=started.replace(tzinfo=None) if naive else started)
     rem50, rem90 = remaining_for_running(job, pred, NOW)
     assert 0.0 <= rem50 <= pred.p50_s
     assert 0.0 <= rem90 <= pred.p90_s
     assert rem50 <= rem90
+    # Elapsed time is what it takes off, and only when it has elapsed.
+    elapsed = max(0.0, offset_us / 1e6)
+    assert rem50 == pytest.approx(max(0.0, pred.p50_s - elapsed), abs=1e-6)
 
 
 # ---------------- queue_start_eta ----------------

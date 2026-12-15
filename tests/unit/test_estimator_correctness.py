@@ -61,6 +61,7 @@ def session(tmp_path):
     migrate(engine)
     with sessionmaker(engine, future=True)() as s:
         yield s
+    engine.dispose()
 
 
 def _done(job_id: int, wall_s: float, *, cmd_json: str | None = None) -> Job:
