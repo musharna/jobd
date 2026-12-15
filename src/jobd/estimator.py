@@ -76,8 +76,13 @@ def _stored_head(cmd_json: str) -> str | None:
         cmd = json.loads(cmd_json)
     except (TypeError, ValueError):
         return None
-    if not isinstance(cmd, list) or not all(isinstance(tok, str) for tok in cmd):
+    if not isinstance(cmd, list):
         return None
+    # A loop, not all(<genexpr>): this runs once per history row, and a
+    # generator is one more counted call per row in benchmarks/perf.
+    for tok in cmd:
+        if not isinstance(tok, str):
+            return None
     return cmd_head(cmd)
 
 

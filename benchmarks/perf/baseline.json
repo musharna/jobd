@@ -210,6 +210,7 @@
      "jobd/estimator.py:WallPrediction.basis": 12,
      "jobd/estimator.py:_PredictCache.get": 76,
      "jobd/estimator.py:_quantile": 4,
+     "jobd/estimator.py:_stored_head": 82,
      "jobd/estimator.py:cmd_head": 94,
      "jobd/estimator.py:make_predict_cache": 1,
      "jobd/estimator.py:predict_wall": 2,
@@ -224,7 +225,7 @@
    },
    "http": 1,
    "matcher_calls": 0,
-   "py_calls": 810,
+   "py_calls": 892,
    "sql": 6,
    "witness": {
     "ids": "4077514da5d5d808",
@@ -268,6 +269,7 @@
      "jobd/ctest_eta.py:predict_ctest": 1,
      "jobd/estimator.py:ColdStart.basis": 1,
      "jobd/estimator.py:_PredictCache.get": 1,
+     "jobd/estimator.py:_stored_head": 3,
      "jobd/estimator.py:cmd_head": 4,
      "jobd/estimator.py:make_predict_cache": 1,
      "jobd/estimator.py:predict_wall": 1,
@@ -308,7 +310,7 @@
    },
    "http": 1,
    "matcher_calls": 53,
-   "py_calls": 112,
+   "py_calls": 115,
    "sql": 7,
    "witness": {
     "id": 41,
@@ -511,6 +513,7 @@
      "jobd/estimator.py:WallPrediction.basis": 12,
      "jobd/estimator.py:_PredictCache.get": 76,
      "jobd/estimator.py:_quantile": 4,
+     "jobd/estimator.py:_stored_head": 82,
      "jobd/estimator.py:cmd_head": 94,
      "jobd/estimator.py:make_predict_cache": 3,
      "jobd/estimator.py:predict_wall": 2,
@@ -541,7 +544,7 @@
    },
    "http": 3,
    "matcher_calls": 0,
-   "py_calls": 599,
+   "py_calls": 681,
    "sql": 14,
    "witness": {
     "counts": {
@@ -767,6 +770,7 @@
      "jobd/ctest_eta.py:predict_ctest": 1,
      "jobd/estimator.py:ColdStart.basis": 1,
      "jobd/estimator.py:_PredictCache.get": 1,
+     "jobd/estimator.py:_stored_head": 3,
      "jobd/estimator.py:cmd_head": 4,
      "jobd/estimator.py:make_predict_cache": 1,
      "jobd/estimator.py:predict_wall": 1,
@@ -819,7 +823,7 @@
    },
    "http": 1,
    "matcher_calls": 25,
-   "py_calls": 105,
+   "py_calls": 108,
    "sql": 7,
    "witness": {
     "job_id": 41,
