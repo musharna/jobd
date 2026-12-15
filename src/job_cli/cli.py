@@ -49,8 +49,11 @@ app = typer.Typer(
 BASE = os.environ.get("JOBD_URL", "http://127.0.0.1:8765")
 
 
-def _finite_float(minimum: float | None = None) -> Callable[[Any], float]:
-    """Parser for a number option that must be finite, and at least `minimum`.
+def _finite_float(
+    minimum: float | None = None, *, exclusive: bool = False
+) -> Callable[[Any], float]:
+    """Parser for a number option that must be finite, and at least `minimum`
+    (greater than it, with `exclusive`).
 
     Click's own FLOAT reads `inf`, `-inf` and `nan`, which nothing downstream
     can use: a request body holding one cannot be written as JSON, and
@@ -65,6 +68,8 @@ def _finite_float(minimum: float | None = None) -> Callable[[Any], float]:
             raise typer.BadParameter(f"{value!r} is not a valid float.") from None
         if not math.isfinite(number):
             raise typer.BadParameter(f"{value!r} is not a finite number.")
+        if minimum is not None and exclusive and number <= minimum:
+            raise typer.BadParameter(f"{value!r} is not greater than {minimum:g}.")
         if minimum is not None and number < minimum:
             raise typer.BadParameter(f"{value!r} is less than {minimum:g}.")
         return number
@@ -119,6 +124,26 @@ def _parse_sweep_axes(specs: list[str]) -> list[dict]:
     return axes
 
 
+def _report_stdin_batch(ids: list[int], total: int, *, stopped: bool) -> None:
+    """Say on stderr what a `--stdin` batch submitted and, if it stopped at a
+    failing line, how many lines after that one were never sent."""
+    if ids:
+        # Only claim a RANGE when the ids really are contiguous — a
+        # concurrent submitter interleaves and makes `a..b` a lie.
+        if len(ids) > 1 and ids[-1] - ids[0] == len(ids) - 1:
+            span = f"ids {ids[0]}..{ids[-1]}"
+        else:
+            span = f"ids {', '.join(str(i) for i in ids)}"
+        typer.secho(f"Submitted {len(ids)} jobs from stdin ({span})", err=True)
+    if stopped:
+        remaining = total - len(ids) - 1
+        typer.secho(
+            f"Stopped at a failing line; {remaining} later line(s) not submitted.",
+            fg="red",
+            err=True,
+        )
+
+
 @app.command()
 def submit(
     cmd: list[str] = typer.Argument(None, help="Command to run (omit with --stdin)"),
@@ -132,7 +157,11 @@ def submit(
         help="mark job preemptible (--preemptible) / non-preemptible (--no-preemptible) / "
         "fall through to project default (omit)",
     ),
-    cwd: str = typer.Option(lambda: os.getcwd(), "--cwd"),
+    cwd: str | None = typer.Option(
+        None,
+        "--cwd",
+        help="directory the job runs in [default: the current directory]",
+    ),
     wait: bool = typer.Option(False, "--wait", "-w"),
     needs: list[str] = typer.Option(
         None,
@@ -229,6 +258,9 @@ def submit(
         1,
         "--count",
         "-n",
+        # A count below 1 was never sent (only `count > 1` is), so `-n 0`
+        # submitted one ordinary job. The broker owns the upper bound.
+        min=1,
         help="submit N array members from one template (1..1000); `{i}` in the "
         "command is replaced by the 0-based member index (0..N-1). 1 (default) "
         "is an ordinary single job.",
@@ -258,6 +290,18 @@ def submit(
     """
     if session_id is None:
         session_id = os.environ.get("CLAUDE_SESSION_ID")
+    if cwd is None:
+        # Read here, not as the option's default: there, a shell sitting in a
+        # deleted directory got os.getcwd()'s FileNotFoundError as a traceback.
+        try:
+            cwd = os.getcwd()
+        except FileNotFoundError:
+            typer.secho(
+                "the current directory no longer exists; cd to one that does, or pass --cwd",
+                fg="red",
+                err=True,
+            )
+            raise typer.Exit(2) from None
     requires: dict | None = None
     if needs or arch != "any" or os_ != "any" or gpu is not None or idempotent:
         requires = {
@@ -335,40 +379,37 @@ def submit(
         # systemic (broker down, project rejected), so pressing on would just
         # print the same error once per line.
         ids: list[int] = []
-        failed_line: str | None = None
         with _client() as c:
             for line in lines:
                 b = dict(body)
                 b["cmd"] = ["bash", "-c", line]
-                r = c.post("/submit", json=b)
+                try:
+                    r = c.post("/submit", json=b)
+                except (BrokerRefusal, BrokerServerError, BrokerUnreachable):
+                    # JobdClient RAISES on a 4xx, a 5xx and no answer; it never
+                    # returns one. Account for the batch, then let main() print
+                    # the broker's reason with its usual exit status (1 or 2).
+                    typer.secho(f"submit failed for {line!r}", fg="red", err=True)
+                    _report_stdin_batch(ids, len(lines), stopped=True)
+                    raise
                 payload = (
                     r.json()
                     if r.headers.get("content-type", "").startswith("application/json")
                     else {}
                 )
-                if r.status_code >= 400 or "id" not in payload:
-                    detail = payload.get("detail", r.text.strip()[:300]) or f"HTTP {r.status_code}"
+                if not isinstance(payload, dict) or "id" not in payload:
+                    # A 2xx (or a 3xx httpx did not follow) with no job id in it.
+                    detail = (
+                        (payload.get("detail") if isinstance(payload, dict) else None)
+                        or r.text.strip()[:300]
+                        or f"HTTP {r.status_code}"
+                    )
                     typer.secho(f"submit failed for {line!r}: {detail}", fg="red", err=True)
-                    failed_line = line
-                    break
+                    _report_stdin_batch(ids, len(lines), stopped=True)
+                    raise typer.Exit(1)
                 ids.append(payload["id"])
                 typer.echo(f"{payload['id']}\t{line}")
-        if ids:
-            # Only claim a RANGE when the ids really are contiguous — a
-            # concurrent submitter interleaves and makes `a..b` a lie.
-            if len(ids) > 1 and ids[-1] - ids[0] == len(ids) - 1:
-                span = f"ids {ids[0]}..{ids[-1]}"
-            else:
-                span = f"ids {', '.join(str(i) for i in ids)}"
-            typer.secho(f"Submitted {len(ids)} jobs from stdin ({span})", err=True)
-        if failed_line is not None:
-            remaining = len(lines) - len(ids) - 1
-            typer.secho(
-                f"Stopped at a failing line; {remaining} later line(s) not submitted.",
-                fg="red",
-                err=True,
-            )
-            raise typer.Exit(1)
+        _report_stdin_batch(ids, len(lines), stopped=False)
         return
     if not cmd:
         typer.secho("Command required (or use --stdin)", fg="red", err=True)
@@ -666,11 +707,11 @@ def exit_for(state: str, exit_code: int | None) -> int:
     """
     if state not in TERMINAL_STATES:
         raise ValueError(f"exit_for: {state!r} is not a terminal state")
-    if exit_code is not None and exit_code < 0:
-        return 128 - exit_code
+    status = 128 - exit_code if exit_code is not None and exit_code < 0 else exit_code
     # sys.exit keeps the low 8 bits only; a multiple of 256 would read as success.
-    if exit_code and exit_code % 256:
-        return exit_code
+    # That holds for the 128+N of a negative code too: -128 is 256.
+    if status and status % 256:
+        return status
     return 0 if state == JobState.COMPLETED and not exit_code else 1
 
 
@@ -1295,7 +1336,16 @@ def gpu_holders(
 
 @app.command()
 def ping(
-    timeout: float = typer.Option(5.0, "--timeout", "-t", help="HTTP timeout in seconds"),
+    # Unchecked, `nan`, `inf`, a negative or 0 reached the socket, which refused
+    # it, and the refusal was reported as an unreachable broker.
+    timeout: float = typer.Option(
+        5.0,
+        "--timeout",
+        "-t",
+        parser=_finite_float(minimum=0, exclusive=True),
+        metavar="FLOAT",
+        help="HTTP timeout in seconds",
+    ),
     json_output: bool = typer.Option(False, "--json", help="emit JSON instead of human text"),
 ):
     """Probe the broker /health endpoint and report reachability + latency.
@@ -1316,7 +1366,15 @@ def ping(
         with JobdClient(base_url=BASE, timeout=(timeout, timeout)) as c:
             r = c.get("/health")
             answered = True
-            payload = r.json()
+            body = r.json()
+            if isinstance(body, dict):
+                payload = body
+            else:
+                # JSON, but not jobd's: `(payload or {}).get` below raised
+                # AttributeError on it, on the command meant to diagnose
+                # exactly this (a JOBD_URL that names some other service).
+                error = f"/health answered {json.dumps(body)[:200]}, not a JSON object"
+                hint = "something answered, but not as a jobd broker does; check JOBD_URL"
     except BrokerUnreachable as e:
         error = str(e)
         kind = e.kind
@@ -1624,20 +1682,21 @@ def _render_ascii(jobs: list[dict], orphan_ids: set[int]) -> str:
     lines: list[str] = []
     rendered_full: set[int] = set()
 
-    def visit(jid: int, depth: int) -> None:
-        indent = "  " * depth
-        j = by_id[jid]
-        is_orphan = jid in orphan_ids
-        if jid in rendered_full:
-            lines.append(f"{indent}…{jid} (fan-in)")
-            return
-        rendered_full.add(jid)
-        lines.append(indent + _job_one_liner(j, orphaned=is_orphan))
-        for child in children.get(jid, []):
-            visit(child, depth + 1)
-
+    # Depth-first, preorder, children in id order -- with an explicit stack, not
+    # recursion: a dependency chain deeper than the interpreter's recursion
+    # limit (about 1000) died with RecursionError and drew nothing.
     for r in roots:
-        visit(r, 0)
+        stack: list[tuple[int, int]] = [(r, 0)]
+        while stack:
+            jid, depth = stack.pop()
+            indent = "  " * depth
+            if jid in rendered_full:
+                lines.append(f"{indent}…{jid} (fan-in)")
+                continue
+            rendered_full.add(jid)
+            lines.append(indent + _job_one_liner(by_id[jid], orphaned=jid in orphan_ids))
+            # Reversed, so the lowest id is popped (drawn) first.
+            stack.extend((child, depth + 1) for child in reversed(children.get(jid, [])))
     # Any jobs unreachable from a visible root (cycle / dangling) — render flat
     for j in jobs:
         if j["id"] not in rendered_full:
