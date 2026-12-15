@@ -70,6 +70,9 @@ The helper:
 - On exception: prints the error to stderr and exits 1 — the sentinel
   is **not** printed, so the broker won't fire the
   `checkpoint_complete` event.
+- A second SIGTERM while your function runs (a launcher such as torchrun
+  forwarding the one the worker sent) is ignored: the checkpoint runs once,
+  and the remaining seconds count from the first SIGTERM.
 
 `jobd.client.time_remaining()` returns the live remaining seconds and
 is also callable from anywhere inside the handler chain if you need it.
