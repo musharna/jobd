@@ -49,6 +49,7 @@ def session(tmp_path):
     migrate(engine)
     with sessionmaker(engine, future=True)() as s:
         yield s
+    engine.dispose()
 
 
 @pytest.mark.parametrize("warning", LOOKALIKES)
