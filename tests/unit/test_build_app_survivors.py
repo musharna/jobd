@@ -26,7 +26,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy.pool import QueuePool
+from sqlalchemy.pool import NullPool, QueuePool
 
 import jobd.app as app_mod
 from jobd import __version__
@@ -201,8 +201,10 @@ def test_a_file_database_gets_a_pool_sized_for_both_thread_pools(tmp_path, confi
     db_url = f"sqlite:///{tmp_path}/jobd.db"
     app = build_app(db_url=db_url, logs_path=tmp_path / "logs", **config)
 
-    [(args, kwargs, engine)] = engine_calls
+    [(args, kwargs, engine), probe] = engine_calls
     assert (args, kwargs) == ((db_url,), {"future": True, "pool_size": 20, "max_overflow": 60})
+    # The second is the shared-database check's own unpooled engine, on the same URL.
+    assert probe[:2] == ((engine.url,), {"poolclass": NullPool})
     assert app.state.engine is engine
     assert isinstance(engine.pool, QueuePool)
     assert engine.pool.size() == 20
@@ -217,7 +219,7 @@ def test_the_pool_size_and_overflow_follow_their_environment_variables(
     db_url = f"sqlite:///{tmp_path}/jobd.db"
     app = build_app(db_url=db_url, logs_path=tmp_path / "logs", **config)
 
-    [(args, kwargs, engine)] = engine_calls
+    [(args, kwargs, engine), _probe] = engine_calls
     assert (args, kwargs) == ((db_url,), {"future": True, "pool_size": 7, "max_overflow": 3})
     assert app.state.engine.pool.size() == 7
 
@@ -477,14 +479,18 @@ def test_each_wake_sets_the_event_waiters_hold_and_swaps_in_a_fresh_one(
 
     with TestClient(app):
         assert spy.parked.wait(HANG_GUARD_S)
+        # The lifespan starts its serve on an event of its own (an earlier
+        # serve's may be bound to that serve's loop).
+        assert spy.events[0] is initial and len(spy.events) == 2
         loop = spy.loop_spy
         for n in (1, 2):
             assert wake() is None
             ran = loop.ran.get(timeout=HANG_GUARD_S)
             assert len(loop.scheduled) == n and loop.scheduled[-1] is ran
             # The event a waiter captured is set, and a fresh one replaced it.
-            assert len(spy.events) == n + 1
-            assert [ev.is_set() for ev in spy.events] == [True] * n + [False]
+            assert len(spy.events) == n + 2
+            assert [ev.is_set() for ev in spy.events[1:]] == [True] * n + [False]
+        assert not initial.is_set()
 
 
 def test_a_wake_after_the_loop_closed_is_dropped_and_a_submit_still_succeeds(
