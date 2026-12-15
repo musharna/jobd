@@ -57,7 +57,9 @@
      "jobd/broker/routes/workers.py:build_router.<locals>.list_workers": 1,
      "jobd/broker/state.py:_promote_launched": 1,
      "jobd/models.py:WorkerInfo._ser_dt": 4,
+     "jobd/models.py:_RequestModel._unicode_text": 13,
      "jobd/models.py:_as_utc_iso": 4,
+     "jobd/models.py:_refuse_lone_surrogates": 6,
      "jobd/strict_json.py:loads": 1
     },
     "sql": {
@@ -68,7 +70,7 @@
    },
    "http": 2,
    "matcher_calls": 0,
-   "py_calls": 36,
+   "py_calls": 55,
    "sql": 4,
    "witness": {
     "host": "charlie",
@@ -295,7 +297,9 @@
      "jobd/models.py:JobSubmit._check_sweep": 1,
      "jobd/models.py:JobSubmit._launchable_cmd": 1,
      "jobd/models.py:JobSubmit._launchable_cwd": 1,
+     "jobd/models.py:_RequestModel._unicode_text": 5,
      "jobd/models.py:_as_utc_iso": 4,
+     "jobd/models.py:_refuse_lone_surrogates": 5,
      "jobd/models.py:_refuse_nul": 3,
      "jobd/models.py:_refuse_nul_args": 1,
      "jobd/strict_json.py:loads": 1
@@ -308,7 +312,7 @@
    },
    "http": 1,
    "matcher_calls": 53,
-   "py_calls": 112,
+   "py_calls": 122,
    "sql": 7,
    "witness": {
     "id": 41,
@@ -363,6 +367,8 @@
      "jobd/models.py:JobSubmit._check_sweep": 1,
      "jobd/models.py:JobSubmit._launchable_cmd": 1,
      "jobd/models.py:JobSubmit._launchable_cwd": 1,
+     "jobd/models.py:_RequestModel._unicode_text": 6,
+     "jobd/models.py:_refuse_lone_surrogates": 5,
      "jobd/models.py:_refuse_nul": 3,
      "jobd/models.py:_refuse_nul_args": 1,
      "jobd/strict_json.py:loads": 1
@@ -374,7 +380,7 @@
    },
    "http": 1,
    "matcher_calls": 66,
-   "py_calls": 98,
+   "py_calls": 109,
    "sql": 3,
    "witness": {
     "state": "dry-run",
@@ -806,7 +812,9 @@
      "jobd/models.py:JobSubmit._check_sweep": 1,
      "jobd/models.py:JobSubmit._launchable_cmd": 1,
      "jobd/models.py:JobSubmit._launchable_cwd": 1,
+     "jobd/models.py:_RequestModel._unicode_text": 5,
      "jobd/models.py:_as_utc_iso": 4,
+     "jobd/models.py:_refuse_lone_surrogates": 5,
      "jobd/models.py:_refuse_nul": 4,
      "jobd/models.py:_refuse_nul_args": 1,
      "jobd/strict_json.py:loads": 1
@@ -819,7 +827,7 @@
    },
    "http": 1,
    "matcher_calls": 25,
-   "py_calls": 105,
+   "py_calls": 115,
    "sql": 7,
    "witness": {
     "job_id": 41,
@@ -889,6 +897,8 @@
      "jobd/models.py:JobSubmit._check_sweep": 1,
      "jobd/models.py:JobSubmit._launchable_cmd": 1,
      "jobd/models.py:JobSubmit._launchable_cwd": 1,
+     "jobd/models.py:_RequestModel._unicode_text": 7,
+     "jobd/models.py:_refuse_lone_surrogates": 6,
      "jobd/models.py:_refuse_nul": 4,
      "jobd/models.py:_refuse_nul_args": 1,
      "jobd/strict_json.py:loads": 1
@@ -900,7 +910,7 @@
    },
    "http": 1,
    "matcher_calls": 66,
-   "py_calls": 116,
+   "py_calls": 129,
    "sql": 3,
    "witness": {
     "state": "dry-run",
@@ -1001,7 +1011,9 @@
      "jobd/matcher.py:pick_next_job": 4,
      "jobd/matcher.py:pick_next_job.<locals>.<lambda>": 42,
      "jobd/models.py:JobInfo._ser_dt": 16,
+     "jobd/models.py:_RequestModel._unicode_text": 40,
      "jobd/models.py:_as_utc_iso": 16,
+     "jobd/models.py:_refuse_lone_surrogates": 20,
      "jobd/strict_json.py:loads": 4
     },
     "sql": {
@@ -1012,7 +1024,7 @@
    },
    "http": 4,
    "matcher_calls": 101,
-   "py_calls": 327,
+   "py_calls": 387,
    "sql": 20,
    "witness": [
     [
