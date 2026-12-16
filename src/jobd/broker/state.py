@@ -733,28 +733,47 @@ def _uncascade_on_parent_resurrect(session, parent: Job) -> list[tuple[int, str]
     to ITS children. A child is restored to QUEUED only if no OTHER parent of it
     is still in a failed-side terminal — otherwise it remains genuinely
     un-runnable and must stay cancelled.
+
+    The stamp names only the FIRST parent whose failure reached the child: once
+    cancelled it is no longer QUEUED, so a second failing parent leaves no stamp.
+    So a child is also found through its depends_on (any `parent_failed:` stamp,
+    and `pid` among its parents), and a child held by another failed parent is
+    not written off: when the walk restores that parent later, the child is found
+    again through it. Without both, a fan-in child whose parents were orphaned
+    together stayed cancelled after they all came back.
     """
     now = datetime.now(UTC).replace(tzinfo=None)
     restored: list[tuple[int, str]] = []
-    processed: set[int] = set()
     frontier: list[int] = [parent.id]
     while frontier:
-        pid = frontier.pop()
+        pid = int(frontier.pop())
         children = (
             session.execute(
                 select(Job).where(
                     Job.state == JobState.CANCELLED.value,
-                    Job.warning.like(f"{_PARENT_FAILED_WARNING_PREFIX}{int(pid)} → %"),
+                    or_(
+                        Job.warning.like(f"{_PARENT_FAILED_WARNING_PREFIX}{pid} → %"),
+                        # Coarse SQL prefilter (any id containing pid's digits);
+                        # the exact depends_on membership is checked below.
+                        and_(
+                            Job.warning.like(f"{_PARENT_FAILED_WARNING_PREFIX}%"),
+                            Job.depends_on_json.like(f"%{pid}%"),
+                        ),
+                    ),
                 )
             )
             .scalars()
             .all()
         )
         for c in children:
-            if c.id in processed:
-                continue
-            processed.add(c.id)
-            others = [d for d in json.loads(c.depends_on_json or "[]") if d != pid]
+            deps = json.loads(c.depends_on_json or "[]")
+            if pid not in deps and not c.warning.startswith(
+                f"{_PARENT_FAILED_WARNING_PREFIX}{pid} → "
+            ):
+                continue  # only shares digits with pid
+            # No `processed` set: a restored row leaves CANCELLED, so the SQL
+            # above never returns it again, and a held row must stay findable.
+            others = [d for d in deps if d != pid]
             if others:
                 still_failed = (
                     session.execute(
