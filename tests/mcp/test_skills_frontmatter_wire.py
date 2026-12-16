@@ -89,6 +89,15 @@ _QUOTE = ", which JSON cannot carry as YAML reads it (quote it to make it a stri
         ),
         ("metadata:\n  true: yes", "frontmatter['metadata'] has a bool key True" + _QUOTE),
         ("x: &a [*a]", "frontmatter['x'][0] refers to itself, which JSON cannot carry"),
+        # A mapping that holds itself must reach the same check as a list does
+        # (review of #322: a non-generator mapping constructor sent it to
+        # PyYAML's "found unconstructable recursive node" instead).
+        ("x: &a {y: *a}", "frontmatter['x']['y'] refers to itself, which JSON cannot carry"),
+        (
+            "x: &a {y: [1, *a]}",
+            "frontmatter['x']['y'][1] refers to itself, which JSON cannot carry",
+        ),
+        ("x: &a [{y: *a}]", "frontmatter['x'][0]['y'] refers to itself, which JSON cannot carry"),
         # A `\ud800` escape is a str to YAML, and pydantic cannot UTF-8 encode it
         # on the wire: the same crash at first `skills/list` as `!!binary`.
         (
@@ -152,6 +161,42 @@ def test_shared_alias_that_does_not_refer_to_itself_still_loads(tmp_path):
     _skill(tmp_path, f"{_HEAD}a: &x [1, 2]\nb: *x\n---\n".encode())
     (loaded,) = skills.load_skills(tmp_path)
     assert (loaded.frontmatter["a"], loaded.frontmatter["b"]) == ([1, 2], [1, 2])
+    # The same for a mapping reached twice, and one nested inside another.
+    _skill(tmp_path / "maps", f"{_HEAD}a: &x {{k: 1}}\nb: *x\nc: {{d: *x}}\n---\n".encode())
+    (maps,) = skills.load_skills(tmp_path / "maps")
+    assert (maps.frontmatter["b"], maps.frontmatter["c"]) == ({"k": 1}, {"d": {"k": 1}})
+
+
+# --- nesting deeper than the YAML loader's recursion --------------------------
+
+
+def test_frontmatter_nested_past_the_loaders_recursion_is_a_skill_error(tmp_path):
+    # PyYAML composes recursively; past a few hundred levels it raised a bare
+    # RecursionError with no path (review of #322).
+    deep = 2000
+    bad = _skill(tmp_path / "bad", f"{_HEAD}x: {'[' * deep}{']' * deep}\n---\n".encode())
+    assert _refusal(tmp_path / "bad") == (
+        f"{bad / 'SKILL.md'}: frontmatter nests too deeply for the YAML loader"
+    )
+    # Control: nesting well inside the limit loads.
+    _skill(tmp_path / "good", f"{_HEAD}x: {'[' * 50}{']' * 50}\n---\n".encode())
+    value = skills.load_skills(tmp_path / "good")[0].frontmatter["x"]
+    for _ in range(49):
+        (value,) = value
+    assert value == []
+
+
+def test_json_fault_walks_any_depth_without_recursing():
+    # The walk keeps its own stack, so a value deeper than Python's recursion
+    # limit is checked, not a RecursionError.
+    ok: list = []
+    bad: list = [float("nan")]
+    for _ in range(20_000):
+        ok, bad = [ok], [bad]
+    assert skills._json_fault(ok, "frontmatter") is None
+    assert skills._json_fault(bad, "frontmatter") == (
+        "frontmatter" + "[0]" * 20_001 + " is nan" + _QUOTE
+    )
 
 
 # --- 2. a key written twice --------------------------------------------------

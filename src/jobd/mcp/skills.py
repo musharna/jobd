@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -100,7 +101,15 @@ class _FrontmatterLoader(yaml.SafeLoader):
     """
 
 
-def _construct_unique_mapping(loader: _FrontmatterLoader, node: yaml.MappingNode) -> Any:
+def _construct_unique_mapping(
+    loader: _FrontmatterLoader, node: yaml.MappingNode
+) -> Iterator[dict[Any, Any]]:
+    # A generator, as PyYAML's own construct_yaml_map is: the empty dict it
+    # yields first is what an alias back to this mapping resolves to, so a
+    # mapping that holds itself is built (and refused by _json_fault) rather
+    # than stopping PyYAML with "found unconstructable recursive node".
+    data: dict[Any, Any] = {}
+    yield data
     seen: set[Any] = set()
     for key_node, _ in node.value:
         if key_node.tag == "tag:yaml.org,2002:merge":
@@ -118,7 +127,7 @@ def _construct_unique_mapping(loader: _FrontmatterLoader, node: yaml.MappingNode
                 key_node.start_mark,
             )
         seen.add(key)
-    return loader.construct_mapping(node)
+    data.update(loader.construct_mapping(node))
 
 
 _FrontmatterLoader.add_constructor(
@@ -139,39 +148,68 @@ def _is_utf8(s: str) -> bool:
     return True
 
 
-def _json_fault(value: Any, where: str, path: tuple[int, ...] = ()) -> str | None:
+_Crumb = tuple[Any, str] | None  # (parent crumb, "[0]" or "['k']"), None at the root
+_LEAVE = object()  # stack marker: the container whose id rides with it is done
+
+
+def _render(where: str, crumb: _Crumb) -> str:
+    parts: list[str] = []
+    while crumb is not None:
+        crumb, part = crumb
+        parts.append(part)
+    return where + "".join(reversed(parts))
+
+
+def _json_fault(value: Any, where: str) -> str | None:
     """Why `value` would not reach a client as the YAML that holds it, or None.
 
     The manifest carries the frontmatter as JSON, and a client checks it
     against its own parse of the SKILL.md bytes. A date or `.nan` goes out as
     a string or `null` and fails that check; bytes or a lone surrogate crash
     the server's stdio writer at the first `skills/list`.
+
+    Depth-first in document order, on a stack of its own, so no nesting depth
+    makes the check itself raise RecursionError; the path in the message is
+    built only for the value at fault.
     """
-    if isinstance(value, str):
-        return None if _is_utf8(value) else f"{where} holds a lone surrogate ({value!r}){_NOT_UTF8}"
-    if value is None or isinstance(value, (bool, int)):
-        return None
-    if isinstance(value, float):
-        return None if math.isfinite(value) else f"{where} is {value!r}{_NOT_JSON}"
-    if isinstance(value, (list, dict)):
-        if id(value) in path:
-            return f"{where} refers to itself, which JSON cannot carry"
-        path = (*path, id(value))
-        if isinstance(value, list):
-            items = [(f"{where}[{i}]", v) for i, v in enumerate(value)]
+    above: set[int] = set()  # ids of the containers holding the current value
+    stack: list[tuple[Any, Any]] = [(value, None)]
+    while stack:
+        value, crumb = stack.pop()
+        if crumb is _LEAVE:
+            above.discard(value)
+        elif isinstance(value, str):
+            if not _is_utf8(value):
+                return f"{_render(where, crumb)} holds a lone surrogate ({value!r}){_NOT_UTF8}"
+        elif value is None or isinstance(value, (bool, int)):
+            pass
+        elif isinstance(value, float):
+            if not math.isfinite(value):
+                return f"{_render(where, crumb)} is {value!r}{_NOT_JSON}"
+        elif isinstance(value, (list, dict)):
+            if id(value) in above:
+                return f"{_render(where, crumb)} refers to itself, which JSON cannot carry"
+            above.add(id(value))
+            stack.append((id(value), _LEAVE))
+            if isinstance(value, list):
+                items = [((crumb, f"[{i}]"), v) for i, v in enumerate(value)]
+            else:
+                for k in value:
+                    if not isinstance(k, str):
+                        return (
+                            f"{_render(where, crumb)} has a {type(k).__name__} key {k!r}{_NOT_JSON}"
+                        )
+                    if not _is_utf8(k):
+                        return (
+                            f"{_render(where, crumb)} has a key holding a lone surrogate"
+                            f" ({k!r}){_NOT_UTF8}"
+                        )
+                items = [((crumb, f"[{k!r}]"), v) for k, v in value.items()]
+            # Reversed, so the first item is popped (checked) first.
+            stack.extend((v, c) for c, v in reversed(items))
         else:
-            for k in value:
-                if not isinstance(k, str):
-                    return f"{where} has a {type(k).__name__} key {k!r}{_NOT_JSON}"
-                if not _is_utf8(k):
-                    return f"{where} has a key holding a lone surrogate ({k!r}){_NOT_UTF8}"
-            items = [(f"{where}[{k!r}]", v) for k, v in value.items()]
-        for at, v in items:
-            fault = _json_fault(v, at, path)
-            if fault is not None:
-                return fault
-        return None
-    return f"{where} is a {type(value).__name__} value{_NOT_JSON}"
+            return f"{_render(where, crumb)} is a {type(value).__name__} value{_NOT_JSON}"
+    return None
 
 
 def _parse_frontmatter(path: Path, data: bytes) -> dict[str, Any]:
@@ -204,6 +242,10 @@ def _parse_frontmatter(path: Path, data: bytes) -> dict[str, Any]:
         mark = e.problem_mark
         where = "" if mark is None else f" at line {mark.line + 2}, column {mark.column + 1}"
         raise SkillError(f"{path}: frontmatter is not valid YAML{where}: {e.problem}") from e
+    except RecursionError as e:
+        # PyYAML composes and constructs recursively: a few hundred levels of
+        # nesting exhaust the interpreter's stack inside the library.
+        raise SkillError(f"{path}: frontmatter nests too deeply for the YAML loader") from e
     if not isinstance(meta, dict):
         raise SkillError(f"{path}: frontmatter must be a YAML mapping, got {type(meta).__name__}")
     for key in ("name", "description"):
