@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from fastapi import HTTPException
 
@@ -47,26 +49,71 @@ def _parse_since(s: str) -> datetime:
     return dt
 
 
-def _as_valid_text(row: dict) -> dict:
-    """`row`, with each lone surrogate in its strings replaced by U+FFFD.
+# One UTF-16 code unit of a surrogate pair, standing alone once pairs are joined.
+_LONE_SURROGATE = re.compile(r"[\ud800-\udfff]")
+
+
+def _joined(s: str) -> str:
+    """`s` with each high/low surrogate pair joined into the character it spells."""
+    return s.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
+
+
+def _as_text(s: str) -> str:
+    return _LONE_SURROGATE.sub("\N{REPLACEMENT CHARACTER}", _joined(s))
+
+
+def _as_key(s: str) -> str:
+    # Not U+FFFD: "a\ud800" and "a\udc00" would become one key and one entry
+    # would be lost. The escape text keeps distinct keys distinct.
+    return _LONE_SURROGATE.sub(lambda m: f"\\u{ord(m.group()):04x}", _joined(s))
+
+
+def _as_valid_text(envelope: dict) -> dict:
+    """`envelope` (a row before its `ts`), with only text a UTF-8 reader can return.
 
     A lone surrogate (from a POST /events body's ``"\\ud800"``, or a file name
     that is not UTF-8, which Python decodes to U+DC80..U+DCFF) is written to
     events.jsonl as a ``\\ud800`` escape and read back as the surrogate, which
     no UTF-8 response can carry: every ``GET /events`` reaching the row was a
-    500. Only the bad characters are replaced, as `jobd.events` already does
-    for bytes that are not UTF-8; a high/low pair still joins into the one
-    character it reads back as. The row is returned as is when it is clean.
+    500. Only the bad characters change: in a value each becomes U+FFFD, as
+    `jobd.events` already shows bytes that are not UTF-8; in a dict key it
+    becomes its escape text (``\\ud800``, six characters), so two keys that
+    differ only there stay two entries. A high/low pair joins into the one
+    character it spells. A repaired key equal to one already in its dict (a
+    key that was itself the escape text) keeps the first entry, with a warning.
+    The envelope is returned as is when it is clean.
     """
-    text = json.dumps(row, default=str, ensure_ascii=False)
     try:
-        text.encode("utf-8")
+        json.dumps(envelope, default=str, ensure_ascii=False).encode("utf-8")
     except UnicodeEncodeError:
-        # A surrogate can only sit inside a JSON string, so replacing it
-        # leaves the document well-formed.
-        text = text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
-        return json.loads(text)
-    return row
+        return _repaired(envelope, envelope.get("event"))
+    return envelope
+
+
+def _repaired(v: Any, event: object) -> Any:
+    """`v` as `json.dumps(v, default=str)` would write it, with text repaired."""
+    if isinstance(v, str):
+        return _as_text(v)
+    if isinstance(v, dict):
+        out: dict = {}
+        for k, x in v.items():
+            key = _as_key(k) if isinstance(k, str) else k
+            if key in out:
+                log.warning(
+                    "event %r: payload key %r is written as %r, which an earlier key "
+                    "already holds; dropped",
+                    event,
+                    k,
+                    key,
+                )
+                continue
+            out[key] = _repaired(x, event)
+        return out
+    if isinstance(v, list | tuple):
+        return [_repaired(x, event) for x in v]
+    if v is None or isinstance(v, bool | int | float):
+        return v
+    return _as_text(str(v))  # what default=str would have written
 
 
 def _emit_event(

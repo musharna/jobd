@@ -46,7 +46,7 @@ def test_a_lone_surrogate_is_written_as_the_replacement_character_and_the_rest_k
     assert row["source"] == "hook"
     assert row["payload"] == {
         "note": "a�b",
-        "nested": {"k�": ["x", "�", 1, 2.5, None, True]},
+        "nested": {"k\\udc80": ["x", "�", 1, 2.5, None, True]},
     }
 
 
@@ -64,9 +64,68 @@ def test_a_surrogate_pair_is_written_as_the_character_it_spells(tmp_path):
     # Two code points, high then low: the old `\\ud83d\\ude00` escapes read
     # back as one emoji, and still do. A pair split by another character does
     # not join.
-    _emit_event(tmp_path, "x", source="broker", pair="😀", split="\ud83dx\ude00")
+    _emit_event(
+        tmp_path, "x", source="broker", pair=chr(0xD83D) + chr(0xDE00), split="\ud83dx\ude00"
+    )
     row = json.loads(_lines(tmp_path)[0])
     assert row["payload"] == {"pair": "😀", "split": "�x�"}
+
+
+def test_keys_that_differ_only_in_a_lone_surrogate_all_survive(tmp_path, caplog):
+    """Review of #331: U+FFFD in keys made "a\\ud800" and "a\\udc00" one key,
+    and the JSON round trip kept only the last entry, with no log line. A key
+    keeps its lone surrogate as escape text instead, so it stays distinct."""
+    hi, lo = chr(0xD800), chr(0xDC00)
+    _emit_event(
+        tmp_path,
+        "x",
+        source="hook",
+        **{"a" + hi: 1, "a" + lo: 2},
+        nested={"k" + chr(0xDCFF): [{"j" + hi: 3, "j" + lo: 4}], "k" + chr(0xDCFE): 5},
+        pair_key={chr(0xD83D) + chr(0xDE00): 6},
+        clean={"a": 7, "b": 8},
+    )
+    payload = json.loads(_lines(tmp_path)[0])["payload"]
+    assert payload == {
+        "a\\ud800": 1,
+        "a\\udc00": 2,
+        "nested": {"k\\udcff": [{"j\\ud800": 3, "j\\udc00": 4}], "k\\udcfe": 5},
+        "pair_key": {chr(0x1F600): 6},
+        "clean": {"a": 7, "b": 8},
+    }
+    assert [r for r in caplog.records if r.name == "jobd"] == []
+
+
+def test_a_repaired_key_that_spells_an_existing_key_keeps_the_first_and_says_so(tmp_path, caplog):
+    # The one collision left: a clean key that is the escape text itself.
+    _emit_event(tmp_path, "x", source="hook", **{"a\\ud800": "clean", "a" + chr(0xD800): "bad"})
+    assert json.loads(_lines(tmp_path)[0])["payload"] == {"a\\ud800": "clean"}
+    (msg,) = [r.getMessage() for r in caplog.records if r.name == "jobd"]
+    assert msg == (
+        "event 'x': payload key 'a\\ud800' is written as 'a\\\\ud800', "
+        "which an earlier key already holds; dropped"
+    )
+
+
+def test_a_repaired_row_is_written_as_default_str_would_write_it(tmp_path):
+    # The repair walks the row itself, so it must match json.dumps(default=str)
+    # on everything but the bad text: int keys, tuples, numbers, non-JSON values.
+    when = datetime(2026, 1, 2, tzinfo=UTC)
+    _emit_event(
+        tmp_path,
+        "x",
+        source="broker",
+        bad="a" + chr(0xD800),
+        nums={1: 1.5, 2: True, 3: None},
+        tup=(1, "t" + chr(0xDC00)),
+        when=when,
+    )
+    assert json.loads(_lines(tmp_path)[0])["payload"] == {
+        "bad": "a�",
+        "nums": {"1": 1.5, "2": True, "3": None},
+        "tup": [1, "t�"],
+        "when": str(when),
+    }
 
 
 def test_a_non_json_payload_value_is_still_written_as_its_str(tmp_path):
@@ -94,7 +153,7 @@ def test_an_unserializable_payload_is_logged_and_nothing_written(tmp_path, caplo
     assert json.loads(_lines(tmp_path)[0])["payload"] == {"ok": {"1": "v"}}
 
 
-def test_a_posted_lone_surrogate_does_not_break_get_events(client, logs_dir):
+def test_a_posted_lone_surrogate_does_not_break_get_events(client):
     """Real HTTP: the body is sent as raw JSON text, as a hook would send it."""
     # EventIngest refuses a surrogate in `event` (a 422) but takes one in
     # `project` and in payload keys and values.
@@ -107,7 +166,7 @@ def test_a_posted_lone_surrogate_does_not_break_get_events(client, logs_dir):
     r = client.get("/events")
     assert r.status_code == 200, r.text
     rows = [(e["event"], e["project"], e["payload"]) for e in r.json()]
-    assert rows == [("x", "p�", {"k�": "�"}), ("ok", None, {"k": "fine"})]
+    assert rows == [("x", "p�", {"k\\udc80": "�"}), ("ok", None, {"k": "fine"})]
 
 
 # ---- property: any payload comes back, as UTF-8, through the real reader ----
@@ -115,9 +174,9 @@ def test_a_posted_lone_surrogate_does_not_break_get_events(client, logs_dir):
 _ENVELOPE_PARAMS = {"source", "job_id", "project"}  # would collide with **payload
 
 
-def _oracle(s: str) -> str:
+def _oracle(s: str, lone=lambda c: chr(0xFFFD)) -> str:
     """Independent of the implementation: walk code points, join a high/low
-    pair into its character, and replace every other surrogate with U+FFFD."""
+    pair into its character, and write every other surrogate as `lone(c)`."""
     out: list[str] = []
     i = 0
     while i < len(s):
@@ -127,19 +186,46 @@ def _oracle(s: str) -> str:
             out.append(chr(0x10000 + ((c - 0xD800) << 10) + (nxt - 0xDC00)))
             i += 2
             continue
-        out.append("�" if 0xD800 <= c <= 0xDFFF else s[i])
+        out.append(lone(c) if 0xD800 <= c <= 0xDFFF else s[i])
         i += 1
     return "".join(out)
+
+
+def _oracle_key(s: str) -> str:
+    # A key keeps a lone surrogate as its escape text, so keys stay distinct.
+    return _oracle(s, lone=lambda c: f"\\u{c:04x}")
 
 
 def _expected(v):
     if isinstance(v, str):
         return _oracle(v)
     if isinstance(v, dict):
-        return {_oracle(k): _expected(x) for k, x in v.items()}
+        out: dict = {}
+        for k, x in v.items():
+            out.setdefault(_oracle_key(k), _expected(x))  # first wins, as documented
+        return out
     if isinstance(v, list):
         return [_expected(x) for x in v]
     return v
+
+
+def _entries(v) -> int:
+    """Every dict entry and list item, at any depth: what a lossy repair drops."""
+    if isinstance(v, dict):
+        return len(v) + sum(_entries(x) for x in v.values())
+    if isinstance(v, list):
+        return len(v) + sum(_entries(x) for x in v)
+    return 0
+
+
+def _keys(v):
+    if isinstance(v, dict):
+        for k, x in v.items():
+            yield k
+            yield from _keys(x)
+    elif isinstance(v, list):
+        for x in v:
+            yield from _keys(x)
 
 
 # Text with surrogates drawn often: the categories hypothesis favours rarely
@@ -189,6 +275,10 @@ def test_any_row_is_written_once_and_read_back_as_text_a_response_can_carry(
     assert row["event"] == _oracle(event)
     assert row["project"] == (None if project is None else _oracle(project))
     assert row["payload"] == _expected(payload)
+    # Not derived the way the code derives it: nothing is dropped unless a key
+    # already spells a backslash escape (the one collision, logged).
+    if not any("\\" in k for k in _keys(payload)):
+        assert _entries(row["payload"]) == _entries(payload)
     # Clean input is written unchanged (the positive control inside the property).
     if all(_expected(x) == x for x in (event, project, payload)):
         assert (row["event"], row["project"], row["payload"]) == (event, project, payload)
