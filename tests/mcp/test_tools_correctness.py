@@ -96,6 +96,9 @@ def test_list_job_changing_state_between_per_state_reads_is_listed_once(app):
     assert by_id == {victim: "cancelled", other: "queued"}, by_id
     # Nothing was cut: the job read twice is one row, not a truncated one.
     assert "truncated" not in out, out
+    # The reads were repeated until two rounds agreed, so the counts are one
+    # consistent view, not the cancelled job counted under both states.
+    assert out["counts"] == {"queued": 1, "cancelled": 1}, out["counts"]
 
     # Positive control: with no state change mid-call the same filter lists
     # both jobs once, in their current states.
@@ -103,6 +106,48 @@ def test_list_job_changing_state_between_per_state_reads_is_listed_once(app):
     out = jobd_list(c, {"state": ["queued", "cancelled"]})
     assert {j["job_id"]: j["state"] for j in out["jobs"]} == by_id
     assert out["counts"] == {"queued": 1, "cancelled": 1}
+
+
+def test_list_job_changing_state_against_the_read_order_is_not_lost(app):
+    """The same race the other way round (review of #300): with the states read
+    as cancelled-then-queued, a job queued at the `cancelled` read and
+    cancelled before the `queued` read is on NEITHER page, and a single round
+    of reads returned the listing without it and with no sign it was missing.
+    A retry (running -> queued) does the same to the default order."""
+    c, tc, server = _rig(app)
+    victim, other = _submit(server, 2)
+
+    real = c.list_jobs_with_total
+    fired = []
+
+    def cancel_after_cancelled_read(**kw):
+        out = real(**kw)
+        if kw.get("state") == "cancelled" and not fired:
+            fired.append(True)
+            r = tc.post(f"/jobs/{victim}/cancel")
+            assert r.status_code == 200, r.text
+        return out
+
+    c.list_jobs_with_total = cancel_after_cancelled_read  # type: ignore[method-assign]
+    out = jobd_list(c, {"state": ["cancelled", "queued"]})
+    assert fired, "the cancel did not run between the reads"
+    by_id = {j["job_id"]: j["state"] for j in out["jobs"]}
+    assert by_id == {victim: "cancelled", other: "queued"}, out
+    assert out["counts"] == {"cancelled": 1, "queued": 1}, out["counts"]
+    assert "truncated" not in out, out
+
+    # Positive control: one state is one read, a snapshot already; nothing
+    # repeats it, and the cancelled job is listed.
+    calls = []
+
+    def count(**kw):
+        calls.append(kw.get("state"))
+        return real(**kw)
+
+    c.list_jobs_with_total = count  # type: ignore[method-assign]
+    out = jobd_list(c, {"state": ["cancelled"]})
+    assert [j["job_id"] for j in out["jobs"]] == [victim]
+    assert calls == ["cancelled"], calls
 
 
 # --- jobd_submit(wait) on an array: timed_out must agree with the states ------

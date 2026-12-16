@@ -359,6 +359,40 @@ _WINDOW_MAX_PAGES = 100
 _RELATIVE_WHEN = re.compile(r"^\s*(\d+)\s*([hdw])\s*$")
 
 
+# Rounds of per-state reads jobd_list takes at most to see two agree (2 when
+# nothing changes, so a quiet broker costs one extra read per state).
+_LIST_READ_ROUNDS = 3
+
+
+def _read_states(
+    client: JobdClient, states: list[str], project: str | None, limit: int
+) -> tuple[dict[Any, dict], dict[str, int], int]:
+    """One round of bounded reads, one per state -> (rows by id, counts, matched).
+
+    A job read under two states is one row, the later read's, and `matched`
+    (how many distinct jobs the filter covers) counts it once.
+    """
+    rows: dict[Any, dict] = {}
+    counts: dict[str, int] = {}
+    fetched = 0
+    for s in states:
+        page, total = client.list_jobs_with_total(state=s, project=project, limit=limit)
+        fetched += len(page)
+        for r in page:
+            rows[r.get("id")] = r
+        # Record zeroes too (audit 2026-07-24): omitting them left an agent
+        # unable to tell "nothing is queued" from "queued was never asked
+        # about" — and `counts` is the field agents reason over.
+        counts[s] = total or 0
+    return rows, counts, sum(counts.values()) - (fetched - len(rows))
+
+
+def _round_signature(rows: dict[Any, dict], counts: dict[str, int]) -> tuple:
+    # Ids, states and totals only: other fields (an ETA) can differ between two
+    # reads of a job that did not move.
+    return {i: r.get("state") for i, r in rows.items()}, counts
+
+
 class ArgumentError(ValueError):
     """A tool argument the schema accepts but whose value is unusable (an
     unparseable timestamp, an empty window). The server reports it as
@@ -510,31 +544,31 @@ def jobd_list(client: JobdClient, args: dict) -> dict:
     # the rows stay capped.
     project = args.get("project")
     if states:
-        # Keyed by job id: the per-state reads are not one snapshot, so a job
-        # that moves between two requested states between two reads (queued ->
-        # assigned on every dispatch) is on both pages. The later read is its
-        # newer state and wins.
-        by_id: dict[Any, dict] = {}
-        counts: dict[str, int] = {}
-        unfetched = 0  # matching jobs past each state's page
-        for s in states:
-            page, total = client.list_jobs_with_total(state=s, project=project, limit=limit)
-            for r in page:
-                by_id[r.get("id")] = r
-            # Record zeroes too (audit 2026-07-24): omitting them left an agent
-            # unable to tell "nothing is queued" from "queued was never asked
-            # about" — and `counts` is the field agents reason over.
-            counts[s] = total or 0
-            unfetched += max(0, counts[s] - len(page))
-        rows = sorted(by_id.values(), key=lambda j: j.get("id") or 0, reverse=True)
+        rows_by_id, counts, matched = _read_states(client, states, project, limit)
+        # One read is one snapshot; several are not. A job that moves between
+        # two requested states between their reads is on both pages when it
+        # moves the way the reads go, and on NEITHER page when it moves against
+        # them (review of #300: states listed in reverse, or a retry sending a
+        # running job back to queued). So the round is read again until two
+        # rounds in a row agree. If the broker never holds still that long,
+        # the last two rounds are joined, later read winning: a job that moved
+        # once is then on at least one of them.
+        if len(states) > 1:
+            for _ in range(_LIST_READ_ROUNDS - 1):
+                prev, prev_sig = rows_by_id, _round_signature(rows_by_id, counts)
+                rows_by_id, counts, matched = _read_states(client, states, project, limit)
+                if _round_signature(rows_by_id, counts) == prev_sig:
+                    break
+            rows_by_id = {**prev, **rows_by_id}
+        rows = sorted(rows_by_id.values(), key=lambda j: j.get("id") or 0, reverse=True)
+        matched = max(matched, len(rows))
     else:
         # Explicit [] = all states: one bounded request for the rows, then one
         # limit=1 request per state for its X-Total-Count. Tallying the returned
         # rows instead (the old code) counted only the page, so with the newest
         # `limit` jobs all queued, `cancelled` vanished from `counts` (audit
         # 2026-11-10 J-H1).
-        rows, total_all = client.list_jobs_with_total(project=project, limit=limit)
-        unfetched = max(0, total_all - len(rows))
+        rows, matched = client.list_jobs_with_total(project=project, limit=limit)
         counts = {}
         for s in JobState:
             _, n = client.list_jobs_with_total(state=s.value, project=project, limit=1)
@@ -543,9 +577,7 @@ def jobd_list(client: JobdClient, args: dict) -> dict:
     wrapped = wrap_jobs(rows)
     jobs = [{k: j.get(k) for k in _LIST_SUMMARY_FIELDS} for j in wrapped["jobs"]]
     result: dict[str, Any] = {"jobs": jobs[:limit], "counts": counts}
-    # Cut = fetched but past the limit + never fetched. Not sum(counts) minus
-    # the rows returned: a job read under two states is one row, not a cut one.
-    cut = len(jobs) - len(result["jobs"]) + unfetched
+    cut = matched - len(result["jobs"])
     if cut > 0:
         result["truncated"] = cut
     return result

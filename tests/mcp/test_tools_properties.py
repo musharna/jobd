@@ -121,6 +121,109 @@ def test_list_returns_the_newest_matching_jobs_once_with_exact_counts(rows, stat
     assert all(c["limit"] is not None and c["limit"] <= 200 for c in broker.calls)
 
 
+class RacingBroker(FakeBroker):
+    """A FakeBroker whose jobs change state between reads: after read k it
+    applies every scheduled move for k. Moves go in any direction (a retry or
+    a resurrect sends a job back to queued), each job moves at most once."""
+
+    def __init__(self, rows: list[dict], moves: dict[int, list[tuple[int, str]]]) -> None:
+        super().__init__(rows)
+        self.moves = moves
+
+    def list_jobs_with_total(self, **kw):
+        out = super().list_jobs_with_total(**kw)
+        for jid, state in self.moves.get(len(self.calls) - 1, []):
+            for r in self.rows:
+                if r["id"] == jid:
+                    r["state"] = state
+        return out
+
+
+@PROPS
+@given(
+    rows=job_sets(max_jobs=12),
+    states=st.lists(st.sampled_from(ALL_STATES), min_size=2, max_size=5, unique=True),
+    data=st.data(),
+)
+def test_list_never_loses_or_doubles_a_job_that_changes_state_mid_call(rows, states, data):
+    """Whatever the read order and the direction of a move: a job in a
+    requested state before and after the call is listed exactly once, in a
+    state it held during the call; no job is listed twice. Seen to fail on a
+    single round of per-state reads (a job moved against the read order is on
+    neither page) and on the unfixed concatenation (listed twice)."""
+    before = {r["id"]: r["state"] for r in rows}
+    movers = data.draw(
+        st.lists(st.sampled_from(sorted(before)), unique=True) if rows else st.just([])
+    )
+    moves: dict[int, list[tuple[int, str]]] = {}
+    for jid in movers:
+        after_read = data.draw(st.integers(0, 3 * len(states)))
+        moves.setdefault(after_read, []).append((jid, data.draw(st.sampled_from(ALL_STATES))))
+    broker = RacingBroker(rows, moves)
+    out = jobd_list(broker, {"state": states, "limit": 200})
+
+    after = {r["id"]: r["state"] for r in broker.rows}
+    listed = [j["job_id"] for j in out["jobs"]]
+    assert len(listed) == len(set(listed)), "a job listed twice"
+    for j in out["jobs"]:
+        assert j["state"] in states
+        assert j["state"] in (before[j["job_id"]], after[j["job_id"]]), j
+    for jid in before:
+        if before[jid] in states and after[jid] in states:
+            assert jid in listed, (jid, before[jid], after[jid], moves)
+    assert listed == sorted(listed, reverse=True)
+    assert len(broker.calls) <= 3 * len(states)
+
+
+def _queued(i: int) -> dict:
+    return {"id": i, "state": "queued", "project": "a", "worker": None, "finished_at": None}
+
+
+def test_list_keeps_a_job_the_last_round_missed_when_no_two_rounds_agree():
+    """States read running-then-queued, reads 0..5 in three rounds. P and Q
+    each start running between two rounds, so no two rounds agree; X starts
+    running between the last round's `running` and `queued` reads and is on
+    neither of its pages. Only the round before saw X: dropping it lists X
+    nowhere though it was running or queued the whole call."""
+    broker = RacingBroker(
+        [_queued(1), _queued(2), _queued(3)],  # P=1, Q=2, X=3
+        {1: [(1, "running")], 3: [(2, "running")], 4: [(3, "running")]},
+    )
+    out = jobd_list(broker, {"state": ["running", "queued"]})
+    assert len(broker.calls) == 6  # three rounds: none agreed
+    assert {j["job_id"]: j["state"] for j in out["jobs"]} == {
+        1: "running",
+        2: "running",
+        3: "queued",  # the newest read that saw it
+    }, out
+    # Positive control: nothing moving, two rounds agree and the call stops.
+    broker = RacingBroker([_queued(1), _queued(2), _queued(3)], {})
+    out = jobd_list(broker, {"state": ["running", "queued"]})
+    assert len(broker.calls) == 4
+    assert [j["job_id"] for j in out["jobs"]] == [3, 2, 1]
+
+
+def test_list_does_not_list_a_job_that_left_the_filter_once_the_reads_settle():
+    """A job queued at the first round's `queued` read and completed before the
+    next round left the filter. The first round disagrees with the second, the
+    third agrees with the second, and the reply is that settled view: the job
+    is not listed as queued and the counts agree with the rows. Stopping at two
+    rounds and joining them would list it in a state it no longer has."""
+    broker = RacingBroker(
+        [_queued(1), _queued(2)],
+        {0: [(2, "completed")]},  # after the first read (`queued`, round 1)
+    )
+    out = jobd_list(broker, {"state": ["queued", "running"]})
+    assert len(broker.calls) == 6
+    assert [j["job_id"] for j in out["jobs"]] == [1], out
+    assert out["counts"] == {"queued": 1, "running": 0}
+    assert "truncated" not in out
+    # Positive control: the job still queued at the end is listed.
+    broker = RacingBroker([_queued(1), _queued(2)], {})
+    out = jobd_list(broker, {"state": ["queued", "running"]})
+    assert [j["job_id"] for j in out["jobs"]] == [2, 1]
+
+
 @PROPS
 @given(
     rows=job_sets(),
