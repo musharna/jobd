@@ -52,6 +52,8 @@ class _Proc:
         self.dir = root / str(PID)
         self.dir.mkdir()
         self.state("S")
+        # read for its Tgid line: a real /proc/<pid> always has one
+        (self.dir / "status").write_text(f"Name:\tcmd\nTgid:\t{PID}\nPid:\t{PID}\n")
         self.cmdline(b"python3\0train.py\0--epochs\x0010\0")
         (self.dir / "cwd").symlink_to("/srv/work")
 

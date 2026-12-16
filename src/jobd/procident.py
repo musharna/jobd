@@ -60,10 +60,13 @@ def read_stat(pid: int) -> ProcStat | None:
     """The process's stat, or None when no such PID exists."""
     _require_linux()
     try:
-        text = (_PROC / str(pid) / "stat").read_text()
+        raw = (_PROC / str(pid) / "stat").read_bytes()
     except (FileNotFoundError, ProcessLookupError):
         return None
-    return parse_stat(text)
+    # comm (field 2) is whatever 15 bytes the process named itself, UTF-8 or
+    # not. Only the ASCII fields after its closing `)` are used, and no
+    # replacement character is a `)`, so replacing undecodable bytes is exact.
+    return parse_stat(raw.decode("utf-8", "replace"))
 
 
 def is_same_live_process(pid: int, start_ticks: int) -> bool:
@@ -84,19 +87,64 @@ class ProcIdentity:
     cwd: str
 
 
+def _exited_mid_read(pid: int) -> ProcessLookupError:
+    return ProcessLookupError(f"pid {pid} exited while it was being read")
+
+
+def _read_tgid(pid: int) -> int:
+    """The thread-group (process) id `/proc/<pid>` belongs to. `/proc/<tid>`
+    of a thread answers like a process does, so this is how the two differ."""
+    text = (_PROC / str(pid) / "status").read_bytes().decode("utf-8", "replace")
+    for line in text.splitlines():
+        key, sep, value = line.partition(":")
+        if sep and key == "Tgid":
+            return int(value)
+    raise ValueError(f"unparseable /proc/{pid}/status: no Tgid line")
+
+
+def _confirm_unchanged(pid: int, st: ProcStat) -> None:
+    """Raise unless `pid` still names the live process `st` was read from, so
+    nothing read in between came from a process that replaced it."""
+    now = read_stat(pid)
+    if now is None or now.state == "Z" or now.start_ticks != st.start_ticks:
+        raise _exited_mid_read(pid)
+
+
 def read_identity(pid: int) -> ProcIdentity:
     """Everything `job adopt` records about a PID. Raises with the reason when
-    the process cannot be adopted; never returns a partial identity."""
+    the process cannot be adopted; never returns a partial identity.
+
+    ProcessLookupError: no such process, a zombie, or one that exited (or whose
+    PID was reused) while its files were being read. ValueError: a thread id,
+    or no command line (a kernel thread). PermissionError: another user's
+    process. `cmd` and `cwd` are labels for display and project lookup; bytes
+    that are not UTF-8 read as U+FFFD, so both can always be sent as JSON.
+    """
     st = read_stat(pid)
     if st is None:
         raise ProcessLookupError(f"no such process: pid {pid}")
     if st.state == "Z":
         raise ProcessLookupError(f"pid {pid} has already exited (zombie)")
-    raw = (_PROC / str(pid) / "cmdline").read_bytes()
+    proc = _PROC / str(pid)
+    try:
+        tgid = _read_tgid(pid)
+        raw = (proc / "cmdline").read_bytes()
+    except (FileNotFoundError, ProcessLookupError):
+        raise _exited_mid_read(pid) from None
+    if tgid != pid:
+        raise ValueError(
+            f"pid {pid} is a thread of process {tgid}, not a process; adopt pid {tgid}"
+        )
     cmd = [a.decode("utf-8", "replace") for a in raw.split(b"\0") if a]
     if not cmd:
+        # A process that exited after the first look also reads as empty.
+        _confirm_unchanged(pid, st)
         raise ValueError(f"pid {pid} has no command line (a kernel thread?); refusing to adopt")
     # PermissionError here means the process belongs to another user — which the
     # worker would refuse anyway (adopt_uid_mismatch). Let it propagate.
-    cwd = os.readlink(_PROC / str(pid) / "cwd")
+    try:
+        cwd = os.readlink(os.fsencode(proc / "cwd")).decode("utf-8", "replace")
+    except (FileNotFoundError, ProcessLookupError):
+        raise _exited_mid_read(pid) from None
+    _confirm_unchanged(pid, st)
     return ProcIdentity(pid=pid, start_ticks=st.start_ticks, cmd=cmd, cwd=cwd)
