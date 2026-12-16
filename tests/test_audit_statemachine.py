@@ -611,11 +611,6 @@ def test_a_resurrected_parent_restores_its_cascade_cancelled_child(client_logs):
     assert [e["job_id"] for e in _events(logs, "job_uncancelled")] == [child]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="a fan-in child of two parents orphaned by the same worker stays cascade-"
-    "cancelled after both are resurrected (broker/state.py:747,769)",
-)
 def test_resurrecting_two_orphaned_parents_restores_their_shared_child(client):
     p1 = _submit(client)
     p2 = _submit(client)
@@ -637,11 +632,6 @@ def test_resurrecting_two_orphaned_parents_restores_their_shared_child(client):
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="a fan-in child of two worker-gone orphans stays cancelled after both "
-    "parents' late /complete lands as completed (broker/state.py:747,769)",
-)
 def test_late_completion_of_two_orphaned_parents_restores_their_shared_child(client):
     p1 = _submit(client)
     p2 = _submit(client)

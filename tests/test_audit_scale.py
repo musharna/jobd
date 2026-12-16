@@ -612,14 +612,6 @@ def _graph(app, monkeypatch, project: str):
     return CliRunner().invoke(cli.app, ["graph", "--project", project])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=RecursionError,
-    reason=(
-        "job_cli.cli._render_ascii renders the DAG by recursion, one frame per dependency "
-        "level, so `job graph` over a chain ~1000 deep dies with RecursionError"
-    ),
-)
 def test_job_graph_renders_a_dependency_chain_deeper_than_the_recursion_limit(app, monkeypatch):
     engine = app.state.engine
     # Positive control: a 40-deep chain renders one line per job, each one

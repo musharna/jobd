@@ -527,11 +527,6 @@ def cli_on_broker(client, monkeypatch):
     return client
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="submit --stdin checks r.status_code after c.post, but JobdClient raises "
-    "BrokerRefusal on any 4xx first: no 'submit failed'/'Submitted N' account",
-)
 def test_submit_stdin_refusal_mid_batch_reports_what_landed(cli_on_broker):
     """cli.py: 'A refusal mid-batch stops the batch and says so'."""
     client = cli_on_broker
@@ -554,11 +549,6 @@ def test_submit_stdin_refusal_mid_batch_reports_what_landed(cli_on_broker):
     assert "Stopped at a failing line; 1 later line(s) not submitted." in r.stderr
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="submit --count forwards count only when > 1, so --count 0 / -3 "
-    "silently queue one ordinary job with {i} unreplaced (broker would 422)",
-)
 def test_submit_count_below_one_is_refused(cli_on_broker):
     """--count help: 'submit N array members from one template (1..1000)'."""
     client = cli_on_broker
@@ -630,11 +620,6 @@ def healthy_broker_on_loopback(monkeypatch):
     t.join()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="ping --timeout is a bare float: nan/inf/-1 reach httpx, which fails "
-    "before connecting, so a healthy broker is reported unreachable (exit 2)",
-)
 def test_ping_timeout_option_never_misreports_a_healthy_broker(healthy_broker_on_loopback):
     """ping: 'Exits 0 if /health returned status=ok, 2 otherwise'. A timeout
     httpx cannot use must be a usage error, not 'unreachable'."""

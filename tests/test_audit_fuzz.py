@@ -361,11 +361,6 @@ def _raw_start_ticks(pid: int) -> int:
 
 
 @pytest.mark.skipif(not LINUX or shutil.which("sleep") is None, reason="needs Linux /proc")
-@pytest.mark.xfail(
-    strict=True,
-    reason="procident.read_stat decodes /proc/<pid>/stat as UTF-8, so a process whose "
-    "15-byte comm cuts a multi-byte character cannot be read (UnicodeDecodeError)",
-)
 def test_read_stat_reads_a_live_process_whose_name_is_not_valid_utf8(tmp_path):
     ok = _spawn_named_sleep(tmp_path, "plain-sleeper")
     # 14 ASCII bytes then 'é' (2 bytes): the kernel keeps 15 bytes of the name,

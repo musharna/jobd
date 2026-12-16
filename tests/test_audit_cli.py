@@ -187,11 +187,6 @@ def test_bare_projects_prints_help_like_bare_fleet():
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="`job submit --count 0` (or a negative count) silently submits one ordinary "
-    "job and exits 0, though --count is documented as 1..1000",
-)
 @pytest.mark.parametrize("count", ["0", "-4"])
 def test_submit_count_below_one_is_a_usage_error(monkeypatch, count):
     # Positive control: --count 3 sends an array request of 3.
@@ -217,11 +212,6 @@ def test_submit_count_below_one_is_a_usage_error(monkeypatch, count):
     assert "--count" in r.stderr
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="`job ping --timeout -1|nan|inf` against a healthy broker reports "
-    "'health: unreachable (network)' and exits 2 instead of rejecting the flag",
-)
 @pytest.mark.parametrize("timeout", ["-1", "nan", "inf"])
 def test_ping_rejects_an_unusable_timeout_instead_of_blaming_the_broker(health_server, timeout):
     # Positive control: the same real broker, a sane timeout, is healthy.

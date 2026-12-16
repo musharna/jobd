@@ -167,14 +167,6 @@ def test_stdin_batch_refusal_through_the_real_client_names_the_line_and_the_rema
 
 
 @pytest.mark.parametrize("bad", ["nan", "inf", "-1"])
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "job ping --timeout is a plain FLOAT: nan/inf/-1 reach httpx, the catch-all "
-        "at cli.py:1343 reports a healthy broker as 'unreachable (network)' and the "
-        "message never names --timeout"
-    ),
-)
 def test_ping_refuses_an_unusable_timeout_instead_of_calling_the_broker_unreachable(
     monkeypatch, stub_health_server, bad
 ):
@@ -273,14 +265,6 @@ def test_worker_startup_refuses_a_nan_drain_grace_naming_it(monkeypatch, tmp_pat
 # ------------------------------------------------------------ jobd: JOBD_PORT
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "jobd.main.run reads JOBD_PORT with a bare int() (main.py:121): "
-        'JOBD_PORT=8765x dies with "invalid literal for int() with base 10: '
-        "'8765x'\", naming no variable"
-    ),
-)
 def test_jobd_refuses_a_bad_port_naming_jobd_port(monkeypatch, tmp_path):
     for var in ("JOBD_CONFIG_DIR", "JOBD_HOST", "JOBD_PORT", "XDG_DATA_HOME"):
         monkeypatch.delenv(var, raising=False)
@@ -396,14 +380,6 @@ def test_classifier_yaml_bad_rule_is_refused_naming_file_and_value(tmp_path, rul
 # ------------------------------------------------------------------- jobd-mcp
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "jobd_submit with an unknown extra.profile: the broker's 404 'unknown "
-        "profile' maps to the job-resource 404 hint (mcp/errors.py:74-82), telling "
-        "the agent 'Job id does not exist. List recent jobs with jobd_list.'"
-    ),
-)
 def test_mcp_submit_unknown_profile_hint_is_about_the_profile(app):
     dispatch = build_server(_broker_client(app))._jobd_dispatch
     submit = {"command": "true", "project": "project-a", "cwd": "/tmp"}

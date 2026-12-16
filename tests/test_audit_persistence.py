@@ -365,12 +365,6 @@ def test_an_unreadable_overlay_does_not_stop_the_broker_booting(tmp_path, caplog
     assert str(overlay) in caplog.text
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="set/nudge change the in-memory priority before persisting; when the overlay "
-    "write fails the caller gets a 500 yet the change is live until the next restart",
-)
 def test_a_priority_write_that_fails_to_persist_does_not_take_effect(tmp_path):
     overlay = tmp_path / "state" / "project-priorities.yaml"
     client = TestClient(_app(tmp_path, overrides=overlay), raise_server_exceptions=False)

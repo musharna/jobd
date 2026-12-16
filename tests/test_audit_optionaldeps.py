@@ -297,10 +297,6 @@ def _reaped_pid() -> int:
 
 
 @pytest.mark.skipif(not _LINUX, reason="the second-pass filter reads Linux /proc")
-@pytest.mark.xfail(
-    strict=True,
-    reason="gpu_holder_probe: when every fuser PID has exited, the no-/proc fallback reports them all",
-)
 def test_gpu_holders_that_have_all_exited_are_not_reported(tmp_path, monkeypatch):
     """`_fuser_nvidia_pids` keeps a PID only while `/proc/<pid>` exists, then
     returns `real if real else pids`: the fallback meant for hosts without

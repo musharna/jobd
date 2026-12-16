@@ -444,14 +444,6 @@ def _supply(root: Path, name: str, kind: str, status: str | None) -> Path:
     return d
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "capabilities._on_battery returns None at the first battery with no status "
-        "file, so a discharging battery listed after it is missed: the result (and "
-        "the worker's low-power tag) depends on sysfs listing order"
-    ),
-)
 def test_battery_state_does_not_depend_on_power_supply_listing_order(tmp_path, monkeypatch):
     ac = _supply(tmp_path, "AC", "Mains", None)
     on = _supply(tmp_path, "BAT1", "Battery", "Discharging")

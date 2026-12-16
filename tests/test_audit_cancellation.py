@@ -328,13 +328,6 @@ def _watch_adopted(client: _SignalScript, job_id: int, proc: subprocess.Popen) -
     jw._watch_adopted_job(client, job, set(), threading.Event())
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "adopted-job signal poll does r.json().get() unguarded (job_worker.py:585): "
-        "one non-JSON 200 ends the watch, posts failed/worker_exec_error, process runs on"
-    ),
-)
 def test_a_malformed_signal_reply_does_not_end_an_adopted_watch(monkeypatch):
     """`_poll_signal` in `_watch_adopted_job` catches httpx.HTTPError only. A
     200 whose body is not a JSON object (an HTML error page from a proxy, a
@@ -471,13 +464,6 @@ class _BlockingStatusClient(JobdClient):
         return {"id": job_id, "state": "running"}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "a tool call the client cancels raises CancelledError past `except Exception` "
-        "(mcp/server.py:323-394): calls.jsonl records it with no error_kind, as a success"
-    ),
-)
 def test_a_cancelled_tool_call_is_not_logged_as_a_success(tmp_path, monkeypatch):
     """`_call`'s `finally` writes the call log with whatever `error_kind` the
     except clauses set. A request the MCP client cancels (an agent's own

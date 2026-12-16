@@ -909,12 +909,6 @@ def test_job_wait_prints_the_log_exactly_as_job_logs_does(rig, job, monkeypatch)
     assert (code, out) == (0, "abcdefgh\nij\n")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="job submit --stdin: JobdClient.post raises BrokerRefusal on a 4xx before the "
-    "batch's own status check runs, so a mid-batch refusal never reports what landed "
-    "or how many lines were skipped",
-)
 def test_stdin_batch_accounts_for_a_mid_batch_refusal(rig, job):
     code, out, err = job(
         "submit", "-p", "project-a", "--cwd", "/tmp", "--stdin",

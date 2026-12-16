@@ -348,11 +348,6 @@ def test_run_honours_set_host_port_and_config_dir(run_captured, monkeypatch):
         run_captured()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="JOBD_HOST='' is passed to uvicorn, which binds ALL interfaces, while "
-    "assert_auth_configured classes '' as loopback: no-auth + no-ACL starts unrefused",
-)
 def test_blank_jobd_host_does_not_start_an_open_broker_on_every_interface(
     run_captured, monkeypatch
 ):
@@ -372,11 +367,6 @@ def test_blank_jobd_host_does_not_start_an_open_broker_on_every_interface(
     assert bound <= {"127.0.0.1", "::1"}, f"JOBD_HOST='' bound {bound}"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="JOBD_CONFIG_DIR='' is not the default /app/config: run() reads "
-    "/projects.yaml etc. at the filesystem root and boots with no config, silently",
-)
 def test_blank_config_dir_means_the_default_config_dir(run_captured, monkeypatch):
     # Positive control: unset is the documented default.
     assert run_captured()["build_app"]["projects_path"] == "/app/config/projects.yaml"
@@ -384,11 +374,6 @@ def test_blank_config_dir_means_the_default_config_dir(run_captured, monkeypatch
     assert run_captured()["build_app"]["projects_path"] == "/app/config/projects.yaml"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="JOBD_PORT='' (or '87x') crashes run() with int()'s bare 'invalid literal' "
-    "message, which does not name JOBD_PORT",
-)
 @pytest.mark.parametrize("value", ["", "87x"])
 def test_unusable_jobd_port_is_default_or_refused_by_name(run_captured, monkeypatch, value):
     monkeypatch.setenv("JOBD_PORT", "9000")
@@ -849,11 +834,6 @@ def test_invalid_classifier_rule_fails_at_load_not_per_request(tmp_path, bad_rul
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="POST /reload swaps state['projects'] before loading profiles/classifier, "
-    "so a bad profiles.yaml 500s yet leaves the new projects.yaml applied",
-)
 def test_failed_reload_leaves_every_config_untouched(tmp_path):
     app, cfg = _app(
         tmp_path,
