@@ -188,6 +188,35 @@ def test_surrogate_event_payload_cannot_break_the_event_feed(api):
     assert after.json()[0]["event"] == "before"
 
 
+def _nested_event(name: str, depth: int) -> str:
+    return f'{{"source":"hook","event":"{name}","payload":{{"a":' + "[" * depth + "]" * depth + "}}"
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="POST /events stores a payload nested deeper than the response encoder's "
+    "recursion limit (204), and every later GET /events is a 500 (RecursionError "
+    "in fastapi.encoders.jsonable_encoder)",
+)
+def test_deeply_nested_event_payload_cannot_break_the_event_feed(api):
+    # Depth 1500 is parsed by the C decoder and written by the C encoder on every
+    # supported interpreter and stack size (checked on 3.13 and 3.14 at 1 MB to
+    # 64 MB and unlimited), and is past the ~1000 Python frames the response
+    # encoder may use: so the outcome below does not depend on the runner.
+    assert api.post("/events", json={"source": "hook", "event": "before"}).status_code == 204
+    assert _post_raw(api, "/events", _nested_event("shallow", 50)).status_code == 204
+    feed = api.get("/events", params={"source": "hook"})
+    assert feed.status_code == 200
+    assert [e["event"] for e in feed.json()] == ["before", "shallow"]
+
+    r = _post_raw(api, "/events", _nested_event("deep", 1500))
+    after = api.get("/events", params={"source": "hook"})
+
+    # Refused at ingest, or kept and readable: never a 204 that breaks the feed.
+    assert after.status_code == 200, (r.status_code, after.status_code, after.text)
+    assert [e["event"] for e in after.json()][:2] == ["before", "shallow"]
+
+
 @pytest.mark.xfail(
     strict=True,
     reason="POST /heartbeat with a lone surrogate in host is a 500 from SQLite, not a 422",
@@ -411,11 +440,11 @@ def test_truncated_and_malformed_bodies_are_refused_not_crashed(api):
         assert r.status_code == 400, body
         assert r.json() == {"detail": "There was an error parsing the body"}
 
-    deep = '{"source":"hook","event":"x","payload":{"a":' + "[" * 100_000 + "]" * 100_000 + "}}"
-    r = _post_raw(api, "/events", deep)
-    assert r.status_code == 400
-    assert r.json() == {"detail": "There was an error parsing the body"}
-
+    # Nesting depth is deliberately not asserted here: where the C JSON parser
+    # gives up depends on the interpreter and, on 3.14, on the thread's stack
+    # size (100k levels is a 400 under an 8 MB stack and a 204 under 64 MB).
+    # test_deeply_nested_event_payload_cannot_break_the_event_feed uses a depth
+    # every parser takes.
     assert _job_ids(api) == [1]
 
 
