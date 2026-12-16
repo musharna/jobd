@@ -61,6 +61,12 @@ _ACL_EXEMPT_ROOT = "/metrics"
 _PUBLIC_PROBE_PATHS = frozenset({"/livez", "/readyz"})
 
 
+# Every exemption below is decided on `request.scope["path"]`, the percent-decoded path
+# the router matches, and NOT on `request.url.path`. Starlette builds `request.url` by
+# pasting that decoded path into a URL string and parsing it again, so a `%3F` (`?`) or
+# `%23` (`#`) in the path ended it early: `/livez%3Fx` was read as `/livez`, exempt from
+# both walls, while the router matched `/livez?x` against every route (review
+# 2026-12-15). Read inline rather than through a helper: the perf ratchet counts calls.
 def _acl_exempt(path: str) -> bool:
     if path in _PUBLIC_PROBE_PATHS:
         return True
@@ -85,7 +91,7 @@ class TailnetACLMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         if _acl_disabled():
             return await call_next(request)
-        if _acl_exempt(request.url.path):
+        if _acl_exempt(request.scope["path"]):
             return await call_next(request)
         client = request.client
         host = client.host if client else ""
@@ -110,6 +116,19 @@ def _token_required() -> bool:
     return os.environ.get("JOBD_ALLOW_NO_AUTH", "") != "1"
 
 
+_NOT_UTF8 = "is not valid UTF-8 on broker (a .env file saved as latin-1?)"
+
+
+def _expected_token() -> bytes:
+    """JOBD_API_TOKEN, stripped, as the UTF-8 bytes a client's token is compared with.
+
+    b"" when unset or blank. Raises UnicodeEncodeError when the environment held bytes
+    that are not UTF-8: Python decodes those into lone surrogates, which no client can
+    send and `str.encode` refuses.
+    """
+    return os.environ.get("JOBD_API_TOKEN", "").strip().encode("utf-8")
+
+
 def _check_token(authorization: str | None) -> None:
     """Raise HTTPException(401) if Authorization doesn't match JOBD_API_TOKEN.
 
@@ -117,7 +136,15 @@ def _check_token(authorization: str | None) -> None:
     """
     if not _token_required():
         return
-    expected = os.environ.get("JOBD_API_TOKEN", "").strip()
+    try:
+        expected = _expected_token()
+    except UnicodeEncodeError:
+        # Also caught by assert_auth_configured() at startup. Without this, the encode
+        # escaped as an unhandled UnicodeEncodeError on every request.
+        raise HTTPException(
+            status_code=500,
+            detail=f"JOBD_API_TOKEN {_NOT_UTF8}; refusing all requests",
+        ) from None
     if not expected:
         # assert_auth_configured() should have caught this at startup; if we
         # got here in production, fail-closed rather than fail-open.
@@ -147,7 +174,7 @@ def _check_token(authorization: str | None) -> None:
     # a 401 — an error-shape difference driven purely by what the caller sent.
     # No token material leaked either way; 401 is simply the honest answer to a
     # token that does not match, whatever bytes it is made of.
-    if not hmac.compare_digest(presented.encode("utf-8"), expected.encode("utf-8")):
+    if not hmac.compare_digest(presented.encode("utf-8"), expected):
         raise HTTPException(status_code=401, detail="bad token")
 
 
@@ -174,7 +201,7 @@ async def require_token(request: Request, authorization: str | None = Header(def
     the body is read: by the time FastAPI runs a dependency it has already read and
     parsed the request body.
     """
-    if request.url.path in _UNAUTHENTICATED_PATHS:
+    if request.scope["path"] in _UNAUTHENTICATED_PATHS:
         return
     _check_token(authorization)
 
@@ -197,7 +224,7 @@ class BearerTokenMiddleware(BaseHTTPMiddleware):
     """
 
     async def dispatch(self, request: Request, call_next):
-        if not _acl_exempt(request.url.path):
+        if not _acl_exempt(request.scope["path"]):
             try:
                 _check_token(request.headers.get("authorization"))
             except HTTPException as e:
@@ -213,9 +240,19 @@ def install_token_gate(app: FastAPI) -> None:
 
 
 def _is_loopback_host(host: str) -> bool:
-    """True if `host` only accepts connections from the local machine."""
+    """True if `host` only accepts connections from the local machine.
+
+    A loopback IP literal, or the name `localhost`. Nothing else: `""` is a bind to
+    EVERY interface (uvicorn hands it to asyncio, which reads it as "all"), and a name
+    that merely starts with `127.` resolves wherever its DNS says.
+    """
     h = host.strip().lower()
-    return h in ("", "127.0.0.1", "localhost", "::1") or h.startswith("127.")
+    if h == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(h).is_loopback
+    except ValueError:
+        return False
 
 
 def assert_auth_configured() -> None:
@@ -248,7 +285,14 @@ def assert_auth_configured() -> None:
             "workers. Drop JOBD_DISABLE_TAILNET_ACL or bind JOBD_HOST to 127.0.0.1.",
             host,
         )
-    if not os.environ.get("JOBD_API_TOKEN", "").strip():
+    try:
+        expected = _expected_token()
+    except UnicodeEncodeError:
+        raise RuntimeError(
+            f"JOBD_API_TOKEN {_NOT_UTF8}: every request would be refused. "
+            "Save the file holding it as UTF-8, or use an ASCII token."
+        ) from None
+    if not expected:
         raise RuntimeError(
             "JOBD_API_TOKEN env var is required to start the broker. "
             "Set it to a shared secret known to all clients (CLI + workers + "
