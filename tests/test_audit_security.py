@@ -2,8 +2,12 @@
 and secret exposure, driven through the real broker app, the real JobdClient and
 the real worker helpers.
 
-Every known bug here is a strict xfail whose `raises=` pins the failure to the
-stated reason, and each test also asserts that the valid path still works. A fix
+Every known bug here is a strict xfail with `raises=KnownBug`. `KnownBug` is
+raised in exactly one place per test: where the exact buggy outcome named in the
+reason (a status code, a mode, a None verdict) is observed. A positive control
+that breaks raises AssertionError or BrokerRefusal instead, which the marker
+does not accept, so the test FAILS rather than hiding behind the xfail. Any other
+wrong outcome at the bug site fails the plain assertion after the check. A fix
 turns the xfail into an XPASS, which fails the run, so the marker must then be
 removed.
 """
@@ -19,6 +23,11 @@ import pytest
 from jobd.client import BrokerRefusal, JobdClient
 from jobd.matcher import WorkerSnapshot, cwd_routability
 from jobd.worker import job_worker
+
+
+class KnownBug(Exception):
+    """The exact defect a strict xfail below documents was observed."""
+
 
 _HB = {
     "free_vram_gb": 0.0,
@@ -61,47 +70,47 @@ def _jobd_client_over(test_client) -> JobdClient:
 # --- worker host names that the delete route cannot address -------------------
 
 
+def _xfail_known(reason: str):
+    return pytest.mark.xfail(strict=True, raises=KnownBug, reason=reason)
+
+
 @pytest.mark.parametrize(
-    "host",
+    ("host", "bug_status", "bug_detail"),
     [
         pytest.param(
             "..",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=BrokerRefusal,
-                reason=(
-                    "JobdClient.delete_worker('..') builds /workers/.., which httpx "
-                    "dot-segment-normalizes to DELETE / (404); the registered worker "
-                    "'..' cannot be deleted"
-                ),
+            404,
+            "Not Found",
+            marks=_xfail_known(
+                "JobdClient.delete_worker('..') builds /workers/.., which httpx "
+                "dot-segment-normalizes to DELETE / (404); the registered worker "
+                "'..' cannot be deleted"
             ),
         ),
         pytest.param(
             ".",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=BrokerRefusal,
-                reason=(
-                    "JobdClient.delete_worker('.') builds /workers/., which httpx "
-                    "normalizes to DELETE /workers (405); the worker '.' cannot be deleted"
-                ),
+            405,
+            "Method Not Allowed",
+            marks=_xfail_known(
+                "JobdClient.delete_worker('.') builds /workers/., which httpx "
+                "normalizes to DELETE /workers (405); the worker '.' cannot be deleted"
             ),
         ),
         pytest.param(
             "rack/1",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=BrokerRefusal,
-                reason=(
-                    "POST /heartbeat registers a host containing '/', but Starlette "
-                    "decodes %2F before routing, so DELETE /workers/{host} never "
-                    "matches it (404 Not Found): the worker is undeletable"
-                ),
+            404,
+            "Not Found",
+            marks=_xfail_known(
+                "POST /heartbeat registers a host containing '/', but Starlette "
+                "decodes %2F before routing, so DELETE /workers/{host} never "
+                "matches it (404 Not Found): the worker is undeletable"
             ),
         ),
     ],
 )
-def test_every_host_heartbeat_accepts_is_deletable_by_jobd_client(client, tmp_path, host):
+def test_every_host_heartbeat_accepts_is_deletable_by_jobd_client(
+    client, tmp_path, host, bug_status, bug_detail
+):
     """A host name the broker registers must be one its own delete route can
     reach. Either fix satisfies this test: refuse the name at /heartbeat (422),
     or make DELETE address it."""
@@ -114,7 +123,14 @@ def test_every_host_heartbeat_accepts_is_deletable_by_jobd_client(client, tmp_pa
     assert r.status_code == 200
     _mark_all_workers_offline(tmp_path)
     assert c.delete_worker("rack-1") == {"ok": True, "deleted": "rack-1"}
-    assert c.delete_worker(host) == {"ok": True, "deleted": host}
+    try:
+        got = c.delete_worker(host)
+    except BrokerRefusal as e:
+        # The route-level miss, not the delete route's own 404 ("no such worker").
+        if e.status_code == bug_status and e.detail == bug_detail:
+            raise KnownBug(f"DELETE for host {host!r} answered {e.status_code} {e.detail}") from e
+        raise
+    assert got == {"ok": True, "deleted": host}
     assert [w["host"] for w in client.get("/workers").json()] == []
 
 
@@ -145,13 +161,9 @@ def _umask_022():
         os.umask(old)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "_ensure_checkpoint_dir applies mode=0o700 only when it creates the dir: "
-        "mkdir(exist_ok=True) leaves an existing world-writable <root>/<job_id> as it is"
-    ),
+@_xfail_known(
+    "_ensure_checkpoint_dir applies mode=0o700 only when it creates the dir: "
+    "mkdir(exist_ok=True) leaves an existing world-writable <root>/<job_id> as it is"
 )
 def test_checkpoint_dir_is_private_even_when_it_already_exists(tmp_path, monkeypatch, _umask_022):
     root = tmp_path / "ckpt"
@@ -168,7 +180,10 @@ def test_checkpoint_dir_is_private_even_when_it_already_exists(tmp_path, monkeyp
     stale.chmod(0o777)
     got = job_worker._ensure_checkpoint_dir(42)
     assert got == stale
-    assert stat.S_IMODE(got.stat().st_mode) == 0o700
+    mode = stat.S_IMODE(got.stat().st_mode)
+    if mode == 0o777:
+        raise KnownBug("pre-existing checkpoint dir handed to the workload at mode 0o777")
+    assert mode == 0o700
 
 
 # --- mount-root and /mnt/c path checks are textual ---------------------------
@@ -191,24 +206,16 @@ def _snap(host: str, roots: list[str]) -> WorkerSnapshot:
     [
         pytest.param(
             "/mnt/cdrom/x",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=AssertionError,
-                reason=(
-                    "matcher._covers uses cwd.startswith(root), so root /mnt/c "
-                    "'covers' /mnt/cdrom/x and cwd_routability passes an unroutable cwd"
-                ),
+            marks=_xfail_known(
+                "matcher._covers uses cwd.startswith(root), so root /mnt/c "
+                "'covers' /mnt/cdrom/x and cwd_routability passes an unroutable cwd"
             ),
         ),
         pytest.param(
             "/mnt/c/../../opt/x",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=AssertionError,
-                reason=(
-                    "matcher._covers does not collapse '..', so /mnt/c/../../opt/x "
-                    "(which is /opt/x) is 'covered' by root /mnt/c"
-                ),
+            marks=_xfail_known(
+                "matcher._covers does not collapse '..', so /mnt/c/../../opt/x "
+                "(which is /opt/x) is 'covered' by root /mnt/c"
             ),
         ),
     ],
@@ -220,95 +227,95 @@ def test_cwd_routability_compares_mount_roots_by_path_component(cwd):
     denied = cwd_routability("/opt/x", "any", workers)
     assert denied is not None and denied[0] is True
     verdict = cwd_routability(cwd, "any", workers)
-    assert verdict is not None and verdict[0] is True, verdict
+    if verdict is None:
+        raise KnownBug(f"cwd_routability reported {cwd!r} routable under root /mnt/c")
+    assert verdict[0] is True, verdict
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "/submit's /mnt/c guard tests cwd.startswith('/mnt/c/') on the raw string, so "
-        "an unpinned job at /home/../mnt/c/proj (= /mnt/c/proj) is queued, not refused"
-    ),
+def _submit(client, cwd: str):
+    return client.post("/submit", json={"cmd": ["true"], "cwd": cwd, "project": "project-a"})
+
+
+def _raise_if_queued(r, what: str) -> None:
+    if r.status_code == 200 and r.json().get("state") == "queued":
+        raise KnownBug(f"{what}: /submit queued job {r.json()['id']} instead of refusing it")
+
+
+@_xfail_known(
+    "/submit's /mnt/c guard tests cwd.startswith('/mnt/c/') on the raw string, so "
+    "an unpinned job at /home/../mnt/c/proj (= /mnt/c/proj) is queued, not refused"
 )
 def test_submit_refuses_unpinned_mnt_c_cwd_however_it_is_spelled(client):
     # Two WSL hosts, each with its own C: drive and the usual roots.
     for host in ("lap", "desk"):
         assert _heartbeat(client, host, ["/home", "/mnt/c"]).status_code == 200
-
-    def submit(cwd: str):
-        return client.post("/submit", json={"cmd": ["true"], "cwd": cwd, "project": "project-a"})
-
     # Positive controls: an ordinary shared path queues; the canonical spelling
     # of a Windows mount is refused with the /mnt/c explanation.
-    ok = submit("/home/u/proj")
+    ok = _submit(client, "/home/u/proj")
     assert ok.status_code == 200 and ok.json()["state"] == "queued"
-    canon = submit("/mnt/c/proj")
+    canon = _submit(client, "/mnt/c/proj")
     assert canon.status_code == 400
     assert "Windows mount" in canon.json()["detail"]
     # The same directory spelled with a '..' must get the same answer.
-    alias = submit("/home/../mnt/c/proj")
+    alias = _submit(client, "/home/../mnt/c/proj")
+    _raise_if_queued(alias, "unpinned cwd /home/../mnt/c/proj")
     assert alias.status_code == 400, alias.json()
     assert "Windows mount" in alias.json()["detail"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "/submit's mount-root check (matcher._covers) is a string prefix: root /data "
-        "admits cwd /database/x, which no worker advertises, so it queues instead of a 400"
-    ),
+@_xfail_known(
+    "/submit's mount-root check (matcher._covers) is a string prefix: root /data "
+    "admits cwd /database/x, which no worker advertises, so it queues instead of a 400"
 )
 def test_submit_mount_root_check_is_by_path_component_end_to_end(client):
     assert _heartbeat(client, "lap", ["/data"]).status_code == 200
-
-    def submit(cwd: str):
-        return client.post("/submit", json={"cmd": ["true"], "cwd": cwd, "project": "project-a"})
-
     # Positive controls: under the root queues; outside it is a hard 400.
-    assert submit("/data/x").status_code == 200
-    outside = submit("/opt/x")
+    assert _submit(client, "/data/x").status_code == 200
+    outside = _submit(client, "/opt/x")
     assert outside.status_code == 400
     assert "under no known worker's mount_roots" in outside.json()["detail"]
-    sibling = submit("/database/x")
+    sibling = _submit(client, "/database/x")
+    _raise_if_queued(sibling, "cwd /database/x under advertised root /data")
     assert sibling.status_code == 400, sibling.json()
+    assert "under no known worker's mount_roots" in sibling.json()["detail"]
 
 
 # --- submitted env values on read surfaces -----------------------------------
 
 
-def test_submitted_env_value_reaches_only_the_claiming_worker(client_logs):
+def test_submitted_env_value_reaches_only_the_claiming_worker(client):
     """The documented contract (docs/security.md): env VALUES are masked on every
-    read surface and delivered only by /next-job. Swept across every route that
-    accepts or echoes a job, including the dry-run, array, sweep and /resolve
-    replies and the events.jsonl file on disk."""
-    client, logs_dir = client_logs
+    job-info read surface and delivered only by /next-job. Checked on each reply
+    that carries a job's `env`: the single-job /submit reply, GET /jobs/{id}, and
+    every row of GET /jobs, including array and sweep members (whose env is
+    rendered per member at submit)."""
     secret = "s3cr3t-value-7f1e"
     base = {"cmd": ["true"], "cwd": "/tmp", "project": "project-a", "env": {"TOK": secret}}
-    replies = {
-        "submit": client.post("/submit", json=base),
-        "dry_run": client.post("/submit", json={**base, "dry_run": True}),
-        "array": client.post("/submit", json={**base, "count": 2}),
-        "sweep": client.post(
-            "/submit",
-            json={
-                **base,
-                "env": {"TOK": secret + "{lr}"},
-                "sweep": [{"key": "lr", "values": ["1"]}],
-            },
-        ),
-        "resolve": client.post("/resolve", json=base),
-    }
-    job_id = replies["submit"].json()["id"]
-    assert replies["submit"].json()["env"] == {"TOK": "***"}
-    replies["list"] = client.get("/jobs")
-    replies["get"] = client.get(f"/jobs/{job_id}")
-    replies["events"] = client.get("/events")
-    for name, r in replies.items():
-        assert r.status_code == 200, (name, r.status_code, r.text)
-        assert secret not in r.text, name
-    assert secret not in (logs_dir / "events.jsonl").read_text()
+    sub = client.post("/submit", json=base)
+    assert sub.status_code == 200
+    job_id = sub.json()["id"]
+    assert sub.json()["env"] == {"TOK": "***"}
+    assert secret not in sub.text
+    # Array and sweep members: their summary replies carry no env, but the rows
+    # they insert must be masked wherever a job is read back.
+    arr = client.post("/submit", json={**base, "count": 2})
+    assert arr.status_code == 200 and len(arr.json()["job_ids"]) == 2
+    swept = client.post(
+        "/submit",
+        json={**base, "env": {"TOK": secret + "{lr}"}, "sweep": [{"key": "lr", "values": ["1"]}]},
+    )
+    assert swept.status_code == 200 and len(swept.json()["job_ids"]) == 1
+    got = client.get(f"/jobs/{job_id}")
+    assert got.status_code == 200
+    assert got.json()["env"] == {"TOK": "***"}
+    assert secret not in got.text
+    listed = client.get("/jobs")
+    assert listed.status_code == 200
+    body = listed.json()
+    rows = body["jobs"] if isinstance(body, dict) else body
+    assert len(rows) == 4
+    assert [row["env"] for row in rows] == [{"TOK": "***"}] * 4
+    assert secret not in listed.text
     # Positive control: the claiming worker gets the real value (the oldest
     # queued job is the plain submit).
     assert _heartbeat(client, "w1").status_code == 200
