@@ -271,11 +271,6 @@ def test_ingested_events_come_back_from_get_events_unchanged(payloads):
             assert datetime.fromisoformat(r["ts"]).tzinfo is not None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="strict_json accepts a lone-surrogate escape in POST /events; the row is "
-    "written and every later GET /events that reaches it is a 500",
-)
 def test_an_event_the_broker_accepts_can_be_read_back(broker):
     """strict_json (ingest) x events.jsonl x the JSON response encoder: a body
     POST /events accepts (2xx) must be one GET /events can send back.
@@ -311,11 +306,6 @@ def test_an_event_the_broker_accepts_can_be_read_back(broker):
     assert c.get("/events").status_code == 200
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="strict_json accepts a lone-surrogate escape in a /submit cmd; the job is "
-    "inserted, the submit answers 500, and every later GET /jobs is a 500",
-)
 def test_a_job_the_broker_accepts_can_be_listed(broker):
     """strict_json x JobSubmit validation x submit_job x JobInfo response: a
     submit either refuses a cmd (4xx, no row) or the job it inserts can be

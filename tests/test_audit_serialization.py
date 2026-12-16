@@ -244,11 +244,6 @@ def test_append_event_writes_non_json_values_with_str(tmp_path):
     assert row["ok"] == "plain"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="POST /events accepts a payload string holding a lone surrogate (204), and "
-    "every later GET /events that reaches the row is a 500 (UnicodeEncodeError)",
-)
 def test_a_lone_surrogate_event_payload_cannot_break_get_events(http, tmp_path):
     good = http.post("/events", json={"source": "hook", "event": "good", "payload": {"k": "ok"}})
     assert good.status_code == 204
@@ -417,11 +412,6 @@ def test_submit_requires_round_trips_through_the_api(client):
     assert client.get(f"/jobs/{info['id']}").json()["requires"] == info["requires"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="POST /submit with a cmd arg holding a lone surrogate inserts the job, answers "
-    "500, and every later GET /jobs (and GET /jobs/{id}) is a 500",
-)
 def test_a_lone_surrogate_in_cmd_cannot_poison_the_job_list(http, tmp_path):
     ok = _submit(http)
     assert ok.status_code == 200  # positive control
@@ -439,12 +429,6 @@ def test_a_lone_surrogate_in_cmd_cannot_poison_the_job_list(http, tmp_path):
         assert r.json()["cmd"] == ["cat", "/data/\udcff.bin"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="POST /submit with an env value holding a lone surrogate is accepted (200); the "
-    "worker's /next-job then commits the claim (assigned) and answers 500, so the worker "
-    "never receives the job it now owns",
-)
 def test_a_lone_surrogate_in_env_cannot_strand_a_claimed_job(http, tmp_path):
     r = _raw_post(
         http,
@@ -467,11 +451,6 @@ def test_a_lone_surrogate_in_env_cannot_strand_a_claimed_job(http, tmp_path):
     assert claim.json()["env"] == {"F": "/d/\udcff"}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="a lone surrogate in a submit's project or cwd, or a heartbeat's host, is a 500 "
-    "(UnicodeEncodeError binding the SQLite parameter) instead of a 422",
-)
 @pytest.mark.parametrize(
     ("path", "body"),
     [

@@ -178,11 +178,6 @@ ROUTE_BODIES = {
 }
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="strict_json.loads accepts a \\uD800-\\uDFFF escape, so a lone surrogate "
-    "reaches SQLite or a 422 echo and every JSON route answers 500",
-)
 @FUZZ
 @given(route=st.sampled_from(sorted(ROUTE_BODIES)), cp=st.integers(0xD800, 0xDFFF))
 def test_a_json_string_holding_a_lone_surrogate_is_refused_not_a_server_error(
