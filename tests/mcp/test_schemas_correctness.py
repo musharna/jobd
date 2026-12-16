@@ -112,31 +112,43 @@ def _broker_body(args: dict) -> dict:
     return xlate_submit_payload(_build_submit_payload(args))
 
 
-@pytest.mark.parametrize("blank", ["", " ", "\t", "\n", " "])
-def test_a_blank_host_pin_is_refused_instead_of_queueing_a_job_no_worker_can_take(blank):
-    # `host` is forwarded verbatim as host_pin. No worker's host or alias is
-    # blank, so a blank pin matched nothing and the job sat QUEUED forever
-    # (and, being != "any", it also overrode the project's default pin).
+@pytest.mark.parametrize(
+    "bad",
+    # Blank, and padded: the pin is compared by exact equality with a worker's
+    # host or alias, which are never padded (aliases are stripped at the worker;
+    # a hostname holds no whitespace). Python's `$` also matches before a final
+    # newline, so "laptop\n" is its own case.
+    ["", " ", "\t", "\n", "\u00a0", " laptop", "laptop ", "laptop\n", "\tlaptop", "laptop\u3000"],
+)
+def test_a_blank_or_padded_host_pin_is_refused_instead_of_queueing_a_job_no_worker_can_take(bad):
+    # `host` is forwarded verbatim as host_pin. A pin no worker's host or alias
+    # equals matched nothing and the job sat QUEUED forever (and, being != "any",
+    # it also overrode the project's default pin).
     with pytest.raises(InvalidArguments, match=r"host: .* does not match"):
-        _validate_arguments("jobd_submit", _submit(host=blank))
-    assert not fits_on_worker(_Job({"host_pin": blank}), _worker())
+        _validate_arguments("jobd_submit", _submit(host=bad))
+    assert not fits_on_worker(_Job({"host_pin": bad}), _worker())
 
     # Positive control: a real pin, and no pin, still validate and route.
     pinned = _broker_body(_submit(host="laptop"))
     assert pinned["host_pin"] == "laptop"
     assert fits_on_worker(_Job(pinned), _worker())
+    for name in ("l", "any-gpu", "my laptop"):  # one character; inner space is not padding
+        assert _broker_body(_submit(host=name))["host_pin"] == name
     unpinned = _broker_body(_submit())
     assert unpinned["host_pin"] == "any"
     assert fits_on_worker(_Job(unpinned), _worker())
 
 
-@pytest.mark.parametrize("blank", ["", " ", "\t", "　"])
-def test_a_blank_needs_tag_is_refused_instead_of_queueing_a_job_no_worker_can_take(blank):
+@pytest.mark.parametrize(
+    "bad", ["", " ", "\t", "\u3000", "python3 ", " cuda", "cuda\n", "\u00a0cuda"]
+)
+def test_a_blank_or_padded_needs_tag_is_refused_instead_of_queueing_a_job_no_worker_can_take(bad):
     # A `needs` entry becomes requires.needs and must equal one of the worker's
-    # tags; no worker advertises a blank tag, so the job never dispatched.
+    # tags; no worker advertises a blank or padded tag (JOBD_WORKER_TAGS is
+    # stripped at the worker), so the job never dispatched.
     with pytest.raises(InvalidArguments, match=r"needs/1: .* does not match"):
-        _validate_arguments("jobd_submit", _submit(needs=["python3", blank]))
-    assert not fits_on_worker(_Job({"host_pin": "any", "requires": {"needs": [blank]}}), _worker())
+        _validate_arguments("jobd_submit", _submit(needs=["python3", bad]))
+    assert not fits_on_worker(_Job({"host_pin": "any", "requires": {"needs": [bad]}}), _worker())
 
     # Positive control: real tags (and an empty list) still validate and route.
     body = _broker_body(_submit(needs=["python3", "cuda"]))

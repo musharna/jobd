@@ -23,7 +23,7 @@ from typing import Any
 
 import pydantic
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 from jsonschema import Draft202012Validator, ValidationError
 
@@ -103,7 +103,9 @@ def test_the_default_walk_can_fail():
 
 _TEXT = st.text(st.characters(exclude_characters="\x00", codec="utf-8"), max_size=20)
 _NONBLANK = _TEXT.filter(lambda s: s.strip() != "")
-_TAG = st.sampled_from(["python3", "R", "cuda", "cuda-8gb", "cuda-24gb"]) | _NONBLANK
+# host and needs are exact-match identifiers: non-blank AND not padded.
+_TRIMMED = _TEXT.filter(lambda s: s != "" and s == s.strip())
+_TAG = st.sampled_from(["python3", "R", "cuda", "cuda-8gb", "cuda-24gb"]) | _TRIMMED
 
 
 def _int_in(node: dict) -> st.SearchStrategy[int | None]:
@@ -141,7 +143,7 @@ _SUBMIT_ARGS = st.fixed_dictionaries(
     optional={
         "needs": st.lists(_TAG, max_size=4),
         "gpu": st.booleans(),
-        "host": _NONBLANK,
+        "host": _TRIMMED,
         "wait": st.booleans(),
         "wait_timeout_s": st.integers(0, 10**6),
         "dry_run": st.booleans(),
@@ -209,13 +211,21 @@ _WS_HEAVY = st.text(
 
 
 @settings(max_examples=300)
+@example("laptop\n")
+@example(" laptop")
+@example("my laptop")
 @given(_WS_HEAVY | st.text(max_size=6))
-def test_command_host_and_needs_are_accepted_iff_not_blank(s):
-    blank = s.strip() == ""  # str.strip and re's \s share the str.isspace table
+def test_command_is_accepted_iff_not_blank_and_host_and_needs_iff_trimmed(s):
+    # str.strip and re's \s share the str.isspace table.
+    blank = s.strip() == ""
+    # A shell ignores whitespace around a command, so only a blank one is refused.
     assert SUBMIT.is_valid({**BASE, "command": s}) is not blank
-    assert SUBMIT.is_valid({**BASE, "host": s}) is not blank
-    assert SUBMIT.is_valid({**BASE, "needs": ["python3", s]}) is not blank
-    if blank:
+    # host and needs are matched by exact equality against worker values that
+    # are never padded, so a padded one is refused as well as a blank one.
+    trimmed = not blank and s == s.strip()
+    assert SUBMIT.is_valid({**BASE, "host": s}) is trimmed
+    assert SUBMIT.is_valid({**BASE, "needs": ["python3", s]}) is trimmed
+    if not trimmed:
         with pytest.raises(InvalidArguments):
             _validate_arguments("jobd_submit", {**BASE, "host": s})
 

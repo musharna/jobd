@@ -48,6 +48,15 @@ _NOT_IN_EXTRA: dict[str, str] = {
 
 _EXTRA_PROPERTIES, _SUBMIT_DEFS = _extra_properties()
 
+# A value compared by exact equality against a worker's host, alias or tag,
+# which are never blank or padded (the worker strips aliases and
+# JOBD_WORKER_TAGS; a hostname holds no whitespace). A blank or padded one
+# matched no worker, so the job sat QUEUED forever (2026-12-15). The pattern
+# says "starts and ends with a non-whitespace character": `(?![\s\S])` pins
+# the true end of the string because Python's `$`, which the validator runs,
+# also matches before a trailing newline, so "laptop\n" would have passed.
+_TRIMMED = "^\\S(?:[\\s\\S]*\\S)?(?![\\s\\S])"
+
 SUBMIT_INPUT = {
     "type": "object",
     "additionalProperties": False,
@@ -77,9 +86,7 @@ SUBMIT_INPUT = {
         },
         "needs": {
             "type": "array",
-            # A blank tag must equal a worker tag to route, and none is blank:
-            # the job never dispatched (2026-12-15).
-            "items": {"type": "string", "pattern": "\\S"},
+            "items": {"type": "string", "pattern": _TRIMMED},
             "description": "Tool tags (R, python3, cuda). A cuda-Ngb tag picks a card of at least N GB and, with no extra.vram_gb, reserves N GB free, so it never fits a card of exactly N GB.",
         },
         "gpu": {
@@ -93,10 +100,13 @@ SUBMIT_INPUT = {
         },
         "host": {
             "type": "string",
-            # Forwarded verbatim as host_pin; no worker host or alias is blank,
-            # so a blank pin queued a job nothing could take (2026-12-15).
-            "pattern": "\\S",
-            "description": "Host alias pin (laptop, desktop-vm). Omit for no pin.",
+            # Forwarded verbatim as host_pin (and, being != "any", it overrides
+            # the project's default pin).
+            "pattern": _TRIMMED,
+            "description": (
+                "Host alias pin (laptop, desktop-vm), exactly as the worker "
+                "registers it: no surrounding whitespace. Omit for no pin."
+            ),
         },
         "wait": {
             "type": "boolean",
