@@ -8,7 +8,8 @@ Three defects, each pinned by a test seen to fail on the code before its fix:
    is a hostname that resolves wherever its DNS says. Either one let
    `JOBD_ALLOW_NO_AUTH=1 JOBD_DISABLE_TAILNET_ACL=1` start an unauthenticated broker with
    no source-IP check on a network interface, the one combination the broker exists to
-   refuse.
+   refuse. A blank `JOBD_HOST` no longer reaches uvicorn at all: `jobd.auth.bind_host`
+   reads it as the loopback default, for the bind and for this check alike.
 2. Both walls decided the exemption on `request.url.path`, which Starlette rebuilds by
    pasting the percent-DECODED path into a URL string and re-parsing it, so a `%3F` (`?`)
    or `%23` (`#`) in the path cut it short: `/livez%3Fx` was judged as `/livez` (exempt
@@ -41,6 +42,7 @@ from jobd.auth import (
     _check_token,
     _is_loopback_host,
     assert_auth_configured,
+    bind_host,
     install_tailnet_acl,
     install_token_gate,
     require_token,
@@ -83,7 +85,7 @@ def test_a_host_that_binds_beyond_loopback_is_not_loopback(host):
         assert _is_loopback_host(ok) is True, ok
 
 
-@pytest.mark.parametrize("host", ["", "127.attacker.example"])
+@pytest.mark.parametrize("host", ["0.0.0.0", "127.attacker.example"])  # nosec B104 - refused
 def test_no_auth_and_no_acl_on_such_a_host_refuses_to_start(host, monkeypatch):
     monkeypatch.delenv("JOBD_API_TOKEN", raising=False)
     monkeypatch.setenv("JOBD_ALLOW_NO_AUTH", "1")
@@ -97,20 +99,41 @@ def test_no_auth_and_no_acl_on_such_a_host_refuses_to_start(host, monkeypatch):
     assert_auth_configured()
 
 
-def test_no_auth_on_an_empty_host_warns(monkeypatch, caplog):
+@pytest.mark.parametrize("blank", ["", "   ", "\t\n"])
+def test_a_blank_host_is_judged_as_the_loopback_the_broker_binds(blank, monkeypatch):
+    """A blank JOBD_HOST is never handed to uvicorn: `jobd.main.run` binds the
+    loopback default instead (`bind_host`). The check judges that same address, so it
+    lets the no-auth, no-ACL combination start on it, and the bind is loopback."""
+    monkeypatch.delenv("JOBD_API_TOKEN", raising=False)
+    monkeypatch.setenv("JOBD_ALLOW_NO_AUTH", "1")
+    monkeypatch.setenv("JOBD_DISABLE_TAILNET_ACL", "1")
+    monkeypatch.setenv("JOBD_HOST", blank)
+    assert bind_host() == "127.0.0.1"
+    assert _is_loopback_host(bind_host()) is True
+    assert_auth_configured()
+
+    # Negative control: a host that does bind every interface is still refused.
+    monkeypatch.setenv("JOBD_HOST", "0.0.0.0")  # nosec B104 - asserted refused, never bound
+    with pytest.raises(RuntimeError, match="UNAUTHENTICATED broker"):
+        assert_auth_configured()
+
+
+def test_no_auth_on_an_every_interface_host_warns(monkeypatch, caplog):
     monkeypatch.delenv("JOBD_API_TOKEN", raising=False)
     monkeypatch.delenv("JOBD_DISABLE_TAILNET_ACL", raising=False)
     monkeypatch.setenv("JOBD_ALLOW_NO_AUTH", "1")
-    monkeypatch.setenv("JOBD_HOST", "")
+    monkeypatch.setenv("JOBD_HOST", "0.0.0.0")  # nosec B104 - only judged, never bound
     with caplog.at_level("WARNING", logger="jobd.auth"):
         assert_auth_configured()
     assert any("UNAUTHENTICATED" in r.getMessage() for r in caplog.records), caplog.records
 
-    caplog.clear()
-    monkeypatch.setenv("JOBD_HOST", "localhost")
-    with caplog.at_level("WARNING", logger="jobd.auth"):
-        assert_auth_configured()
-    assert not caplog.records
+    # Positive controls: loopback, and a blank host (bound as loopback), stay quiet.
+    for quiet in ("localhost", ""):
+        caplog.clear()
+        monkeypatch.setenv("JOBD_HOST", quiet)
+        with caplog.at_level("WARNING", logger="jobd.auth"):
+            assert_auth_configured()
+        assert not caplog.records, quiet
 
 
 @contextlib.asynccontextmanager

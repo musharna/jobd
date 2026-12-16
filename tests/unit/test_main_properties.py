@@ -70,6 +70,7 @@ def test_the_bound_host_is_never_blank_and_auth_agrees_on_it(raw):
     mp = _with_env("JOBD_HOST", raw)
     try:
         host = main_mod._bind_host()
+        seen_by_auth = auth.bind_host()
     finally:
         mp.undo()
 
@@ -79,9 +80,9 @@ def test_the_bound_host_is_never_blank_and_auth_agrees_on_it(raw):
         assert host == "127.0.0.1"
     else:
         assert host == raw.strip()
-    # The check that decides whether an unauthenticated broker may start reads
-    # the raw variable; what it decided must hold for what is really bound.
-    seen_by_auth = "127.0.0.1" if raw is None else raw
+    # The check that decides whether an unauthenticated broker may start judges
+    # exactly the address that is bound, so its decision holds for the bind.
+    assert seen_by_auth == host
     assert auth._is_loopback_host(seen_by_auth) == auth._is_loopback_host(host)
 
 

@@ -255,9 +255,26 @@ def _is_loopback_host(host: str) -> bool:
         return False
 
 
+DEFAULT_HOST = "127.0.0.1"
+
+
+def bind_host() -> str:
+    """JOBD_HOST as the broker binds it: stripped, and loopback when unset or blank.
+
+    The one reading of JOBD_HOST, shared by `assert_auth_configured` and
+    `jobd.main.run`, so the address the check judges is the address uvicorn is
+    given. A blank value never reaches uvicorn (asyncio would bind `""` on every
+    interface); it is the default, as an unset one is.
+    """
+    return os.environ.get("JOBD_HOST", "").strip() or DEFAULT_HOST
+
+
 def assert_auth_configured() -> None:
-    """Raise RuntimeError at startup if neither JOBD_API_TOKEN nor JOBD_ALLOW_NO_AUTH=1 is set."""
-    host = os.environ.get("JOBD_HOST", "127.0.0.1")
+    """Raise RuntimeError at startup if neither JOBD_API_TOKEN nor JOBD_ALLOW_NO_AUTH=1 is set.
+
+    The host judged is `bind_host()`, the one the broker will listen on.
+    """
+    host = bind_host()
     if os.environ.get("JOBD_ALLOW_NO_AUTH", "") == "1":
         if not _is_loopback_host(host):
             if _acl_disabled():

@@ -11,12 +11,11 @@ from sqlalchemy.engine import make_url
 
 from jobd import __version__
 from jobd.app import build_app
-from jobd.auth import assert_auth_configured
+from jobd.auth import assert_auth_configured, bind_host
 from jobd.envnum import env_number
 
 _SQLITE_PREFIX = "sqlite:///"
 _DEFAULT_CONFIG_DIR = "/app/config"
-_DEFAULT_HOST = "127.0.0.1"
 _DEFAULT_PORT = 8765
 
 
@@ -109,11 +108,10 @@ def _bind_host() -> str:
     """JOBD_HOST, or loopback when it is unset or blank.
 
     A blank value must not reach uvicorn: asyncio binds `""` on every
-    interface, while `assert_auth_configured` reads a blank JOBD_HOST as
-    loopback, so an unauthenticated, ACL-less broker would have started on
-    0.0.0.0 past the check that exists to refuse it.
+    interface. Read by `jobd.auth.bind_host`, the same function
+    `assert_auth_configured` judges, so the check and the bind cannot disagree.
     """
-    return os.environ.get("JOBD_HOST", "").strip() or _DEFAULT_HOST
+    return bind_host()
 
 
 def _bind_port() -> int:
