@@ -691,7 +691,11 @@ def test_mcp_preempt_and_worker_delete_refusals_map_to_conflict(rig, mcp):
     assert out["error"] == {
         "kind": "conflict",
         "message": "job 1 is not preemptible (submit with --preemptible or set project default)",
-        "hint": "State conflict — the job may already be terminal.",
+        # The specific hint (mcp/errors.py): the job is running, not terminal, and
+        # no retry of the preempt can succeed.
+        "hint": "The job was submitted without preemptible=true, so it cannot be preempted; "
+        "retrying will not fix it. Stop it with jobd_cancel instead, and pass "
+        "preemptible=true on future submits that should yield.",
     }
     assert rig.http.get("/jobs/1/signal").json() == {"signal": None}
     # Positive control: the preemptible one is signalled.
