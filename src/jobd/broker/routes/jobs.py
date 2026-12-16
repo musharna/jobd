@@ -179,6 +179,17 @@ def build_router(deps: BrokerDeps) -> APIRouter:
         # session read here and the file append below — runs in a thread: on
         # the loop, a pool checkout, a busy SQLite or a slow disk stalled every
         # request the process was serving, once per chunk per worker.
+        #
+        # The claim is checked twice: here, so a stale or unknown job's body is
+        # never read; and again in the same thread call as the write, because
+        # the body read and the hop to the write are scheduling points where
+        # the job can be reclaimed and re-dispatched. Writing on the first
+        # check alone appended the old run's chunk after the new run's bytes
+        # (review of #301). What is left between that second read and the write
+        # is no await and no executor queue, only the read's own commit-to-write
+        # instant; closing it would mean holding the database's write lock
+        # across a file write, which on SQLite stalls every writer in the
+        # broker behind the disk.
         def _check_owner() -> None:
             with SessionLocal() as session:
                 job = session.get(Job, job_id)
@@ -225,6 +236,7 @@ def build_router(deps: BrokerDeps) -> APIRouter:
         # drop in the body rather than raising, so the worker does not retry a
         # write that cannot succeed and the loss is visible, not silent.
         def _append() -> None:
+            _check_owner()  # the claim as it is now, not as it was before the read
             with log_file.open("ab") as f:
                 f.write(body)
 

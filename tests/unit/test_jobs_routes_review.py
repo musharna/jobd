@@ -338,6 +338,54 @@ def test_log_append_refusals(client_logs):
     assert (logs_dir / f"{job_id}.log").read_bytes() == b"ok"
 
 
+def test_log_chunk_whose_claim_is_reclaimed_after_its_check_is_not_appended(
+    client_logs, monkeypatch
+):
+    """Review of #301: w1's ownership check passes; then, before its append, the
+    job is reclaimed and re-dispatched to w2 and w2's first chunk lands. w1's
+    chunk must not be written after it: the write itself has to be decided on
+    the claim as it is when the bytes go to disk, not as it was before the body
+    was read."""
+    client, logs_dir = client_logs
+    _hb(client, "w1")
+    job_id = _submit(client)
+    assert _claim(client, "w1")["id"] == job_id
+    log_file = logs_dir / f"{job_id}.log"
+    real = jobs_routes_mod._reject_stale_worker
+    calls: list[str | None] = []
+
+    def reclaimed_after_the_check(job_worker, reporting, *a, **kw):
+        real(job_worker, reporting, *a, **kw)  # w1 is the owner: passes
+        calls.append(reporting)
+        if len(calls) == 1:
+            _db_update(client, job_id, worker="w2", dispatch_seq=2)
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            with log_file.open("ab") as f:
+                f.write(b"w2-run\n")
+
+    monkeypatch.setattr(jobs_routes_mod, "_reject_stale_worker", reclaimed_after_the_check)
+    r = client.post(
+        f"/jobs/{job_id}/log",
+        content=b"w1-stale\n",
+        headers={"X-Jobd-Worker": "w1", "X-Jobd-Dispatch": "1"},
+    )
+
+    assert r.status_code == 409, r.text
+    assert "w2" in r.json()["detail"]
+    assert log_file.read_bytes() == b"w2-run\n"
+
+    # Positive control: with no reclaim in between, the new owner's chunk lands
+    # after its own earlier bytes.
+    monkeypatch.setattr(jobs_routes_mod, "_reject_stale_worker", real)
+    r = client.post(
+        f"/jobs/{job_id}/log",
+        content=b"w2-more\n",
+        headers={"X-Jobd-Worker": "w2", "X-Jobd-Dispatch": "2"},
+    )
+    assert r.json() == {"bytes": 8}, r.text
+    assert log_file.read_bytes() == b"w2-run\nw2-more\n"
+
+
 # ---------------------------------------------------------------------------
 # /output and /wait against the log-retention prune
 # ---------------------------------------------------------------------------
