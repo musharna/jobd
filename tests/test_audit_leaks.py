@@ -285,14 +285,24 @@ def test_adopt_watch_closes_its_pidfd_on_exit_refusal_and_crash(sleeper):
         assert refused.value.reason == adopt.REFUSE_MISMATCH
         assert _pidfd_count() == baseline
 
-        # 3. The signal poll itself raises mid-watch.
+        # 3. The signal poll itself raises mid-watch. An ordinary error is logged
+        #    and the poll asked again: the watch outlives it, pidfd held (see
+        #    adopt.watch). A crash that does escape the loop still closes the pidfd.
         class _PollBroke(RuntimeError):
             pass
 
-        def _broken():
-            raise _PollBroke("broker reply unreadable")
+        class _Crash(BaseException):
+            """Not an Exception: a poll failure the watch does not absorb."""
 
-        with pytest.raises(_PollBroke):
+        polls: list[int] = []
+
+        def _broken():
+            polls.append(_pidfd_count())
+            if len(polls) < 3:
+                raise _PollBroke("broker reply unreadable")
+            raise _Crash("worker torn down mid-poll")
+
+        with pytest.raises(_Crash):
             adopt.watch(
                 other.pid,
                 ost.start_ticks,
@@ -301,6 +311,8 @@ def test_adopt_watch_closes_its_pidfd_on_exit_refusal_and_crash(sleeper):
                 grace_s=30.0,
                 interval_s=0.01,
             )
+        # Watched on past both failed polls, holding its one pidfd throughout.
+        assert polls == [baseline + 1] * 3
         assert _pidfd_count() == baseline
         assert other.poll() is None  # a crashed watch never signals the process
     finally:
