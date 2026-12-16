@@ -228,13 +228,15 @@ _START_TICKS = 123456
 
 
 def _fake_proc_entry(root: Path, pid: int, *, cmdline: bytes | None, cwd: Path | None) -> None:
-    """`/proc/<pid>` as procident reads it: `stat` always, the rest optional."""
+    """`/proc/<pid>` as procident reads it: `stat` and `status` always, the rest optional."""
     d = root / str(pid)
     d.mkdir(parents=True)
     # Field 3 (state) is the first after the last ')'; field 22 (start time) is
     # the 20th, index 19.
     tail = ["S"] + ["0"] * 18 + [str(_START_TICKS)] + ["0"] * 10
     (d / "stat").write_text(f"{pid} (train (x)) " + " ".join(tail) + "\n")
+    # read_identity tells a process from a thread by its Tgid; a process leads its own group.
+    (d / "status").write_text(f"Name:\ttrain (x)\nTgid:\t{pid}\nPid:\t{pid}\n")
     if cmdline is not None:
         (d / "cmdline").write_bytes(cmdline)
     if cwd is not None:
@@ -242,11 +244,6 @@ def _fake_proc_entry(root: Path, pid: int, *, cmdline: bytes | None, cwd: Path |
 
 
 @pytest.mark.skipif(not _LINUX, reason="adoption reads Linux /proc")
-@pytest.mark.xfail(
-    strict=True,
-    raises=FileNotFoundError,
-    reason="job adopt: a pid that exits after its stat is read raises FileNotFoundError, a traceback",
-)
 @respx.mock
 def test_job_adopt_of_a_process_that_exits_mid_read_says_so(tmp_path, monkeypatch, capsys):
     """`read_identity` reads `/proc/<pid>/stat`, then `cmdline`, then `cwd`.
