@@ -191,9 +191,11 @@ def test_heartbeat_survives_a_delete_racing_its_update(app, tmp_path):
     and the returning worker stayed unregistered until its next beat.
 
     The heartbeat is held before its UPDATE of the workers table while another
-    connection, refusing to wait, tries to delete the row. Either the delete
-    is locked out (the heartbeat already holds the write lock) or it lands and
-    the heartbeat must still answer and leave the row with its report."""
+    connection, refusing to wait, tries to delete the row. The heartbeat's
+    register INSERT already holds the write lock, so the delete is locked out
+    and runs only after the heartbeat commits. (On the old code the delete
+    lands in the gap and the heartbeat raises StaleDataError out of
+    `_run_paused`.)"""
     client = TestClient(app)
     assert client.post("/heartbeat", json=_hb("flappy")).status_code == 200
     _set_state(app, "flappy", "offline")
@@ -217,18 +219,52 @@ def test_heartbeat_survives_a_delete_racing_its_update(app, tmp_path):
         lambda: client.post("/heartbeat", json=_hb("flappy", idle_cpus=7)),
         operator_deletes_it,
     )
-    assert gap in (["locked out"], ["deleted 1"])
+    assert gap == ["locked out"]
     assert r.status_code == 200, r.text
     w = _worker(app, "flappy")
     assert w is not None and w.state == "online" and w.idle_cpus == 7
-    # Registered once, unless the delete really did remove the row first.
-    assert _registered(tmp_path, "flappy") == (2 if gap == ["deleted 1"] else 1)
+    assert _registered(tmp_path, "flappy") == 1
     # Positive control: the delete is ordered, not refused. Once this heartbeat
     # has committed, the same delete of the (again offline) worker goes through.
     _set_state(app, "flappy", "offline")
     operator_deletes_it()
     assert gap[-1] == "deleted 1"
     assert _worker(app, "flappy") is None
+
+
+def test_heartbeat_whose_report_update_matches_no_row_fails_loud(app):
+    """The report UPDATE is keyed on the host and assumed to match the row the
+    register INSERT just made or found. If it matches none (the row went
+    between the two statements, which SQLite's write lock prevents but nothing
+    else enforces), the heartbeat must not answer 200 with nothing stored:
+    it raises, and the transaction, the vanished row included, rolls back.
+
+    The row is removed on the heartbeat's own connection, inside its
+    transaction, just before the UPDATE: the state a broken lock would leave,
+    reached without one."""
+    client = TestClient(app)
+    assert client.post("/heartbeat", json=_hb("vanish", idle_cpus=1)).status_code == 200
+    fired: list[bool] = []
+
+    def drop_row_first(conn, cursor, statement, parameters, context, executemany):
+        if not fired and _sql_is("UPDATE", "workers")(statement):
+            fired.append(True)
+            cursor.connection.execute("DELETE FROM workers WHERE host = ?", ("vanish",))
+
+    event.listen(app.state.engine, "before_cursor_execute", drop_row_first)
+    try:
+        with pytest.raises(RuntimeError, match="matched 0 rows"):
+            client.post("/heartbeat", json=_hb("vanish", idle_cpus=7))
+    finally:
+        event.remove(app.state.engine, "before_cursor_execute", drop_row_first)
+    assert fired == [True]
+    # Nothing of the failed heartbeat was committed: the row is back as it was.
+    w = _worker(app, "vanish")
+    assert w is not None and w.idle_cpus == 1
+    # Positive control: the same heartbeat with the row left alone is stored.
+    assert client.post("/heartbeat", json=_hb("vanish", idle_cpus=7)).status_code == 200
+    w = _worker(app, "vanish")
+    assert w is not None and w.idle_cpus == 7
 
 
 def test_heartbeat_updates_an_existing_row_without_re_registering(app, tmp_path):

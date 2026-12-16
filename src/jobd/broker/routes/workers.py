@@ -152,9 +152,20 @@ def build_router(deps: BrokerDeps) -> APIRouter:
                     )
                 ).rowcount
             )
-            session.execute(
+            matched = session.execute(
                 Worker.__table__.update().where(Worker.host == hb.host).values(report)  # type: ignore[attr-defined]  # SQLAlchemy: Table.update on __table__
-            )
+            ).rowcount
+            # The lock above is the only thing that makes this exactly one row,
+            # so check it rather than assume it: a Core UPDATE that matches
+            # nothing raises nothing, and this heartbeat would answer 200 with
+            # no worker stored and no worker_registered event. Raising rolls the
+            # whole heartbeat back (a 500, as the ORM's StaleDataError was).
+            if matched != 1:
+                raise RuntimeError(
+                    f"heartbeat for worker {hb.host!r}: the report UPDATE matched "
+                    f"{matched} rows, expected the 1 its register INSERT just "
+                    "made or found under the write lock"
+                )
             orphan_records: list[tuple[int, str]] = []
             cascade_records: list[tuple[int, str, list[tuple[int, str]]]] = []
             requeued: list[int] = []
