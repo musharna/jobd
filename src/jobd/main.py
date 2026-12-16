@@ -1,17 +1,23 @@
-"""Entry point: python -m jobd or `jobd` after install."""
+"""Entry point: `jobd` after install, or `python -m jobd.main`."""
 
 import argparse
 import logging
 import os
 from pathlib import Path
+from urllib.parse import unquote_to_bytes
 
 import uvicorn
+from sqlalchemy.engine import make_url
 
 from jobd import __version__
 from jobd.app import build_app
 from jobd.auth import assert_auth_configured
+from jobd.envnum import env_number
 
 _SQLITE_PREFIX = "sqlite:///"
+_DEFAULT_CONFIG_DIR = "/app/config"
+_DEFAULT_HOST = "127.0.0.1"
+_DEFAULT_PORT = 8765
 
 
 def default_db_url() -> str:
@@ -24,10 +30,22 @@ def default_db_url() -> str:
     create, so `jobd` with no configuration crashed on boot with an opaque
     "unable to open database file". Honour XDG_DATA_HOME so the location is
     predictable and per-user.
+
+    A path with a `?` in it cannot be written as a database URL: SQLAlchemy
+    reads everything from the `?` on as options, so the broker would open a
+    different file. That is refused, naming the path, rather than misread.
     """
     xdg = os.environ.get("XDG_DATA_HOME", "").strip()
     base = Path(xdg) if xdg else Path.home() / ".local" / "share"
-    return f"{_SQLITE_PREFIX}{base / 'jobd' / 'jobd.db'}"
+    path = base / "jobd" / "jobd.db"
+    if "?" in str(path):
+        raise SystemExit(
+            f"jobd: the default database path {path} has a '?' in it, which a database\n"
+            f"  URL cannot carry (everything after it is read as options).\n"
+            f"  Set JOBD_DB_URL to a path without one, e.g.\n"
+            f"    JOBD_DB_URL=sqlite:////var/lib/jobd/jobd.db jobd"
+        )
+    return f"{_SQLITE_PREFIX}{path}"
 
 
 def ensure_sqlite_parent(db_url: str) -> None:
@@ -38,13 +56,11 @@ def ensure_sqlite_parent(db_url: str) -> None:
     permissions, or the driver is at fault. Non-SQLite URLs (Postgres et al.)
     have no local directory and are left alone.
     """
-    if not db_url.startswith(_SQLITE_PREFIX):
-        return
-    raw = db_url[len(_SQLITE_PREFIX) :].split("?", 1)[0]
-    if not raw or raw == ":memory:":
+    path = _sqlite_file(db_url)
+    if path is None:
         return
 
-    parent = Path(raw).parent
+    parent = path.parent
     try:
         parent.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
@@ -53,6 +69,62 @@ def ensure_sqlite_parent(db_url: str) -> None:
             f"  Set JOBD_DB_URL to a writable location, e.g.\n"
             f"    JOBD_DB_URL=sqlite:///$HOME/.local/share/jobd/jobd.db jobd"
         ) from exc
+
+
+def _sqlite_file(db_url: str) -> Path | None:
+    """The file SQLite will open for `db_url`, or None when it opens none.
+
+    The URL is read by SQLAlchemy, as `build_app` reads it, so every SQLite
+    spelling counts (`sqlite+pysqlite:///...` too), and the file name is the one
+    SQLAlchemy's driver hands to SQLite. With `uri=true` that name is a SQLite
+    URI when it starts with `file:`, and the file is its percent-decoded path;
+    otherwise it is a plain file name. None for a URL of another database, an
+    in-memory database (which `build_app` refuses) and a temporary one.
+    """
+    url = make_url(db_url)
+    if url.get_backend_name() != "sqlite":
+        return None
+    if not url.database or url.database == ":memory:" or url.query.get("mode") == "memory":
+        return None
+    (filename,), opts = url.get_dialect()().create_connect_args(url)
+    if not opts.get("uri") or not filename.startswith("file:"):
+        return Path(url.database)
+    # https://sqlite.org/uri.html: an authority, if any, is empty or localhost;
+    # the path runs to the first `?` or `#` and is percent-decoded.
+    rest = filename[len("file:") :]
+    if rest.startswith("//"):
+        authority, slash, rest = rest[2:].partition("/")
+        if authority not in ("", "localhost"):
+            return None  # SQLite refuses it before it opens anything
+        rest = slash + rest
+    for stop in "?#":
+        rest = rest.split(stop, 1)[0]
+    decoded = os.fsdecode(unquote_to_bytes(rest))
+    if not decoded or decoded == ":memory:":
+        return None
+    return Path(decoded)
+
+
+def _bind_host() -> str:
+    """JOBD_HOST, or loopback when it is unset or blank.
+
+    A blank value must not reach uvicorn: asyncio binds `""` on every
+    interface, while `assert_auth_configured` reads a blank JOBD_HOST as
+    loopback, so an unauthenticated, ACL-less broker would have started on
+    0.0.0.0 past the check that exists to refuse it.
+    """
+    return os.environ.get("JOBD_HOST", "").strip() or _DEFAULT_HOST
+
+
+def _bind_port() -> int:
+    """JOBD_PORT as a TCP port, or the default when it is unset or blank."""
+    port = env_number("JOBD_PORT", _DEFAULT_PORT, int)
+    if not 0 <= port <= 65535:
+        raise ValueError(
+            f"JOBD_PORT={os.environ['JOBD_PORT'].strip()!r} is not a TCP port: write one "
+            f"from 1 to 65535, or unset it for the default, {_DEFAULT_PORT}"
+        )
+    return port
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -93,7 +165,13 @@ def run() -> None:
     _parse_args()
     logging.basicConfig(level=logging.INFO)
     assert_auth_configured()
-    config_dir = os.environ.get("JOBD_CONFIG_DIR", "/app/config")
+    # Every variable is read, and refused if it is wrong, before anything is
+    # created on disk or opened.
+    config_dir = os.environ.get("JOBD_CONFIG_DIR", "")
+    if not config_dir.strip():
+        config_dir = _DEFAULT_CONFIG_DIR
+    host = _bind_host()
+    port = _bind_port()
     db_url = os.environ.get("JOBD_DB_URL", "").strip() or default_db_url()
     ensure_sqlite_parent(db_url)
     app = build_app(
@@ -102,7 +180,6 @@ def run() -> None:
         profiles_path=f"{config_dir}/profiles.yaml",
         classifier_path=f"{config_dir}/classifier.yaml",
     )
-    host = os.environ.get("JOBD_HOST", "127.0.0.1")
     # proxy_headers=False, explicitly (audit 2026-07-25 S-3). uvicorn defaults
     # it to True, which lets a request from a trusted peer REWRITE
     # request.client.host out of X-Forwarded-For — and that is the exact value
@@ -118,7 +195,7 @@ def run() -> None:
     uvicorn.run(
         app,
         host=host,
-        port=int(os.environ.get("JOBD_PORT", "8765")),
+        port=port,
         proxy_headers=False,
     )
 
