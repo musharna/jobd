@@ -142,11 +142,12 @@ def build_router(deps: BrokerDeps) -> APIRouter:
                 return False
             # Only a string can be a project name; anything else (a list from a
             # foreign writer or a hand edit) is unhashable, and `in` raised.
-            row_project = row.get("project")
-            if project_names is not None and not (
-                isinstance(row_project, str) and row_project in project_names
-            ):
-                return False
+            # Read only when filtering: an unfiltered read must not index a row
+            # here, before the reader's later checks have seen it.
+            if project_names is not None:
+                row_project = row.get("project")
+                if not (isinstance(row_project, str) and row_project in project_names):
+                    return False
             if event is not None and row.get("event") != event:
                 return False
             if job_id is not None and row.get("job_id") != job_id:
