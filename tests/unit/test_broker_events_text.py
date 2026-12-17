@@ -153,20 +153,43 @@ def test_an_unserializable_payload_is_logged_and_nothing_written(tmp_path, caplo
     assert json.loads(_lines(tmp_path)[0])["payload"] == {"ok": {"1": "v"}}
 
 
-def test_a_posted_lone_surrogate_does_not_break_get_events(client):
-    """Real HTTP: the body is sent as raw JSON text, as a hook would send it."""
-    # EventIngest refuses a surrogate in `event` (a 422) but takes one in
-    # `project` and in payload keys and values.
-    bad = '{"source":"hook","event":"x","project":"p\\ud800","payload":{"k\\udc80":"\\ud800"}}'
-    good = '{"source":"hook","event":"ok","payload":{"k":"fine"}}'
+def test_a_broker_row_with_a_lone_surrogate_is_returned_by_get_events(client, logs_dir):
+    """Real HTTP read of a row the broker itself wrote.
+
+    POST /events now refuses a surrogate at ingest (422, from the route), so
+    what still reaches the writer is the broker's own text: a file name that
+    is not UTF-8 decodes to U+DC80..U+DCFF. GET /events skips a row it cannot
+    send; written by `_emit_event`, the row can be sent, so it is returned.
+    """
+    bad = '{"source":"hook","event":"x","project":"p","payload":{"k\\udc80":"\\ud800"}}'
     hdr = {"content-type": "application/json"}
-    assert client.post("/events", content=bad, headers=hdr).status_code == 204
+    assert client.post("/events", content=bad, headers=hdr).status_code == 422
+
+    _emit_event(
+        logs_dir,
+        "job_log_rotated",
+        source="broker",
+        project="p" + chr(0xDCFF),
+        path=Path("/logs") / ("job-" + chr(0xDCFF) + ".log"),
+        names={"job-" + chr(0xDCFE): 1, "job-" + chr(0xDCFF): 2},
+    )
+    good = '{"source":"hook","event":"ok","payload":{"k":"fine"}}'
     assert client.post("/events", content=good, headers=hdr).status_code == 204
 
     r = client.get("/events")
     assert r.status_code == 200, r.text
     rows = [(e["event"], e["project"], e["payload"]) for e in r.json()]
-    assert rows == [("x", "p�", {"k\\udc80": "�"}), ("ok", None, {"k": "fine"})]
+    assert rows == [
+        (
+            "job_log_rotated",
+            "p�",
+            {
+                "path": "/logs/job-�.log",
+                "names": {"job-\\udcfe": 1, "job-\\udcff": 2},
+            },
+        ),
+        ("ok", None, {"k": "fine"}),
+    ]
 
 
 # ---- property: any payload comes back, as UTF-8, through the real reader ----
