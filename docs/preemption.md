@@ -24,6 +24,11 @@ job preempt <id>                 # request: this specific running job
 job preempt-blockers <queued_id> # find a blocker for this queued job
 ```
 
+`job preempt` refuses (409) a job with a pending cancel: the cancel stands and
+the job ends `cancelled`. `job preempt-blockers` only looks at workers the
+queued job could be dispatched to: not one that refused it for a missing cwd,
+and not one whose advertised mount roots do not cover its cwd.
+
 ## What the worker does
 
 1. Broker sets `signal=preempt` on the running job.
