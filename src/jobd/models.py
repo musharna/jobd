@@ -10,6 +10,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    ValidationInfo,
     field_serializer,
     field_validator,
     model_validator,
@@ -77,6 +78,58 @@ def _refuse_unlaunchable_env(env: dict[str, str]) -> dict[str, str]:
     return env
 
 
+# A JSON body can spell a lone UTF-16 surrogate as an escape ("\ud800"), and the
+# standard library's json.dumps writes one for any str holding it (a file name that
+# is not UTF-8, read through surrogateescape). json.loads hands it back as a str and
+# pydantic's plain `str` passes it on, but it is not Unicode text: it cannot be
+# encoded as UTF-8, so no response, log line or event can carry it. The broker used
+# to store it anyway, and then every listing that met the row answered 500 (GET
+# /jobs, /workers, /events), for every caller, until the row was gone.
+def _refuse_lone_surrogates(value: Any, where: str) -> None:
+    # Iterative, not recursive: an event payload is arbitrary JSON, nested as deep
+    # as json.loads allowed, and a RecursionError here would be a 500.
+    todo: list[tuple[Any, str]] = [(value, where)]
+    while todo:
+        item, at = todo.pop()
+        if isinstance(item, str):
+            try:
+                item.encode("utf-8")
+            except UnicodeEncodeError as exc:
+                # repr() escapes the surrogate, so the message itself is writable.
+                raise ValueError(
+                    f"{at} holds a lone surrogate ({item[exc.start]!r}), which is not "
+                    "Unicode text and cannot be stored or sent back"
+                ) from None
+        elif isinstance(item, dict):
+            for key, val in item.items():
+                todo.append((key, f"{at} key {key!r}"))
+                todo.append((val, f"{at}[{key!r}]"))
+        elif isinstance(item, list | tuple):
+            for i, val in enumerate(item):
+                todo.append((val, f"{at}[{i}]"))
+        elif isinstance(item, BaseModel) and not isinstance(item, _RequestModel):
+            # A shared model a request carries (JobRequires): checked here, by
+            # the request, not by its own class, which also parses every stored
+            # row on the scheduler's and the listings' hot paths.
+            for name, val in item.__dict__.items():
+                todo.append((val, f"{at}.{name}"))
+
+
+class _RequestModel(BaseModel):
+    """Base of the request models whose text the broker stores, routes on or
+    writes back: each field's text, at any depth, must be Unicode. Response models
+    do not inherit it, so a row that is already stored can always be listed, and
+    neither does CompletePayload, whose refusal would lose the job's outcome."""
+
+    @field_validator("*")
+    @classmethod
+    def _unicode_text(cls, v: Any, info: ValidationInfo) -> Any:
+        # Numbers, bools and None hold no text, so they skip the walk.
+        if isinstance(v, str | list | dict | tuple | BaseModel):
+            _refuse_lone_surrogates(v, info.field_name or "value")
+        return v
+
+
 class JobState(StrEnum):
     QUEUED = "queued"
     ASSIGNED = "assigned"
@@ -134,7 +187,7 @@ class JobRequires(BaseModel):
     idempotent: bool = False
 
 
-class SweepAxis(BaseModel):
+class SweepAxis(_RequestModel):
     """One named axis of a parameter sweep: a key and the values it ranges over.
 
     The broker takes the cartesian product of all axes to fan out array members;
@@ -156,7 +209,7 @@ class SweepAxis(BaseModel):
         return _refuse_nul_args(v, "sweep value")
 
 
-class JobSubmit(BaseModel):
+class JobSubmit(_RequestModel):
     cmd: list[str] = Field(..., min_length=1)
     cwd: str
     project: str
@@ -266,15 +319,21 @@ class JobSubmit(BaseModel):
             raise ValueError("'i' is reserved for the member index; use a different sweep key")
         if len(set(keys)) != len(keys):
             raise ValueError("sweep axis keys must be unique")
+        # Every axis has at least one value, so the running product never falls:
+        # once it passes INT64_MAX the whole product has too, and multiplying on
+        # only builds a number Python refuses to print (past 4300 digits str()
+        # raises, and that error, not the cap, became the 422's message).
         total = 1
         for ax in self.sweep:
             total *= len(ax.values)
+            if total > INT64_MAX:
+                raise ValueError(f"sweep expands to more than {INT64_MAX} members; cap is 1000")
         if total > 1000:
             raise ValueError(f"sweep expands to {total} members; cap is 1000")
         return self
 
 
-class CancelRequest(BaseModel):
+class CancelRequest(_RequestModel):
     """Optional body of POST /jobs/{id}/cancel.
 
     `reason` is recorded on the job_cancelled event. The body used to be
@@ -287,7 +346,7 @@ class CancelRequest(BaseModel):
     reason: str | None = Field(default=None, max_length=500)
 
 
-class JobAdopt(BaseModel):
+class JobAdopt(_RequestModel):
     """Body of POST /adopt: register a process that is ALREADY running on `host`
     as a job (docs/adoption.md). Deliberately not a JobSubmit: nothing is
     launched, so none of the launch/queue knobs (env, retries, timeouts,
@@ -434,7 +493,7 @@ class WorkerInfo(BaseModel):
         return _as_utc_iso(v)
 
 
-class WorkerHeartbeat(BaseModel):
+class WorkerHeartbeat(_RequestModel):
     host: str
     free_vram_gb: Finite
     unregistered_vram_gb: Finite
@@ -473,7 +532,7 @@ class WorkerHeartbeat(BaseModel):
     version: str | None = None
 
 
-class NextJobQuery(BaseModel):
+class NextJobQuery(_RequestModel):
     host: str
     free_vram_gb: Finite
     unregistered_vram_gb: Finite
@@ -490,7 +549,7 @@ class NextJobQuery(BaseModel):
     wait_s: Finite = 0.0
 
 
-class AdmissionRefusal(BaseModel):
+class AdmissionRefusal(_RequestModel):
     """Worker-side refusal payload posted to /jobs/{id}/refuse-admission.
 
     Fields mirror `gpu_admission_check` in the worker — `required_gb` is
@@ -627,7 +686,7 @@ KNOWN_EVENTS = frozenset(
 )
 
 
-class EventIngest(BaseModel):
+class EventIngest(_RequestModel):
     source: Literal["worker", "hook", "mcp"]
     # Free-form BY DESIGN (hooks name their own events) but bounded: an
     # unbounded name would land verbatim in events.jsonl rows and error logs.

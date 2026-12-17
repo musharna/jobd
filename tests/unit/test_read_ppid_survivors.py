@@ -35,10 +35,14 @@ PID = 4242
 
 
 class _Stat:
-    """Stands in for `open`: one scripted stat line, or an error, per call."""
+    """Stands in for `open`: one scripted stat line, or an error, per call.
+
+    The line is served as bytes, as the kernel serves it: `_read_ppid` opens
+    the file in binary mode (see `test_read_ppid_non_utf8_comm.py`).
+    """
 
     def __init__(self) -> None:
-        self.text = ""
+        self.text: str | bytes = ""
         self.error: OSError | None = None
         self.opened: list[tuple] = []
 
@@ -46,7 +50,8 @@ class _Stat:
         self.opened.append((args, kwargs))
         if self.error is not None:
             raise self.error
-        return io.StringIO(self.text)
+        raw = self.text if isinstance(self.text, bytes) else self.text.encode()
+        return io.BytesIO(raw)
 
 
 @pytest.fixture
@@ -57,7 +62,7 @@ def stat(monkeypatch) -> _Stat:
     return s
 
 
-def _read(stat: _Stat, text: str) -> int | None:
+def _read(stat: _Stat, text: str | bytes) -> int | None:
     stat.text = text
     return subreaper._read_ppid(PID)
 
@@ -77,6 +82,11 @@ PARSES = [
     ("4242 (x)R 42 0", 42),
     # a trailing newline, as /proc gives it
     ("4242 (x) S 1\n", 1),
+    # a comm that is not UTF-8: half a character at the 15-byte cut, and bytes
+    # that encode nothing with a ")" among them; only what follows the last
+    # ")" is parsed, and it is the kernel's ASCII
+    (b"4242 (aaaaaaaaaaaaaa\xc3) S 66 0\n", 66),
+    (b"4242 (\xff\xfe) 9) S 67 0\n", 67),
 ]
 REFUSES = [
     # only the state after the comm
@@ -101,7 +111,7 @@ def test_a_stat_line_gives_the_ppid_after_the_last_paren(stat, text, ppid):
     got = _read(stat, text)
     assert got == ppid
     assert type(got) is int
-    assert stat.opened == [((f"/proc/{PID}/stat",), {})]
+    assert stat.opened == [((f"/proc/{PID}/stat", "rb"), {})]
 
 
 @pytest.mark.parametrize("text", REFUSES)
@@ -110,7 +120,7 @@ def test_a_stat_line_with_no_ppid_gives_none(stat, text):
     assert _read(stat, "4242 (x) S 77 0") == 77
 
     assert _read(stat, text) is None
-    assert stat.opened == [((f"/proc/{PID}/stat",), {})] * 2
+    assert stat.opened == [((f"/proc/{PID}/stat", "rb"), {})] * 2
 
 
 @pytest.mark.parametrize(
@@ -128,7 +138,7 @@ def test_a_stat_that_cannot_be_opened_gives_none(stat, error):
 
     stat.error = error
     assert subreaper._read_ppid(PID) is None
-    assert stat.opened == [((f"/proc/{PID}/stat",), {})] * 2
+    assert stat.opened == [((f"/proc/{PID}/stat", "rb"), {})] * 2
 
     stat.error = None  # nothing is kept from the failure
     assert _read(stat, "4242 (x) S 78 0") == 78
@@ -138,7 +148,7 @@ def test_each_pid_opens_its_own_stat(stat):
     stat.text = "1 (x) S 5 0"
     assert subreaper._read_ppid(1) == 5
     assert subreaper._read_ppid(31337) == 5
-    assert stat.opened == [(("/proc/1/stat",), {}), (("/proc/31337/stat",), {})]
+    assert stat.opened == [(("/proc/1/stat", "rb"), {}), (("/proc/31337/stat", "rb"), {})]
 
 
 # --- the real kernel ------------------------------------------------------------

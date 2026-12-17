@@ -48,6 +48,15 @@ _NOT_IN_EXTRA: dict[str, str] = {
 
 _EXTRA_PROPERTIES, _SUBMIT_DEFS = _extra_properties()
 
+# A value compared by exact equality against a worker's host, alias or tag,
+# which are never blank or padded (the worker strips aliases and
+# JOBD_WORKER_TAGS; a hostname holds no whitespace). A blank or padded one
+# matched no worker, so the job sat QUEUED forever (2026-12-15). The pattern
+# says "starts and ends with a non-whitespace character": `(?![\s\S])` pins
+# the true end of the string because Python's `$`, which the validator runs,
+# also matches before a trailing newline, so "laptop\n" would have passed.
+_TRIMMED = "^\\S(?:[\\s\\S]*\\S)?(?![\\s\\S])"
+
 SUBMIT_INPUT = {
     "type": "object",
     "additionalProperties": False,
@@ -77,7 +86,7 @@ SUBMIT_INPUT = {
         },
         "needs": {
             "type": "array",
-            "items": {"type": "string"},
+            "items": {"type": "string", "pattern": _TRIMMED},
             "description": "Tool tags (R, python3, cuda). A cuda-Ngb tag picks a card of at least N GB and, with no extra.vram_gb, reserves N GB free, so it never fits a card of exactly N GB.",
         },
         "gpu": {
@@ -89,7 +98,16 @@ SUBMIT_INPUT = {
                 "CLI's --gpu. Forbidding GPU workers (CLI --no-gpu) is not offered here."
             ),
         },
-        "host": {"type": "string", "description": "Host alias pin (laptop, desktop-vm)."},
+        "host": {
+            "type": "string",
+            # Forwarded verbatim as host_pin (and, being != "any", it overrides
+            # the project's default pin).
+            "pattern": _TRIMMED,
+            "description": (
+                "Host alias pin (laptop, desktop-vm), exactly as the worker "
+                "registers it: no surrounding whitespace. Omit for no pin."
+            ),
+        },
         "wait": {
             "type": "boolean",
             "default": False,
@@ -178,6 +196,9 @@ LIST_INPUT = {
         "state": {
             "type": "array",
             "items": {"type": "string", "enum": [s.value for s in JobState]},
+            # jobd_list fetches one page per listed state and concatenates
+            # them, so a repeated state listed each of its jobs twice (2026-12-15).
+            "uniqueItems": True,
             "default": ["queued", "assigned", "running"],
             "description": "States to include — any of: queued, assigned, running, completed, failed, cancelled, preempted, orphaned, scheduling_timeout. Omit for the active set (queued/assigned/running); pass [] for all states.",
         },
