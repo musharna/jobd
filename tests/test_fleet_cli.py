@@ -24,6 +24,7 @@ from typer.testing import CliRunner
 
 from job_cli.cli import app
 from job_cli.fleet import _UPDATE_SERVICE, _UPDATE_TIMER, _WORKER_UNIT
+from tests.wheel_build import build_wheel
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 runner = CliRunner()
@@ -338,13 +339,7 @@ def test_wheel_carries_fleet_assets(tmp_path):
     """Build the real wheel and look inside: a force-include that silently
     drops (renamed script, pyproject typo) would strand `fleet add` on every
     pip-installed CLI while the editable-install fallback kept tests green."""
-    subprocess.run(
-        ["uv", "build", "--wheel", "-o", str(tmp_path)],
-        cwd=_REPO_ROOT,
-        check=True,
-        capture_output=True,
-    )
-    wheel = next(tmp_path.glob("jobd-*.whl"))
+    wheel = build_wheel(tmp_path)
     names = zipfile.ZipFile(wheel).namelist()
     for asset in ("jobd/fleet_assets/install-worker.sh", "jobd/fleet_assets/update-worker.sh"):
         assert asset in names, f"{asset} missing from the wheel — force-include broken"
