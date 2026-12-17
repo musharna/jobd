@@ -20,6 +20,7 @@ GET /gpu-holders endpoint and the `job gpu-holders` CLI.
 from __future__ import annotations
 
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -96,20 +97,37 @@ def _nvidia_dev_nodes() -> list[str]:
 # message naming /proc/<pid>/fd/<n>) is not a PID, and the /proc check below
 # cannot say so: a low PID such as 11 is normally a kernel thread, which always
 # exists.
+#
+# For a named file that is a mount point (a device node bound into a container is
+# one) psmisc writes the word `kernel` in place of a PID: on stdout, beside the
+# PIDs and with no space around it (`   771kernelkernel   772`), and in the PID
+# cell of a `mount` row when the streams are merged. On stdout it is skipped as a
+# word and the PIDs around it read; the merged row holds no PID and matches
+# nothing. Each alternative in the stdout pattern is one character or starts with
+# a letter no other one starts with, so a line that fails is not backtracked over.
 _FUSER_PID_RE = re.compile(
     r"\s*(?:\S+:\s+)?[^\s:]+\s+(\d+)\s+[A-Za-z.]{5}(?:\s|$)"  # a row's PID cell
-    r"|\s*(\d+(?:\s+\d+)*)\s*$"  # a line of nothing but PIDs
+    r"|((?:\d|\s|kernel)+)$"  # a line of nothing but PIDs and `kernel`
 )
+_DIGITS_RE = re.compile(r"\d+")
+
+
+def _proc_mounted() -> bool:
+    """True where /proc can say whether a PID exists (Linux)."""
+    return os.path.isdir("/proc/self")
 
 
 def _fuser_nvidia_pids() -> set[int]:
     """Return PIDs holding any /dev/nvidia* device, per `fuser -v`.
 
-    Only a number in fuser's PID column is a PID (see `_FUSER_PID_RE`).
+    Only a number in fuser's PID column is a PID (see `_FUSER_PID_RE`), and
+    only one that is still a process when /proc is read.
 
     Defensive: returns empty set if no devices exist, fuser is missing,
     fuser fails, or the output isn't parseable. The empty case isn't an
-    error — it's the WSL/CPU-only path.
+    error — it's the WSL/CPU-only path. A byte that is not UTF-8 (a user or
+    file name fuser prints as it is) is read as U+FFFD, so it costs nothing
+    but itself: the PIDs are ASCII digits.
     """
     nodes = _nvidia_dev_nodes()
     if not nodes:
@@ -125,6 +143,7 @@ def _fuser_nvidia_pids() -> set[int]:
             ["fuser", "-v", *nodes],
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=5,
         )
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -138,7 +157,7 @@ def _fuser_nvidia_pids() -> set[int]:
         m = _FUSER_PID_RE.match(line)
         if m is None:
             continue
-        for tok in (m.group(1) or m.group(2)).split():
+        for tok in _DIGITS_RE.findall(m.group(1) or m.group(2)):
             try:
                 v = int(tok)
             except ValueError:
@@ -148,8 +167,11 @@ def _fuser_nvidia_pids() -> set[int]:
                 pids.add(v)
     # Second-pass filter: keep a PID only while it exists in /proc (a holder can
     # exit between fuser's scan and now). On hosts without /proc (non-Linux test
-    # environments) we fall back to the raw set so synthetic-output tests still
-    # pass.
+    # environments) there is nothing to ask, so the raw set comes back. Whether to
+    # filter is decided by /proc being there, not by some PID passing: when every
+    # holder has exited, nothing holds the GPU.
+    if not _proc_mounted():
+        return pids
     real = set()
     for p in pids:
         try:
@@ -158,7 +180,7 @@ def _fuser_nvidia_pids() -> set[int]:
             real.add(p)
         except OSError:
             continue
-    return real if real else pids
+    return real
 
 
 def probe_gpu_holders(known_pids: set[int] | None = None) -> list[GpuHolder]:

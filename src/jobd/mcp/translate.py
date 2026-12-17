@@ -14,7 +14,7 @@ Schema source of truth: `src/jobd/models.py` (`JobInfo`, `WorkerInfo`,
 from __future__ import annotations
 
 from collections import Counter
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from jobd.models import JobRequires, JobSubmit
@@ -77,9 +77,14 @@ def _parse_iso(ts: object) -> datetime | None:
     # (any character separates date from time), and xlate_job_info then raised
     # TypeError subtracting it from an aware finished_at.
     try:
-        return datetime.fromisoformat(ts)
+        dt = datetime.fromisoformat(ts)
     except ValueError:
         return None
+    # A timestamp with no offset is UTC, as the broker's own serializer
+    # (models._as_utc_iso) and tools._finished read it. Left naive, it raised
+    # TypeError in xlate_job_info beside an aware partner, and one such row
+    # failed a whole jobd_list page.
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
 
 
 def xlate_job_info(broker: dict) -> dict:

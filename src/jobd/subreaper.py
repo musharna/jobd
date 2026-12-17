@@ -118,16 +118,21 @@ def _read_ppid(pid: int) -> int | None:
     skip it entirely before splitting on whitespace. Returns None on
     any read/parse failure (the PID likely exited between listdir and
     open — racy but harmless).
+
+    Read as bytes, never decoded: comm is any bytes the process was named
+    with, cut at 15 without regard to characters, so it need not be UTF-8.
+    A text read raised UnicodeDecodeError, and since the sweep reads every
+    process's stat, one such name anywhere on the host ended every sweep.
     """
     try:
-        with open(f"/proc/{pid}/stat") as fh:
+        with open(f"/proc/{pid}/stat", "rb") as fh:
             raw = fh.read()
     except OSError:
         return None
     try:
         # comm is the only field that may contain whitespace; it's
         # parenthesized. Slice from the last ')' to skip it.
-        rparen = raw.rfind(")")
+        rparen = raw.rfind(b")")
         if rparen < 0:
             return None
         rest = raw[rparen + 1 :].split()

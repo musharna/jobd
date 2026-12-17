@@ -153,7 +153,8 @@ def test_is_loopback_host():
     assert _is_loopback_host("127.0.0.1")
     assert _is_loopback_host("localhost")
     assert _is_loopback_host("::1")
-    assert _is_loopback_host("")
+    # "" binds every interface (asyncio reads it as "all"): not loopback.
+    assert not _is_loopback_host("")
     assert not _is_loopback_host("100.64.0.5")
     assert not _is_loopback_host("0.0.0.0")
     assert not _is_loopback_host("192.168.1.10")
