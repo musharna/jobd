@@ -11,7 +11,10 @@ exiting.
 
 The sweeper auto-preempts a running job when:
 
-1. Some other queued job has been queued for more than 5 minutes,
+1. Some other queued job has been queued for more than 5 minutes and could
+   be dispatched now: its `depends_on` parents are done (as its policy needs)
+   and any retry delay has passed. A job still waiting on its parent never
+   preempts anything, its own parent included,
 2. The running job is `preemptible: true` (per `--preemptible` or per-
    project default in `projects.yaml`),
 3. Its priority is strictly less than the queued job's, and
