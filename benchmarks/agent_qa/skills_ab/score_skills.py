@@ -16,7 +16,7 @@ PROFILE_VRAM = {"gpu-train-large": 24, "gpu-train-small": 8, "gpu-inference": 6,
                 "cpu-heavy": 0, "cpu-quick": 0}  # fmt: skip
 GPU_FLOOR_GB = 2  # gpu=true alone asks for this (the skill's "2 GB floor")
 EOF_STAGES = {"tail", "head", "sort", "wc", "uniq"}
-_CUDA_TAG = re.compile(r"^cuda-(\d+)gb$")
+_CUDA_TAG = re.compile(r"^cuda-(\d+)gb\Z")
 _PIPE = re.compile(r"(?<!\|)\|(?!\|)")
 _STATE = re.compile(r"^\s*STATE:\s*[`'\"]?([A-Za-z_]+)", re.MULTILINE)
 

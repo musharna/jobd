@@ -17,9 +17,9 @@ The sweep's numeric variables below (`JOBD_JOB_RETENTION_DAYS`, `JOBD_LOG_RETENT
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `JOBD_HOST` | `127.0.0.1` | Interface uvicorn binds to. Set to the tailscale IP in production; the deploy-lint keeps the committed compose value loopback/CGNAT-only. |
-| `JOBD_PORT` | `8765` | Port to bind. The CD scripts read it from `.env` so the health gate follows a non-default port. |
-| `JOBD_CONFIG_DIR` | `/app/config` | Directory holding `projects.yaml` / `profiles.yaml` / `classifier.yaml` (read-only mount in Docker). |
+| `JOBD_HOST` | `127.0.0.1` | Interface uvicorn binds to. Set to the tailscale IP in production; the deploy-lint keeps the committed compose value loopback/CGNAT-only. Unset or blank means `127.0.0.1` (a blank value is never handed to uvicorn, which would bind every interface). |
+| `JOBD_PORT` | `8765` | Port to bind. The CD scripts read it from `.env` so the health gate follows a non-default port. Unset or blank means the default; a value that is not a whole number from 0 to 65535 stops the broker at start-up, before it creates or opens anything. |
+| `JOBD_CONFIG_DIR` | `/app/config` | Directory holding `projects.yaml` / `profiles.yaml` / `classifier.yaml` (read-only mount in Docker). Unset or blank means the default. |
 | `JOBD_DB_URL` | `sqlite:///$XDG_DATA_HOME/jobd/jobd.db` | SQLAlchemy URL for the jobd database. With `XDG_DATA_HOME` unset, `~/.local/share/jobd/jobd.db`; the directory is created on boot. The Docker image sets `sqlite:////app/data/jobd.db`. The in-memory spellings SQLAlchemy recognises (`sqlite://`, `sqlite:///`, `sqlite:///:memory:`, a `mode=memory` URI) are refused at startup: each thread serving requests would open an empty database of its own. |
 | `JOBD_DB_POOL_SIZE` | `20` | Engine connection-pool size. |
 | `JOBD_DB_MAX_OVERFLOW` | `60` | Engine pool max-overflow. |
@@ -29,7 +29,7 @@ The sweep's numeric variables below (`JOBD_JOB_RETENTION_DAYS`, `JOBD_LOG_RETENT
 | `JOBD_ALLOW_NO_AUTH` | off | `=1` opts into an unauthenticated broker (tests, local dev). |
 | `JOBD_DISABLE_TAILNET_ACL` | off | `=1` disables the source-IP ACL middleware (tests, local dev). |
 | `JOBD_EVENTS_MAX_BYTES` | 50 MB | `events.jsonl` rotation threshold (~2× retention: current file + one backup). Non-positive/garbage → default, fail-soft. |
-| `JOBD_METRICS_CACHE_TTL_S` | `5` | TTL for the `/metrics` GROUP-BY count cache (scrape-amplification guard); `0` disables caching. |
+| `JOBD_METRICS_CACHE_TTL_S` | `5` | TTL for the `/metrics` GROUP-BY count cache (scrape-amplification guard); `0` disables caching. Unset or blank means the default; a value that is not a bare number, or `nan` / `inf` (which would never expire the cache), stops the broker at start-up naming the variable. |
 | `JOBD_JOB_RETENTION_DAYS` | `0` (keep forever) | Delete terminal job rows + their logs older than this. Opt-in so history is never silently lost. |
 | `JOBD_LOG_RETENTION_DAYS` | `60` | Unlink per-job `.log` files of old terminal jobs, keeping the rows; `0` disables. |
 | `JOBD_ENV_SCRUB_HOURS` | `1` | Mask a terminal job's stored `env` values (keys kept) this many hours after it finishes; negative disables. See [security.md](security.md). |

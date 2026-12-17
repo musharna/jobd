@@ -23,7 +23,7 @@ from pathlib import Path
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _CATALOG = _REPO_ROOT / "docs" / "configuration.md"
 
-_NAME_RE = re.compile(r"^JOBD_[A-Z0-9_]+$")
+_NAME_RE = re.compile(r"^JOBD_[A-Z0-9_]+\Z")
 
 
 def _literals_under(root: Path) -> set[str]:

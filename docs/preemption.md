@@ -11,7 +11,10 @@ exiting.
 
 The sweeper auto-preempts a running job when:
 
-1. Some other queued job has been queued for more than 5 minutes,
+1. Some other queued job has been queued for more than 5 minutes and could
+   be dispatched now: its `depends_on` parents are done (as its policy needs)
+   and any retry delay has passed. A job still waiting on its parent never
+   preempts anything, its own parent included,
 2. The running job is `preemptible: true` (per `--preemptible` or per-
    project default in `projects.yaml`),
 3. Its priority is strictly less than the queued job's, and
@@ -23,6 +26,11 @@ An operator can also force preemption manually:
 job preempt <id>                 # request: this specific running job
 job preempt-blockers <queued_id> # find a blocker for this queued job
 ```
+
+`job preempt` refuses (409) a job with a pending cancel: the cancel stands and
+the job ends `cancelled`. `job preempt-blockers` only looks at workers the
+queued job could be dispatched to: not one that refused it for a missing cwd,
+and not one whose advertised mount roots do not cover its cwd.
 
 ## What the worker does
 
@@ -70,6 +78,9 @@ The helper:
 - On exception: prints the error to stderr and exits 1 — the sentinel
   is **not** printed, so the broker won't fire the
   `checkpoint_complete` event.
+- A second SIGTERM while your function runs (a launcher such as torchrun
+  forwarding the one the worker sent) is ignored: the checkpoint runs once,
+  and the remaining seconds count from the first SIGTERM.
 
 `jobd.client.time_remaining()` returns the live remaining seconds and
 is also callable from anywhere inside the handler chain if you need it.
