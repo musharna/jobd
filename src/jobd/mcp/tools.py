@@ -366,30 +366,34 @@ _LIST_READ_ROUNDS = 3
 
 def _read_states(
     client: JobdClient, states: list[str], project: str | None, limit: int
-) -> tuple[dict[Any, dict], dict[str, int], int, set[str]]:
+) -> tuple[dict[Any, dict], dict[str, int], int, dict[str, int | None]]:
     """One round of bounded reads, one per state -> (rows by id, counts,
-    matched, whole).
+    matched, floor).
 
     A job read under two states is one row, the later read's, and `matched`
-    (how many distinct jobs the filter covers) counts it once. `whole` names
-    the states whose page held every job in that state.
+    (how many distinct jobs the filter covers) counts it once. `floor[s]` says
+    which jobs in `s` the page had to hold: None when the page held every job
+    in `s`, else its oldest id, since a cut page is the newest ids in its
+    state. A state whose cut page came back empty has no entry.
     """
     rows: dict[Any, dict] = {}
     counts: dict[str, int] = {}
-    whole: set[str] = set()
+    floor: dict[str, int | None] = {}
     fetched = 0
     for s in states:
         page, total = client.list_jobs_with_total(state=s, project=project, limit=limit)
         fetched += len(page)
         if (total or 0) <= len(page):
-            whole.add(s)
+            floor[s] = None
+        elif page:
+            floor[s] = min(r.get("id") or 0 for r in page)
         for r in page:
             rows[r.get("id")] = r
         # Record zeroes too (audit 2026-07-24): omitting them left an agent
         # unable to tell "nothing is queued" from "queued was never asked
         # about" — and `counts` is the field agents reason over.
         counts[s] = total or 0
-    return rows, counts, sum(counts.values()) - (fetched - len(rows)), whole
+    return rows, counts, sum(counts.values()) - (fetched - len(rows)), floor
 
 
 def _round_signature(rows: dict[Any, dict], counts: dict[str, int]) -> tuple:
@@ -549,7 +553,7 @@ def jobd_list(client: JobdClient, args: dict) -> dict:
     # the rows stay capped.
     project = args.get("project")
     if states:
-        rows_by_id, counts, matched, whole = _read_states(client, states, project, limit)
+        rows_by_id, counts, matched, floor = _read_states(client, states, project, limit)
         # One read is one snapshot; several are not. A job that moves between
         # two requested states between their reads is on both pages when it
         # moves the way the reads go, and on NEITHER page when it moves against
@@ -561,18 +565,25 @@ def jobd_list(client: JobdClient, args: dict) -> dict:
         if len(states) > 1:
             for _ in range(_LIST_READ_ROUNDS - 1):
                 prev, prev_sig = rows_by_id, _round_signature(rows_by_id, counts)
-                rows_by_id, counts, matched, whole = _read_states(client, states, project, limit)
+                rows_by_id, counts, matched, floor = _read_states(client, states, project, limit)
                 if _round_signature(rows_by_id, counts) == prev_sig:
                     break
             # A row only the round before saw (none once two rounds agree) is
-            # counted under the state it is listed in, when the last read of
-            # that state held every job in it and so did not count this one:
-            # the last round's totals alone said queued=0 beside a row listed
-            # as queued (review of #300, round 2). Under a cut page the job may
-            # be past the page and already counted, so nothing is added.
+            # counted under the state it is listed in when the last read of
+            # that state had to hold it and did not: so it had left, and that
+            # total does not count it. The last round's totals alone said
+            # queued=0 beside a row listed as queued (review of #300, round 2).
+            # A cut page holds the newest ids in its state, so a row newer than
+            # its oldest is one it had to hold (round 3). An older one may sit
+            # past the page, already counted; it is never shown, since the
+            # page's own rows outrank it, so nothing is added.
             for i, r in prev.items():
-                if i not in rows_by_id and r.get("state") in whole:
-                    counts[r["state"]] += 1
+                s = r.get("state")
+                if i in rows_by_id or s not in floor:
+                    continue
+                oldest = floor[s]
+                if oldest is None or (i or 0) > oldest:
+                    counts[s] += 1
                     matched += 1
             rows_by_id = {**prev, **rows_by_id}
         rows = sorted(rows_by_id.values(), key=lambda j: j.get("id") or 0, reverse=True)

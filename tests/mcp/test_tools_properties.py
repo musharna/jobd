@@ -124,18 +124,25 @@ def test_list_returns_the_newest_matching_jobs_once_with_exact_counts(rows, stat
 class RacingBroker(FakeBroker):
     """A FakeBroker whose jobs change state between reads: after read k it
     applies every scheduled move for k. Moves go in any direction (a retry or
-    a resurrect sends a job back to queued), each job moves at most once."""
+    a resurrect sends a job back to queued), each job moves at most once. A
+    move naming an id the broker does not hold submits it, newest first."""
 
     def __init__(self, rows: list[dict], moves: dict[int, list[tuple[int, str]]]) -> None:
         super().__init__(rows)
         self.moves = moves
+        # (state read, every job's state at that read), one per read.
+        self.seen: list[tuple[str | None, dict[int, str]]] = []
 
     def list_jobs_with_total(self, **kw):
+        self.seen.append((kw.get("state"), {r["id"]: r["state"] for r in self.rows}))
         out = super().list_jobs_with_total(**kw)
         for jid, state in self.moves.get(len(self.calls) - 1, []):
-            for r in self.rows:
-                if r["id"] == jid:
-                    r["state"] = state
+            hit = [r for r in self.rows if r["id"] == jid]
+            for r in hit:
+                r["state"] = state
+            if not hit:
+                self.rows.append({**_queued(jid), "state": state})
+                self.rows.sort(key=lambda r: r["id"], reverse=True)
         return out
 
 
@@ -143,9 +150,10 @@ class RacingBroker(FakeBroker):
 @given(
     rows=job_sets(max_jobs=12),
     states=st.lists(st.sampled_from(ALL_STATES), min_size=2, max_size=5, unique=True),
+    limit=st.sampled_from([200]) | st.integers(1, 4),
     data=st.data(),
 )
-def test_list_never_loses_or_doubles_a_job_that_changes_state_mid_call(rows, states, data):
+def test_list_never_loses_or_doubles_a_job_that_changes_state_mid_call(rows, states, limit, data):
     """Whatever the read order and the direction of a move: a job in a
     requested state before and after the call is listed exactly once, in a
     state it held during the call; no job is listed twice. Seen to fail on a
@@ -160,7 +168,7 @@ def test_list_never_loses_or_doubles_a_job_that_changes_state_mid_call(rows, sta
         after_read = data.draw(st.integers(0, 3 * len(states)))
         moves.setdefault(after_read, []).append((jid, data.draw(st.sampled_from(ALL_STATES))))
     broker = RacingBroker(rows, moves)
-    out = jobd_list(broker, {"state": states, "limit": 200})
+    out = jobd_list(broker, {"state": states, "limit": limit})
 
     after = {r["id"]: r["state"] for r in broker.rows}
     listed = [j["job_id"] for j in out["jobs"]]
@@ -168,17 +176,51 @@ def test_list_never_loses_or_doubles_a_job_that_changes_state_mid_call(rows, sta
     for j in out["jobs"]:
         assert j["state"] in states
         assert j["state"] in (before[j["job_id"]], after[j["job_id"]]), j
-    for jid in before:
-        if before[jid] in states and after[jid] in states:
-            assert jid in listed, (jid, before[jid], after[jid], moves)
+    if limit >= len(rows):  # whole pages: nothing is cut by the limit
+        for jid in before:
+            if before[jid] in states and after[jid] in states:
+                assert jid in listed, (jid, before[jid], after[jid], moves)
     assert listed == sorted(listed, reverse=True)
+    assert len(listed) <= limit
     assert len(broker.calls) <= 3 * len(states)
-    # Every page is whole (limit 200), so each listed row is counted under the
-    # state it is listed in: counts never say fewer than the rows show.
-    shown = Counter(j["state"] for j in out["jobs"])
-    for s in states:
-        assert out["counts"][s] >= shown[s], (s, out["counts"], dict(shown), moves)
+    _shown_rows_are_counted(out, broker, states)
     assert "truncated" not in out or out["truncated"] > 0
+
+
+def _shown_rows_are_counted(out: dict, broker: RacingBroker, states: list[str]) -> None:
+    """Every row shown under a state is counted under it: the broker's total
+    at the last read of that state covers the rows that were in it then; each
+    other row shown under it must have been added (review of #300, rounds 2-3)."""
+    for s in states:
+        at_last_read = [snap for read, snap in broker.seen if read == s][-1]
+        in_s = sum(1 for st_ in at_last_read.values() if st_ == s)
+        not_in_s = sum(1 for j in out["jobs"] if j["state"] == s and at_last_read[j["job_id"]] != s)
+        assert out["counts"][s] >= in_s + not_in_s, (s, out, broker.moves)
+
+
+@PROPS
+@given(
+    n=st.integers(3, 10),
+    data=st.data(),
+)
+def test_list_counts_every_shown_row_when_cut_pages_never_settle(n, data):
+    """The branch the round-3 review found untested: a backlog over the limit
+    (so the `queued` pages are cut) and rounds that never agree (jobs 1 and 2,
+    the oldest, start running between rounds 1-2 and 2-3), plus random moves
+    of the other jobs at random reads. Seen to fail with the round-2 guard
+    (only whole pages counted a carried row)."""
+    limit = data.draw(st.integers(1, n - 2))
+    moves: dict[int, list[tuple[int, str]]] = {1: [(1, "running")], 3: [(2, "running")]}
+    for jid in data.draw(st.lists(st.integers(3, n), unique=True)):
+        at = data.draw(st.integers(0, 5))
+        moves.setdefault(at, []).append((jid, data.draw(st.sampled_from(ALL_STATES))))
+    broker = RacingBroker([_queued(i) for i in range(1, n + 1)], moves)
+    states = ["queued", "running"]
+    out = jobd_list(broker, {"state": states, "limit": limit})
+    listed = [j["job_id"] for j in out["jobs"]]
+    assert len(listed) == len(set(listed)) and len(listed) <= limit
+    assert listed == sorted(listed, reverse=True)
+    _shown_rows_are_counted(out, broker, states)
 
 
 def _queued(i: int) -> dict:
@@ -211,6 +253,39 @@ def test_list_keeps_a_job_the_last_round_missed_when_no_two_rounds_agree():
     out = jobd_list(broker, {"state": ["running", "queued"]})
     assert len(broker.calls) == 4
     assert [j["job_id"] for j in out["jobs"]] == [3, 2, 1]
+
+
+def test_list_counts_a_shown_row_that_left_a_cut_page_and_no_other():
+    """Review of #300, round 3. limit=2, six queued jobs, so every `queued`
+    page is cut. Rounds never agree (job 1 starts running after round 1; job 6
+    completes between rounds 2 and 3). Job 6 is on round 2's queued page and
+    not round 3's, and it is newer than round 3's oldest queued row (4): a cut
+    page holds the newest ids in its state, so job 6 left queued and round 3's
+    total does not count it. It is still listed (as queued, from round 2), so
+    it is counted there and `truncated` covers every counted job not shown;
+    the old guard (whole pages only) left both one short."""
+    rows = [_queued(i) for i in range(1, 7)]
+    broker = RacingBroker(rows, {1: [(1, "running")], 3: [(6, "completed")]})
+    out = jobd_list(broker, {"state": ["queued", "running"], "limit": 2})
+    assert len(broker.calls) == 6  # three rounds, none agreed
+    assert [(j["job_id"], j["state"]) for j in out["jobs"]] == [(6, "queued"), (5, "queued")]
+    assert out["counts"] == {"queued": 5, "running": 1}, out["counts"]
+    # Counted and not shown: 4, 3, 2 (queued) and 1 (running).
+    assert out["truncated"] == 4, out
+    assert len(out["jobs"]) + out["truncated"] == sum(out["counts"].values())
+
+    # Positive control, the other branch: round 2's queued rows (6, 5) are
+    # missing from round 3 only because jobs 7 and 8 were submitted. They are
+    # older than round 3's oldest queued row (7), so they may be past the page
+    # and already in its total; they are, and adding them would count them
+    # twice. They are not shown either: the page's own rows outrank them.
+    rows = [_queued(i) for i in range(1, 7)]
+    broker = RacingBroker(rows, {1: [(1, "running")], 3: [(7, "queued"), (8, "queued")]})
+    out = jobd_list(broker, {"state": ["queued", "running"], "limit": 2})
+    assert len(broker.calls) == 6
+    assert [j["job_id"] for j in out["jobs"]] == [8, 7]
+    assert out["counts"] == {"queued": 7, "running": 1}, out["counts"]
+    assert out["truncated"] == 6, out
 
 
 def test_list_does_not_list_a_job_that_left_the_filter_once_the_reads_settle():
