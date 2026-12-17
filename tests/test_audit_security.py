@@ -81,20 +81,11 @@ def _xfail_known(reason: str):
             "..",
             404,
             "Not Found",
-            marks=_xfail_known(
-                "JobdClient.delete_worker('..') builds /workers/.., which httpx "
-                "dot-segment-normalizes to DELETE / (404); the registered worker "
-                "'..' cannot be deleted"
-            ),
         ),
         pytest.param(
             ".",
             405,
             "Method Not Allowed",
-            marks=_xfail_known(
-                "JobdClient.delete_worker('.') builds /workers/., which httpx "
-                "normalizes to DELETE /workers (405); the worker '.' cannot be deleted"
-            ),
         ),
         pytest.param(
             "rack/1",

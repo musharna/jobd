@@ -406,11 +406,6 @@ def test_output_reads_only_the_tail_it_returns_and_never_past_the_1_mib_clamp(
         assert (reads.opens, reads.bytes) == (1, want)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="GET /jobs/{id}/output reads to EOF after stat(): an append landing between "
-    "them is returned too, past `tail`, the 1 MiB clamp and size_bytes",
-)
 def test_output_read_is_bounded_while_the_log_is_being_appended(
     broker: Broker, monkeypatch: pytest.MonkeyPatch
 ) -> None:

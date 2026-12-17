@@ -368,11 +368,6 @@ def test_preempt_only_applies_to_a_live_preemptible_job(client):
     assert r.status_code == 409 and "is preempted" in r.json()["detail"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="/preempt overwrites a pending user cancel signal (routes/jobs.py:577), so a "
-    "sweeper reclaim then requeues and re-runs the cancelled job",
-)
 def test_preempt_does_not_erase_a_pending_cancel(client):
     # Positive control: cancel on an ASSIGNED idempotent job whose worker goes
     # silent is honored by the sweeper reclaim (the A2 rule).

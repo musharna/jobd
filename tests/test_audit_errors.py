@@ -203,21 +203,33 @@ def _app_kwargs(tmp_path: Path) -> dict:
 @pytest.mark.parametrize(
     ("var", "bad"),
     [
+        # #304 refuses nan for the scrub and drift windows by name.
         ("JOBD_ENV_SCRUB_HOURS", "nan"),
-        ("JOBD_ENV_SCRUB_HOURS", "inf"),
+        pytest.param(
+            "JOBD_ENV_SCRUB_HOURS",
+            "inf",
+            marks=pytest.mark.xfail(
+                strict=True,
+                reason=(
+                    "envnum.env_number(kind=float) accepts 'inf', so build_app's "
+                    "sweeper.check_env passes JOBD_ENV_SCRUB_HOURS=inf and the broker "
+                    "boots instead of refusing it by name"
+                ),
+            ),
+        ),
         ("JOBD_VERSION_DRIFT_WARN_HOURS", "nan"),
-        ("JOBD_ORPHAN_SETTLE_S", "nan"),
+        pytest.param(
+            "JOBD_ORPHAN_SETTLE_S",
+            "nan",
+            marks=pytest.mark.xfail(
+                strict=True,
+                reason=(
+                    "envnum.env_number(kind=float) accepts 'nan', so build_app passes "
+                    "JOBD_ORPHAN_SETTLE_S=nan and a worker-gone orphan never settles"
+                ),
+            ),
+        ),
     ],
-)
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "envnum.env_number(kind=float) accepts 'nan'/'inf', so build_app's "
-        "sweeper.check_env passes them; JOBD_ENV_SCRUB_HOURS=nan|inf then fails "
-        "every sweep in timedelta() with a message that names no variable, the "
-        "drift check fails the same way once a worker's version differs, and "
-        "JOBD_ORPHAN_SETTLE_S=nan never lets a worker-gone orphan settle"
-    ),
 )
 def test_broker_refuses_to_boot_on_a_non_finite_float_knob_naming_it(
     monkeypatch, tmp_path, var, bad
