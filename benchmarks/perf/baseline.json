@@ -64,8 +64,9 @@
      "jobd/strict_json.py:loads": 1
     },
     "sql": {
+     "INSERT workers": 1,
      "SELECT jobs": 1,
-     "SELECT workers": 2,
+     "SELECT workers": 1,
      "UPDATE workers": 1
     }
    },
