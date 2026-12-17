@@ -512,18 +512,21 @@ def _classifier_rule(r: object, position: int, where: str) -> ClassifierRule | N
         if key not in r:
             raise ValueError(f"{where} rule {label} is missing {key}")
 
-    # `id` and `suggest_profile` are `str | None` in ClassifyResult.
-    problems: list[str] = [
-        f"{key} {r[key]!r} is not a string"
-        for key in ("id", "suggest_profile")
-        if r[key] is not None and not isinstance(r[key], str)
-    ]
+    # `id` must be a string: it is what a `/classify` hit reports and what
+    # every message here names the rule by, and a null one answered
+    # `rule_id: null`. `suggest_profile` may be null (ClassifyResult allows
+    # it): a rule that flags a command heavy without suggesting a profile.
+    problems: list[str] = []
+    if not isinstance(r["id"], str):
+        problems.append(f"id {r['id']!r} is not a string")
+    if r["suggest_profile"] is not None and not isinstance(r["suggest_profile"], str):
+        problems.append(f"suggest_profile {r['suggest_profile']!r} is not a string")
     if r["confidence"] not in _CONFIDENCES:
         problems.append(f"confidence {r['confidence']!r} is not one of {', '.join(_CONFIDENCES)}")
 
     match_regexes: list[str] = []
     match_contains: list[str] = []
-    for m in _section(r, "match", list, f"{where} rule {r.get('id')!r}"):
+    for m in _section(r, "match", list, f"{where} rule {label}"):
         if not isinstance(m, dict):
             # Was a TypeError when the string happened to contain a key name
             # (`"command_regex" in m` is a substring test) and silence otherwise.

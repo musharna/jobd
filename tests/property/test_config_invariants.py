@@ -285,6 +285,9 @@ def test_whatever_rules_load_classify_answers_every_command(tmp_path_factory, ru
     path = tmp_path_factory.mktemp("cl") / "classifier.yaml"
     path.write_text(yaml.safe_dump({"rules": rules}))
     loaded = load_classifier_rules(path)
+    # Every loaded rule can be traced: a hit names a string rule id.
+    assert all(isinstance(r.id, str) for r in loaded)
     result = classify(cmd, loaded)  # must not raise
     if result.heavy:
+        assert isinstance(result.rule_id, str)
         assert result.rule_id in [r.id for r in loaded]

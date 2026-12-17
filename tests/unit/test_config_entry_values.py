@@ -257,16 +257,48 @@ def test_a_rule_that_would_break_classify_is_dropped_at_load_naming_why(
     assert _warnings(caplog) == [f"classifier.yaml rule 'bad' ignored: {reason}"]
 
 
-def test_a_rule_id_that_is_not_a_string_is_dropped_naming_its_position(tmp_path, caplog):
+@pytest.mark.parametrize(("value", "shown"), [("5", "5"), ("null", "None")])
+def test_a_rule_id_that_is_not_a_string_is_dropped_naming_its_position(
+    tmp_path, caplog, value, shown
+):
+    # `id: null` loaded silently before review: a matching command then
+    # answered `rule_id: null`, a hit nobody can trace back to its rule.
     path = tmp_path / "classifier.yaml"
     path.write_text(
-        "rules:\n  - {id: 5, suggest_profile: p, confidence: high, match: [{command_contains: x}]}\n"
-        + _GOOD
+        f"rules:\n  - {{id: {value}, suggest_profile: p, confidence: high, "
+        "match: [{command_contains: x}]}\n" + _GOOD
     )
     with caplog.at_level(logging.WARNING, logger="jobd.config"):
         rules = load_classifier_rules(path)
     assert [r.id for r in rules] == ["good"]
-    assert _warnings(caplog) == ["classifier.yaml rule #1 ignored: id 5 is not a string"]
+    assert _warnings(caplog) == [f"classifier.yaml rule #1 ignored: id {shown} is not a string"]
+
+
+def test_a_null_suggest_profile_still_loads_as_no_suggestion(tmp_path, caplog):
+    # Positive control for the line above: `suggest_profile` IS optional in
+    # ClassifyResult, so a null one is a rule that suggests nothing.
+    path = tmp_path / "classifier.yaml"
+    path.write_text(
+        "rules:\n  - {id: r, suggest_profile: null, confidence: high, "
+        "match: [{command_contains: x}]}\n"
+    )
+    with caplog.at_level(logging.WARNING, logger="jobd.config"):
+        rules = load_classifier_rules(path)
+    assert [(r.id, r.suggest_profile) for r in rules] == [("r", None)]
+    assert _warnings(caplog) == []
+
+
+@pytest.mark.parametrize(("value", "label"), [("5", "#1"), ("null", "#1"), ("r", "'r'")])
+def test_a_match_that_is_not_a_list_names_the_rule_like_every_other_message(tmp_path, value, label):
+    path = tmp_path / "classifier.yaml"
+    path.write_text(
+        f"rules:\n  - {{id: {value}, suggest_profile: p, confidence: high, match: oops}}\n"
+    )
+    with pytest.raises(ValueError) as exc:
+        load_classifier_rules(path)
+    assert str(exc.value) == f"classifier.yaml rule {label}: `match:` must be a list, got str"
+    path.write_text(f"rules:\n{_GOOD}")
+    assert [r.id for r in load_classifier_rules(path)] == ["good"]
 
 
 def test_classify_answers_past_a_bad_rule_through_the_real_route(tmp_path):
