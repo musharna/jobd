@@ -6,13 +6,15 @@ without its default and the ENOSYS test turned around went unobserved, and the
 refusal's message was never read.
 
 It has four outcomes: an fd, None (no `os.pidfd_open` at all, or a kernel
-that answers ENOSYS), the refusal `adopt_pid_gone` (no such process), and any
-other OSError raised as it is. The unit tests give the module an `os` of its
+that answers ENOSYS), the refusal `adopt_pid_gone` (no such process: ESRCH; a
+pid out of pid_t's range, OverflowError; or a pid the kernel calls invalid, 0,
+negative or a thread id: EINVAL, or ENOENT for a thread since Linux 6.9), and
+any other OSError raised as it is. The unit tests give the module an `os` of its
 own (`adopt.os` only, never the real `os` module's attributes), so the kernel
 answers each of them on demand and every call it gets is recorded.
 
-The last test drives the real `os.pidfd_open`: a live child, a reaped one and
-a PID the kernel refuses outright.
+The last test drives the real `os.pidfd_open`: a live child, a reaped one, a
+PID the kernel refuses outright and one too large for pid_t.
 """
 
 from __future__ import annotations
@@ -90,7 +92,7 @@ def test_enosys_means_none_and_any_other_oserror_is_raised_unchanged(monkeypatch
     monkeypatch.setattr(adopt, "os", fake)
     assert adopt._open_pidfd(PID) is None
 
-    for code in (errno.EMFILE, errno.EINVAL, errno.EPERM):
+    for code in (errno.EMFILE, errno.EPERM, errno.EBADF):
         err = OSError(code, os.strerror(code))
         fake.answer = err
         with pytest.raises(OSError) as ei:
@@ -101,6 +103,35 @@ def test_enosys_means_none_and_any_other_oserror_is_raised_unchanged(monkeypatch
     fake.answer = 5  # and the kernel that answers opens as before
     assert adopt._open_pidfd(PID) == 5
     assert len(fake.calls) == 5
+
+
+def test_a_pid_the_kernel_calls_invalid_is_refused_as_gone(monkeypatch):
+    """EINVAL (0, negative, a thread before Linux 6.9), ENOENT (a thread since
+    6.9) and OverflowError (beyond pid_t) all mean no process has this pid. They
+    escaped as a watcher crash, posted `worker_exec_error`, where the /proc path
+    already said `adopt_pid_gone`."""
+    thread = f"adopt_pid_gone: no process with pid {PID} on this host (a thread id?)"
+    cases = [
+        (OSError(errno.EINVAL, "Invalid argument"), thread),
+        (FileNotFoundError(errno.ENOENT, "No such file or directory"), thread),
+        (
+            OverflowError("signed integer is greater than maximum"),
+            f"adopt_pid_gone: pid {PID} is out of range for this host",
+        ),
+    ]
+    fake = _Os(answer=None)
+    monkeypatch.setattr(adopt, "os", fake)
+    for err, message in cases:
+        fake.answer = err
+        with pytest.raises(adopt.AdoptRefused) as ei:
+            adopt._open_pidfd(PID)
+        assert ei.value.reason == "adopt_pid_gone"
+        assert str(ei.value) == message
+        assert ei.value.__cause__ is None and ei.value.__suppress_context__ is True
+
+    fake.answer = 6  # positive control: an fd is still an fd
+    assert adopt._open_pidfd(PID) == 6
+    assert len(fake.calls) == 4
 
 
 @pytest.mark.skipif(
@@ -126,8 +157,11 @@ def test_the_real_pidfd_open_on_a_live_a_reaped_and_an_invalid_pid():
     assert ei.value.reason == "adopt_pid_gone"
     assert str(ei.value) == f"adopt_pid_gone: no process with pid {proc.pid} on this host"
 
-    # a PID no process can have: EINVAL, raised as the kernel's own error
-    with pytest.raises(OSError) as ei2:
+    # a PID no process can have: the kernel's EINVAL is the same refusal
+    with pytest.raises(adopt.AdoptRefused) as ei2:
         adopt._open_pidfd(-1)
-    assert ei2.value.errno == errno.EINVAL
-    assert not isinstance(ei2.value, adopt.AdoptRefused)
+    assert ei2.value.reason == "adopt_pid_gone"
+    # and one beyond pid_t, which never reaches the kernel
+    with pytest.raises(adopt.AdoptRefused) as ei3:
+        adopt._open_pidfd(2**31)
+    assert ei3.value.reason == "adopt_pid_gone"
