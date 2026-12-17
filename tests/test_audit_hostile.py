@@ -27,6 +27,7 @@ Two hostile inputs recur:
 from __future__ import annotations
 
 import json
+import sys
 
 import pytest
 from fastapi.testclient import TestClient
@@ -79,13 +80,11 @@ def _job_ids(api: TestClient) -> list[int]:
 # --------------------------------------------------------------------------
 # Lone surrogates at the broker
 # --------------------------------------------------------------------------
+# These reproduced 500s when this audit was written and were fixed on main by
+# jobd.models refusing request text that is not Unicode, with a 422 that does
+# not echo the surrogate (#310, #337). They stay as regression tests.
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="a lone surrogate in a cmd arg is stored, then /submit, GET /jobs and "
-    "GET /jobs/{id} all answer 500 because the JobInfo cannot be encoded",
-)
 def test_surrogate_in_cmd_is_refused_before_it_poisons_the_job_list(api):
     ok = api.post("/submit", json=GOOD)
     assert ok.status_code == 200
@@ -100,10 +99,6 @@ def test_surrogate_in_cmd_is_refused_before_it_poisons_the_job_list(api):
 
 
 @pytest.mark.parametrize("field", ["project", "cwd", "host_pin", "session_id"])
-@pytest.mark.xfail(
-    strict=True,
-    reason="a lone surrogate in a str field of /submit reaches SQLite and is a 500, not a 422",
-)
 def test_surrogate_in_submit_string_field_is_a_422(api, field):
     ok = api.post("/submit", json=GOOD)
     assert ok.status_code == 200
@@ -114,11 +109,6 @@ def test_surrogate_in_submit_string_field_is_a_422(api, field):
     assert _job_ids(api) == [1]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="a lone surrogate in an env value is accepted (200); /next-job then "
-    "answers 500 and leaves the job ASSIGNED to a worker that never received it",
-)
 def test_surrogate_in_env_value_never_strands_a_job_assigned(api):
     assert api.post("/heartbeat", json=HEARTBEAT).status_code == 200
     ok = api.post("/submit", json={**GOOD, "env": {"A": "fine"}})
@@ -138,11 +128,6 @@ def test_surrogate_in_env_value_never_strands_a_job_assigned(api):
     assert nxt.json()["id"] == r.json()["id"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="a 422 whose echoed `input` holds a lone surrogate cannot be encoded: "
-    "the caller gets a 500 instead of the validation error",
-)
 def test_validation_error_echoing_a_surrogate_is_still_a_422(api):
     wrong_type = _submit_with(api, priority_delta='"x"')
     assert wrong_type.status_code == 422
@@ -154,11 +139,6 @@ def test_validation_error_echoing_a_surrogate_is_still_a_422(api):
     assert r.json()["detail"][0]["loc"] == ["body", "priority_delta"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="POST /events with a lone surrogate in the event name: pydantic refuses it "
-    "(string_unicode), but the 422 echoes the input and cannot be encoded: a 500",
-)
 def test_surrogate_event_name_is_refused(api):
     ok = api.post("/events", json={"source": "hook", "event": "fine"})
     assert ok.status_code == 204
@@ -168,11 +148,6 @@ def test_surrogate_event_name_is_refused(api):
     assert r.status_code == 422, (r.status_code, r.text)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="POST /events with a lone surrogate in the payload is a 204, and every "
-    "later GET /events is a 500 until the line is removed from events.jsonl",
-)
 def test_surrogate_event_payload_cannot_break_the_event_feed(api):
     assert api.post("/events", json={"source": "hook", "event": "before"}).status_code == 204
     feed = api.get("/events", params={"source": "hook"})
@@ -192,17 +167,25 @@ def _nested_event(name: str, depth: int) -> str:
     return f'{{"source":"hook","event":"{name}","payload":{{"a":' + "[" * depth + "]" * depth + "}}"
 
 
+# From 3.12 the C JSON decoder's recursion is no longer counted against the
+# Python recursion limit, so ingest stores a payload deeper than the ~1000 Python
+# frames the response encoder may use. On 3.11 both count against the same limit
+# and the payload is refused at parse: the defect does not exist there.
+_DEEP_PAYLOAD_STORED = sys.version_info >= (3, 12)
+
+
 @pytest.mark.xfail(
+    _DEEP_PAYLOAD_STORED,
     strict=True,
     reason="POST /events stores a payload nested deeper than the response encoder's "
     "recursion limit (204), and every later GET /events is a 500 (RecursionError "
-    "in fastapi.encoders.jsonable_encoder)",
+    "in fastapi.encoders.jsonable_encoder); Python 3.12+",
 )
 def test_deeply_nested_event_payload_cannot_break_the_event_feed(api):
-    # Depth 1500 is parsed by the C decoder and written by the C encoder on every
-    # supported interpreter and stack size (checked on 3.13 and 3.14 at 1 MB to
-    # 64 MB and unlimited), and is past the ~1000 Python frames the response
-    # encoder may use: so the outcome below does not depend on the runner.
+    # Depth 1500: on 3.12, 3.13 and 3.14 the C decoder parses it and the C encoder
+    # writes it at every stack size checked (1 MB to 64 MB and unlimited), and it
+    # is past what the response encoder can serialise; on 3.11 the decoder refuses
+    # it (400). Checked against 3.11.18, 3.12.3, 3.13.18 and 3.14.6.
     assert api.post("/events", json={"source": "hook", "event": "before"}).status_code == 204
     assert _post_raw(api, "/events", _nested_event("shallow", 50)).status_code == 204
     feed = api.get("/events", params={"source": "hook"})
@@ -212,15 +195,15 @@ def test_deeply_nested_event_payload_cannot_break_the_event_feed(api):
     r = _post_raw(api, "/events", _nested_event("deep", 1500))
     after = api.get("/events", params={"source": "hook"})
 
+    if not _DEEP_PAYLOAD_STORED:
+        assert r.status_code == 400
+        assert r.json() == {"detail": "There was an error parsing the body"}
+
     # Refused at ingest, or kept and readable: never a 204 that breaks the feed.
     assert after.status_code == 200, (r.status_code, after.status_code, after.text)
     assert [e["event"] for e in after.json()][:2] == ["before", "shallow"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="POST /heartbeat with a lone surrogate in host is a 500 from SQLite, not a 422",
-)
 def test_surrogate_worker_host_is_a_422(api):
     assert api.post("/heartbeat", json=HEARTBEAT).status_code == 200
 
@@ -443,8 +426,8 @@ def test_truncated_and_malformed_bodies_are_refused_not_crashed(api):
     # Nesting depth is deliberately not asserted here: where the C JSON parser
     # gives up depends on the interpreter and, on 3.14, on the thread's stack
     # size (100k levels is a 400 under an 8 MB stack and a 204 under 64 MB).
-    # test_deeply_nested_event_payload_cannot_break_the_event_feed uses a depth
-    # every parser takes.
+    # test_deeply_nested_event_payload_cannot_break_the_event_feed pins the
+    # per-interpreter outcome at a depth whose result does not move with the stack.
     assert _job_ids(api) == [1]
 
 
