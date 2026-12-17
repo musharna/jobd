@@ -76,13 +76,24 @@ def _state_dir_for(db_url: str, logs_dir: Path) -> Path:
     return logs_dir
 
 
+# The one way out of either refusal below, kept in one place so the two
+# messages for one contract cannot drift apart.
+_POINT_AT_A_FILE = (
+    "which jobd cannot keep its jobs in. "
+    "Point JOBD_DB_URL at a file, e.g. sqlite:///$HOME/.local/share/jobd/jobd.db, "
+    "or unset it for the default."
+)
+
+
 def _refuse_a_database_per_connection(engine, db_url: str) -> None:
     """Refuse a database that a second connection of the pool does not share.
 
     The URL test in build_app refuses the in-memory spellings SQLAlchemy
     itself recognises, but SQLite's URI filenames have more ways to give each
     connection a database of its own that SQLAlchemy takes for a file and
-    pools (`file::memory:`, an empty path, the `memdb` VFS). The tables
+    pools (`file::memory:`, an empty path, a `memdb` VFS name without a leading
+    `/`; a `memdb` name that starts with `/` IS shared in-process, and passes).
+    The tables
     init_db just made are then missing from every connection after the first,
     and the broker fails with "no such table" whenever two are open at once.
     Ask the database itself: look for those tables from a connection opened
@@ -100,9 +111,7 @@ def _refuse_a_database_per_connection(engine, db_url: str) -> None:
         engine.dispose()
         raise ValueError(
             f"{db_url!r} gives each connection a database of its own (an in-memory or "
-            "temporary SQLite database), which jobd cannot keep its jobs in. "
-            "Point JOBD_DB_URL at a file, e.g. sqlite:///$HOME/.local/share/jobd/jobd.db, "
-            "or unset it for the default."
+            f"temporary SQLite database), {_POINT_AT_A_FILE}"
         )
 
 
@@ -194,11 +203,7 @@ def build_app(
     if url.get_backend_name() == "sqlite" and (
         not url.database or url.database == ":memory:" or url.query.get("mode") == "memory"
     ):
-        raise ValueError(
-            f"{db_url!r} is an in-memory SQLite database, which jobd cannot keep its jobs in. "
-            "Point JOBD_DB_URL at a file, e.g. sqlite:///$HOME/.local/share/jobd/jobd.db, "
-            "or unset it for the default."
-        )
+        raise ValueError(f"{db_url!r} is an in-memory SQLite database, {_POINT_AT_A_FILE}")
     # Read like every other numeric JOBD_* knob: blank means the default, and a
     # value that is not a whole number is refused naming the variable, before
     # the database is touched.

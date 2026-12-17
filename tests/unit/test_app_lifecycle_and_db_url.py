@@ -10,7 +10,8 @@ docstring states, and carries a positive control on the legitimate path:
   loop for good: the lifespan's cancel sat after a bare `yield`, so an
   exception thrown in at the `yield` skipped it;
 - SQLite URI spellings that give each connection a database of its own
-  (`file::memory:`, an empty path, the `memdb` VFS) passed the in-memory
+  (`file::memory:`, an empty path, a `memdb` name without a leading `/`)
+  passed the in-memory
   refusal, and the broker then failed with "no such table" whenever two
   connections were open at once (a sweep beside a request);
 - `JOBD_DB_POOL_SIZE` / `JOBD_DB_MAX_OVERFLOW` set to something not a number
@@ -183,6 +184,8 @@ def test_a_serve_that_fails_stops_the_sweep_loop(tmp_path, config, quiet_sweep):
     [
         "sqlite:///file::memory:?uri=true",
         "sqlite:///file:?uri=true",  # an empty URI path: a private temporary database
+        # memdb shares a database in-process only under a name that starts with
+        # "/" (SQLite's memdb VFS docs); this one does not, so it is private.
         "sqlite:///file:jobd.db?vfs=memdb&uri=true",
     ],
 )
@@ -215,6 +218,39 @@ def test_a_file_uri_database_serves_from_every_connection(tmp_path, config, quie
     assert (tmp_path / "jobd.db").is_file()
     job_id = _submit(TestClient(app))
     assert TestClient(app).get(f"/jobs/{job_id}").json()["state"] == "queued"
+
+
+def test_a_memdb_database_under_a_slash_name_is_shared_and_serves(tmp_path, config, quiet_sweep):
+    """Positive control for the memdb case above: under a name starting with "/",
+    SQLite's memdb VFS gives every connection in the process the same in-memory
+    database, so the check must let it through (review of #316 asked for this
+    oracle to be the real VFS, not a belief about it).
+    """
+    import sqlite3
+
+    name = f"/jobd-{tmp_path.name}"  # unique per test: memdb names are process-wide
+    # The oracle, straight from SQLite: a second raw connection sees the first's table.
+    a = sqlite3.connect(f"file:{name}?vfs=memdb", uri=True)
+    try:
+        a.execute("CREATE TABLE probe (x)")
+        b = sqlite3.connect(f"file:{name}?vfs=memdb", uri=True)
+        assert b.execute("SELECT name FROM sqlite_master").fetchall() == [("probe",)]
+        b.close()
+        a.execute("DROP TABLE probe")
+    finally:
+        a.close()
+
+    app = build_app(
+        db_url=f"sqlite:///file:{name}?vfs=memdb&uri=true", logs_path=tmp_path / "logs", **config
+    )
+    try:
+        engine = app.state.engine
+        with engine.connect() as first, engine.connect() as second:
+            assert inspect(first).has_table("jobs") and inspect(second).has_table("jobs")
+        job_id = _submit(TestClient(app))
+        assert TestClient(app).get(f"/jobs/{job_id}").json()["state"] == "queued"
+    finally:
+        engine.dispose()
 
 
 def test_the_shared_database_check_fits_in_a_pool_of_one(tmp_path, config, monkeypatch):

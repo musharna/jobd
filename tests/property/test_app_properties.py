@@ -196,6 +196,9 @@ def _shared(tmp: Path, name: str, form: str) -> str:
         "plain": f"sqlite:///{tmp}/{name}.db",
         "uri": f"sqlite:///file:{tmp}/{name}.db?uri=true",
         "uri+opts": f"sqlite:///file:{tmp}/{name}.db?cache=private&uri=true",
+        # memdb shares one in-memory database in-process under a name that
+        # starts with "/"; the tmp dir's name keeps it unique per example.
+        "memdb-shared": f"sqlite:///file:/{tmp.name}-{name}?vfs=memdb&uri=true",
     }[form]
 
 
@@ -206,7 +209,8 @@ def _private(name: str, form: str) -> str:
         "mode=memory": f"sqlite:///file:{name}?mode=memory&uri=true",
         "uri-memory": "sqlite:///file::memory:?uri=true",
         "uri-empty": "sqlite:///file:?uri=true",
-        "memdb": f"sqlite:///file:{name}?vfs=memdb&uri=true",
+        # ...and under any other name, each connection gets its own.
+        "memdb-private": f"sqlite:///file:{name}?vfs=memdb&uri=true",
     }[form]
 
 
@@ -217,9 +221,9 @@ ascii_name = st.text(alphabet=string.ascii_lowercase + string.digits, min_size=1
 @given(
     shared=st.booleans(),
     name=ascii_name,
-    shared_form=st.sampled_from(["plain", "uri", "uri+opts"]),
+    shared_form=st.sampled_from(["plain", "uri", "uri+opts", "memdb-shared"]),
     private_form=st.sampled_from(
-        ["memory", "bare", "mode=memory", "uri-memory", "uri-empty", "memdb"]
+        ["memory", "bare", "mode=memory", "uri-memory", "uri-empty", "memdb-private"]
     ),
 )
 def test_a_sqlite_url_is_refused_exactly_when_its_connections_do_not_share_it(
@@ -254,7 +258,8 @@ def test_a_sqlite_url_is_refused_exactly_when_its_connections_do_not_share_it(
         return
     app = build()
     try:
-        assert (tmp / f"{name}.db").is_file()
+        if shared_form != "memdb-shared":
+            assert (tmp / f"{name}.db").is_file()
         engine = app.state.engine
         from sqlalchemy import inspect
 
