@@ -112,6 +112,24 @@ def vram_request_gb(vram_gb: float, requires: JobRequires | None) -> float:
     return _vram_request_gb(vram_gb, requires)
 
 
+def _tier_gb(tag: str) -> int | None:
+    """N for a `cuda-<N>gb` tier tag, or None when `tag` names no tier.
+
+    No tier: not that shape, N not an integer, N not positive, or N too large
+    for the float a VRAM request is. int() reads up to 4300 digits but float()
+    holds about 1.8e308, so a 309-digit N raised OverflowError out of every
+    matcher path that read the request (/submit answered 500).
+    """
+    if not (tag.startswith("cuda-") and tag.endswith("gb")):
+        return None
+    try:
+        n = int(tag[len("cuda-") : -len("gb")])
+        float(n)
+    except (ValueError, OverflowError):
+        return None
+    return n if n > 0 else None
+
+
 def _vram_request_gb(vram_gb: float, requires: JobRequires | None) -> float:
     """`effective_vram_request_gb` on the two fields it reads, for callers
     (eligibility, preflight) that hold a submit's fields rather than a job."""
@@ -120,13 +138,9 @@ def _vram_request_gb(vram_gb: float, requires: JobRequires | None) -> float:
     if requires is not None:
         tier_max = 0
         for tag in requires.needs:
-            if tag.startswith("cuda-") and tag.endswith("gb"):
-                try:
-                    n = int(tag[len("cuda-") : -len("gb")])
-                except ValueError:
-                    continue
-                if n > tier_max:
-                    tier_max = n
+            n = _tier_gb(tag)
+            if n is not None and n > tier_max:
+                tier_max = n
         if tier_max > 0:
             return float(tier_max)
         if requires.gpu is True:
@@ -317,25 +331,26 @@ def submit_preflight(
         for w in candidates
     ):
         return None
-    bits: list[str] = []
-    if any(_selectors_match(requires, w) for w in candidates):
-        # The selectors match somewhere; only the GPU opt-out rules them out.
+    if requires is None or any(_selectors_match(requires, w) for w in candidates):
+        # The selectors match somewhere (no requires matches every worker);
+        # only the GPU opt-out rules them out.
         return (
             f"unsatisfiable: every known worker for "
             f"{'any worker' if host_pin == 'any' else f'host_pin={host_pin!r}'} "
             "that matches has GPU work switched off (gpu: false), and this job "
             "asks for a GPU (VRAM, a cuda-Ngb tag, or host any-gpu)"
         )
-    if requires is not None:
-        for need in requires.needs:
-            if not any(need in w.tags for w in candidates):
-                bits.append(f"tag {need!r}")
-        if requires.gpu is True and not any(w.gpu for w in candidates):
-            bits.append("gpu=True")
-        if requires.arch != "any" and not any(w.arch == requires.arch for w in candidates):
-            bits.append(f"arch={requires.arch!r}")
-        if requires.os != "any" and not any(w.os == requires.os for w in candidates):
-            bits.append(f"os={requires.os!r}")
+    bits: list[str] = []
+    # Each missing tag once, in order, however often the job repeats it.
+    for need in dict.fromkeys(requires.needs):
+        if not any(need in w.tags for w in candidates):
+            bits.append(f"tag {need!r}")
+    if requires.gpu is True and not any(w.gpu for w in candidates):
+        bits.append("gpu=True")
+    if requires.arch != "any" and not any(w.arch == requires.arch for w in candidates):
+        bits.append(f"arch={requires.arch!r}")
+    if requires.os != "any" and not any(w.os == requires.os for w in candidates):
+        bits.append(f"os={requires.os!r}")
     scope = "any worker" if host_pin == "any" else f"host_pin={host_pin!r}"
     if bits:
         return f"unsatisfiable: no known worker for {scope} provides {', '.join(bits)}"
@@ -483,11 +498,12 @@ def vram_fit_warning(
     The implicit 2 GB floor of a bare gpu=true is left to
     gpu_contention_warning; an explicit vram_gb is checked at any size."""
     request = _vram_request_gb(vram_gb, requires)
-    tiers = [
-        t
-        for t in (requires.needs if requires else [])
-        if t.startswith("cuda-") and t.endswith("gb")
-    ]
+    # The tags that are tiers, each once: a cuda-…gb tag that names no tier
+    # (cuda-0gb, cuda-xgb) asked for nothing, so it must neither turn the
+    # implicit floor into a tier request nor be blamed in the message.
+    tiers = list(
+        dict.fromkeys([t for t in (requires.needs if requires else []) if _tier_gb(t) is not None])
+    )
     implicit_floor = vram_gb <= 0 and not tiers
     if request <= 0 or (implicit_floor and request <= GPU_IMPLICIT_FLOOR_GB):
         return None
@@ -509,8 +525,12 @@ def vram_fit_warning(
 
 
 def pick_next_job(jobs: Sequence[QueuedJobT], w: WorkerSnapshot) -> QueuedJobT | None:
-    """Highest priority first, FIFO tiebreak. Skip jobs that don't fit."""
-    ordered = sorted(jobs, key=lambda j: (-j.priority, j.submitted_at))
+    """Highest priority first, FIFO tiebreak. Skip jobs that don't fit.
+
+    FIFO is submitted_at, then id: every member of a job array is stored with
+    the same submitted_at, and without the id their order was whatever order
+    the caller passed them in."""
+    ordered = sorted(jobs, key=lambda j: (-j.priority, j.submitted_at, j.id))
     for j in ordered:
         if fits_on_worker(j, w):
             return j
