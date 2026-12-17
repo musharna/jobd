@@ -8,6 +8,8 @@ broker's preempt + checkpoint protocol.
 from __future__ import annotations
 
 import contextlib
+import itertools
+import math
 import os
 import signal as _signal
 import socket
@@ -140,6 +142,23 @@ def classify_connect_failure(exc: BaseException) -> str:
     if "timed out" in text or "timeout" in text:
         return "timeout"
     return "network"
+
+
+def _path_segment(value: str) -> str:
+    """Caller data as exactly one URL path segment.
+
+    Unencoded, `broker-host#x` became the URL fragment and DELETEd worker
+    `broker-host` (audit 2026-09-22 L10). `quote` alone was not enough: it
+    leaves `.` as it is (an unreserved character), so a value of `.` or `..` was
+    a dot-segment, which httpx removes when it normalises the URL. `..` sent
+    `DELETE /` and `.` sent `DELETE /workers`, so the broker's router answered
+    404/405 and the worker of that name could not be reached. Percent-encoded,
+    a dot is not a dot-segment, and the server decodes it back to the name.
+    """
+    segment = quote(value, safe="")
+    if segment in (".", ".."):
+        return "%2E" * len(segment)
+    return segment
 
 
 class JobdClient:
@@ -295,9 +314,7 @@ class JobdClient:
         return self._request("GET", "/workers").json()
 
     def delete_worker(self, host: str) -> dict:
-        # Path segments are caller data: unencoded, `broker-host#x` became the URL
-        # fragment and DELETEd worker `broker-host` (audit 2026-09-22 L10).
-        return self._request("DELETE", f"/workers/{quote(host, safe='')}").json()
+        return self._request("DELETE", f"/workers/{_path_segment(host)}").json()
 
     # NOTE: no `job_get`. It was a second name for `status()` — same GET
     # /jobs/{id}, same response — and having two spellings of one call is what
@@ -374,7 +391,9 @@ def install_preemption_handler(checkpoint_fn: Callable[[float], None]) -> None:
     `checkpoint_complete` observability event for failed checkpoints. The exit
     never depends on the logging: a line that cannot be written (stream closed,
     reader gone) or built is dropped and the process still exits, and an error
-    text that is not valid UTF-8 is logged with backslash escapes.
+    text that is not valid UTF-8 is logged with backslash escapes. A further
+    SIGTERM while `checkpoint_fn` runs is ignored: the checkpoint runs once, and
+    `time_remaining()` counts from the first SIGTERM, as the worker's SIGKILL does.
 
     `checkpoint_fn` runs inside the SIGTERM handler, so it must use only
     async-signal-safe operations: prefer writing state to the
@@ -391,11 +410,28 @@ def install_preemption_handler(checkpoint_fn: Callable[[float], None]) -> None:
         grace_s = float(grace_raw) if grace_raw else 60.0
     except ValueError:
         grace_s = 60.0
+    # float() reads "nan" as well; it is no more a number of seconds than
+    # "not-a-number" is, and every comparison a checkpoint makes with it is False.
+    if math.isnan(grace_s):
+        grace_s = 60.0
     _preempt_state["grace_s"] = grace_s
     _preempt_state["sigterm_at"] = None
     _preempt_state["fn"] = checkpoint_fn
+    # One count per install. next() is a single C call, so no other signal
+    # handler can run between taking a number and reading it.
+    deliveries = itertools.count()
 
     def _handler(_signum, _frame):
+        # A second SIGTERM while the checkpoint runs is ignored. It arrives
+        # when the worker signals the whole scope (`systemctl kill`, every
+        # process in the cgroup) and a launcher in it (torchrun, accelerate)
+        # forwards its own SIGTERM to the same child. Handled, it ran a second
+        # checkpoint_fn nested on top of the first, whose exit cut the first off
+        # part-way, and restamped the clock, so time_remaining() reported the
+        # full grace again while the worker's SIGKILL still counted from the
+        # first SIGTERM.
+        if next(deliveries):
+            return
         # This runs in signal-handler context, so it must use ONLY
         # async-signal-safe operations. Buffered I/O (print) is NOT reentrant:
         # if SIGTERM interrupts the main thread while it holds the stdio buffer
@@ -445,6 +481,7 @@ def time_remaining() -> float:
     if grace_s is None:
         grace_s = 60.0
     sigterm_at = _preempt_state.get("sigterm_at")
-    if sigterm_at is None:
-        return float(grace_s)
-    return max(0.0, float(grace_s) - (_time.monotonic() - float(sigterm_at)))
+    # Floored before SIGTERM too: a negative JOBD_CHECKPOINT_GRACE_S was
+    # returned as it was, contradicting "never returns negative".
+    elapsed = 0.0 if sigterm_at is None else _time.monotonic() - float(sigterm_at)
+    return max(0.0, float(grace_s) - elapsed)

@@ -76,12 +76,6 @@ def _events_for(logs_dir: Path, job_id: int) -> list[tuple[str, object]]:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=_ASSERTION,
-    reason="cancel then preempt on a running job overwrites signal=cancel with preempt, "
-    "so the cancelled job is retried and re-runs",
-)
 def test_preempt_after_cancel_keeps_the_cancel_and_the_job_is_not_retried(client):
     # Positive control: a running job the user cancelled, whose workload then
     # exits 1 on its own, ends FAILED with no retry even though it has
@@ -252,12 +246,6 @@ def _sigterm_restored(monkeypatch):
     signal.signal(signal.SIGTERM, before)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=_ASSERTION,
-    reason="time_remaining() returns the raw JOBD_CHECKPOINT_GRACE_S before SIGTERM, "
-    "so a negative grace comes back negative despite 'never returns negative'",
-)
 def test_time_remaining_is_never_negative(monkeypatch, _sigterm_restored):
     # Positive control: the grace the worker exports is what a checkpoint_fn
     # sees before SIGTERM lands, and the handler is installed.
@@ -333,12 +321,6 @@ def _mcp_call(server, name: str, args: dict) -> tuple[bool, dict | str]:
         return bool(r.is_error), text
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=_ASSERTION,
-    reason="jobd_list with a state named twice fetches it twice and returns every "
-    "matching job twice",
-)
 def test_jobd_list_with_a_repeated_state_lists_each_job_once(app):
     c = JobdClient(base_url="http://testserver")
     c._client = TestClient(app)
