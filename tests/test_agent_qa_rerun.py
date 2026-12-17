@@ -154,7 +154,8 @@ def test_server_spec_takes_a_full_commit_only() -> None:
     assert run.check_server_spec(f"git+https://github.com/musharna/jobd@{sha}") == sha
     assert run.check_server_spec(run.SERVER) is None
     for bad in ("git+https://github.com/musharna/jobd@d2817e4", "jobd[mcp]==0.5.50",
-                "git+https://github.com/someone/jobd@" + sha):  # fmt: skip
+                "git+https://github.com/someone/jobd@" + sha,
+                f"git+https://github.com/musharna/jobd@{sha}\n"):  # fmt: skip
         with pytest.raises(SystemExit):
             run.check_server_spec(bad)
     cmd = run.server_cmd(f"git+https://github.com/musharna/jobd@{sha}", "2026-10-18")
