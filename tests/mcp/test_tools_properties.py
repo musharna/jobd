@@ -511,3 +511,24 @@ def test_array_wait_aggregate_agrees_with_its_members(script, timeout):
     assert out["warnings"] == ["w"]
     # Never waits past the (clamped) deadline by more than one poll interval.
     assert now[0] <= min(timeout, MAX_WAIT_S) + tools.POLL_INTERVAL_S
+
+
+def test_read_states_floor_says_which_jobs_each_page_had_to_hold():
+    """floor: None for a whole page, the oldest id for a cut one, and no entry
+    for a cut page that came back empty (the jobs counted left before the
+    rows were read), which can vouch for no job."""
+
+    class Pages:
+        def list_jobs_with_total(self, *, state, project, limit, offset=0):
+            return {
+                "queued": ([{"id": 9, "state": "queued"}, {"id": 7, "state": "queued"}], 5),
+                "running": ([{"id": 3, "state": "running"}], 1),
+                "assigned": ([], 2),
+            }[state]
+
+    rows, counts, matched, floor = tools._read_states(
+        Pages(), ["queued", "running", "assigned"], None, 2
+    )
+    assert floor == {"queued": 7, "running": None}
+    assert counts == {"queued": 5, "running": 1, "assigned": 2}
+    assert sorted(rows) == [3, 7, 9] and matched == 8
