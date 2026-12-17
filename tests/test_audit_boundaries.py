@@ -23,6 +23,7 @@ import json
 import math
 import threading
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -74,16 +75,10 @@ def _job_ids(api: TestClient) -> list[int]:
 
 
 # --------------------------------------------------------------------------
-# Lone surrogates: accepted by the strict JSON reader, refused by every writer
+# Lone surrogates: no stored row may break a later read (fixed on main 2026-12-15)
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="/submit stores a cmd arg holding a lone surrogate, answers 500, and "
-    "every later GET /jobs and GET /jobs/{id} answers 500",
-)
 def test_a_cmd_arg_with_a_lone_surrogate_does_not_break_the_job_list(api):
     # Control: a non-ASCII argument that UTF-8 can hold round-trips exactly.
     ok = _post_raw(api, "/submit", {**SUBMIT, "cmd": ["echo", "é ✓"]})
@@ -104,12 +99,6 @@ def test_a_cmd_arg_with_a_lone_surrogate_does_not_break_the_job_list(api):
     assert sorted(j["id"] for j in listed.json()) == expected
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="/submit accepts an env value holding a lone surrogate; /next-job then "
-    "claims the job (state 'assigned') and answers 500, so no worker ever gets it",
-)
 def test_an_env_value_with_a_lone_surrogate_does_not_strand_a_claimed_job(api):
     # Control: a claim delivers the job's real env to the worker.
     ok = _post_raw(api, "/submit", {**SUBMIT, "env": {"GREETING": "héllo"}})
@@ -135,12 +124,6 @@ def test_an_env_value_with_a_lone_surrogate_does_not_strand_a_claimed_job(api):
     assert stranded == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="/heartbeat stores a tag holding a lone surrogate (200), and every "
-    "later GET /workers answers 500",
-)
 def test_a_worker_tag_with_a_lone_surrogate_does_not_break_the_worker_list(api):
     ok = _post_raw(api, "/heartbeat", {**HEARTBEAT, "tags": ["cuda-8gb", "é"]})
     assert ok.status_code == 200, ok.text
@@ -157,12 +140,6 @@ def test_a_worker_tag_with_a_lone_surrogate_does_not_break_the_worker_list(api):
     assert hosts == (["h1", "h2"] if bad.status_code == 200 else ["h1"])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="POST /events stores a payload holding a lone surrogate (204), and "
-    "every later GET /events answers 500",
-)
 def test_an_event_payload_with_a_lone_surrogate_does_not_break_the_event_feed(api):
     ok = _post_raw(
         api, "/events", {"source": "hook", "event": "audit-probe", "payload": {"k": "é"}}
@@ -182,12 +159,6 @@ def test_an_event_payload_with_a_lone_surrogate_does_not_break_the_event_feed(ap
     assert after.json()[0]["payload"] == {"k": "é"}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="/submit answers 500 (a retryable server error, not a 422) when a "
-    "plain string field holds a lone surrogate: SQLite's driver cannot encode it",
-)
 @pytest.mark.parametrize(
     "field",
     [
@@ -300,12 +271,6 @@ def test_env_number_blank_zero_negative_and_unparseable(monkeypatch):
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=(ValueError, OverflowError),
-    reason="JOBD_ENV_SCRUB_HOURS=nan, inf or 1e300 passes sweeper.check_env() (envnum "
-    "accepts any float), then timedelta(hours=...) raises in every sweep's env scrub",
-)
 @pytest.mark.parametrize("value", ["nan", "inf", "1e300"])
 def test_env_scrub_hours_that_no_timedelta_holds(api, monkeypatch, value):
     # Control: an ordinary window scrubs a job finished before it.
@@ -323,12 +288,6 @@ def test_env_scrub_hours_that_no_timedelta_holds(api, monkeypatch, value):
     assert api.app.state.scrub_terminal_env() == 0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=OverflowError,
-    reason="JOBD_JOB_RETENTION_DAYS=1000000 passes check_env(), then "
-    "now - timedelta(days=...) leaves datetime's range in every sweep's prune",
-)
 def test_job_retention_days_past_year_one(api, monkeypatch):
     # Control: one day prunes a job that finished two days ago.
     monkeypatch.setenv("JOBD_JOB_RETENTION_DAYS", "1")
@@ -356,13 +315,6 @@ def _age_heartbeat(api: TestClient, host: str, seconds: float) -> None:
         conn.execute(update(Worker).where(Worker.host == host).values(last_heartbeat=then))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=OverflowError,
-    reason="JOBD_STALE_WORKER_THRESHOLD_S=10**11 passes check_env(), then "
-    "now - timedelta(seconds=...) raises inside sweep_once's first transaction, "
-    "so no sweep phase (reclaim, timeouts, prunes) ever runs",
-)
 def test_stale_worker_threshold_past_year_one(api, monkeypatch):
     # Control: 90 s of silence is past the 60 s threshold, short of offline (120 s).
     monkeypatch.setenv("JOBD_STALE_WORKER_THRESHOLD_S", "60")
@@ -384,38 +336,59 @@ def test_stale_worker_threshold_past_year_one(api, monkeypatch):
     strict=True,
     raises=OverflowError,
     reason="JOBD_WORKER_DRAIN_GRACE_S=inf passes the worker's start-up check, then "
-    "drain_in_flight's Thread.join(inf) raises before any job thread is joined",
+    "drain_in_flight joins a live job thread with timeout inf, which Thread.join "
+    "refuses with OverflowError",
 )
 def test_drain_grace_that_no_join_timeout_holds(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("JOBD_WORKER_CONFIG", raising=False)
-    monkeypatch.setattr(job_worker, "_drain_hooks", {})
+    hooks: dict = {}
+    monkeypatch.setattr(job_worker, "_drain_hooks", hooks)
     monkeypatch.setattr(job_worker, "_drain_event", threading.Event())
-    done = threading.Thread(target=lambda: None)
-    done.start()
-    done.join()
+    # The module's clock is scripted: the first read (the deadline) is 1000,
+    # every later read (each join's remaining budget) is 1e12 seconds on. A
+    # finite deadline then leaves a join budget of 0, so the real join returns
+    # at once on the live thread below; an infinite one leaves inf.
+    reads: list[float] = []
 
-    # Control: a finite grace joins the (finished) thread and reports it.
-    monkeypatch.setenv("JOBD_WORKER_DRAIN_GRACE_S", "0.01")
-    job_worker._check_startup_config()
-    assert job_worker._drain_grace_s() == 0.01
-    assert job_worker.drain_in_flight([done], grace_s=job_worker._drain_grace_s()) == {
-        "signaled": 0,
-        "aborted": 0,
-    }
-    # Zero, negative and NaN all mean the default, as documented.
-    for v in ("0", "-5", "nan"):
-        monkeypatch.setenv("JOBD_WORKER_DRAIN_GRACE_S", v)
-        assert job_worker._drain_grace_s() == job_worker.DRAIN_GRACE_DEFAULT_S
+    def monotonic() -> float:
+        reads.append(1000.0 if not reads else 1000.0 + 1e12)
+        return reads[-1]
 
-    if _start_up_refuses(
-        monkeypatch, "JOBD_WORKER_DRAIN_GRACE_S", "inf", job_worker._check_startup_config
-    ):
-        return
-    assert job_worker.drain_in_flight([done], grace_s=job_worker._drain_grace_s()) == {
-        "signaled": 0,
-        "aborted": 0,
-    }
+    monkeypatch.setattr(job_worker, "time", SimpleNamespace(monotonic=monotonic))
+    # A job thread that is alive whenever drain_in_flight joins it: on
+    # Python 3.11/3.12 joining a thread that has already ended never looks at
+    # the timeout, so a finished thread hid this defect there.
+    release = threading.Event()
+    job = threading.Thread(target=release.wait, daemon=True)
+    job.start()
+    graces: list[float] = []
+    hooks[7] = lambda reason, grace: graces.append(grace)
+    try:
+        # Control: a finite grace reaches the job's hook, and the join gives up
+        # on the still-running thread and counts it.
+        monkeypatch.setenv("JOBD_WORKER_DRAIN_GRACE_S", "0.01")
+        job_worker._check_startup_config()
+        assert job_worker._drain_grace_s() == 0.01
+        summary = job_worker.drain_in_flight([job], grace_s=job_worker._drain_grace_s())
+        assert summary == {"signaled": 1, "aborted": 1}
+        assert graces == [0.01]
+        assert job.is_alive()
+        # Zero, negative and NaN all mean the default, as documented.
+        for v in ("0", "-5", "nan"):
+            monkeypatch.setenv("JOBD_WORKER_DRAIN_GRACE_S", v)
+            assert job_worker._drain_grace_s() == job_worker.DRAIN_GRACE_DEFAULT_S
+
+        if _start_up_refuses(
+            monkeypatch, "JOBD_WORKER_DRAIN_GRACE_S", "inf", job_worker._check_startup_config
+        ):
+            return
+        reads.clear()
+        summary = job_worker.drain_in_flight([job], grace_s=job_worker._drain_grace_s())
+        assert summary == {"signaled": 1, "aborted": 1}
+    finally:
+        release.set()
+        job.join()
 
 
 # --------------------------------------------------------------------------
