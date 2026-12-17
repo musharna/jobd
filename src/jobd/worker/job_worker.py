@@ -612,10 +612,12 @@ def _watch_adopted_job(
         # body, `null`) is a poll that read nothing, as an outage is. Raising
         # here ended the watch as a watcher crash and reported the still-running
         # process `failed`.
+        # Every exception, not only ValueError: a reply nested deeper than the
+        # recursion limit raises RecursionError from the JSON decoder.
         try:
             body = r.json()
-        except ValueError as e:
-            log.error("adopted job %s: GET /signal reply is not JSON: %s", job_id, e)
+        except Exception as e:  # noqa: BLE001 - any unreadable reply is no signal
+            log.error("adopted job %s: GET /signal reply could not be read: %r", job_id, e)
             return None
         if not isinstance(body, dict):
             log.error(
@@ -687,10 +689,12 @@ def _start_adopted_watchers(
                 daemon=True,
                 name=f"adopt-{job_id}",
             ).start()
-        except RuntimeError as e:
+        except Exception as e:  # noqa: BLE001 - RuntimeError or MemoryError, per job
             # The watcher owns releasing the reservation, and there is none. Give
             # it back so the next heartbeat that lists the job tries again, and
-            # go on to the rest of the list.
+            # go on to the rest of the list. `Thread.start` raises RuntimeError
+            # when the OS refuses a thread and MemoryError when the allocation
+            # before that fails; either is this one job's.
             with _in_flight_lock:
                 _in_flight.pop(job_id, None)
             log.error("adopted job %s: cannot start a watcher: %s", job_id, e)
@@ -1261,7 +1265,8 @@ def _check_startup_config() -> None:
         _env_int(name)
     _max_concurrent_jobs()
     _drain_grace_s()
-    _watchdog_kill_grace_s()
+    # JOBD_WORKER_WATCHDOG_KILL_GRACE_S is not checked here: it is read into
+    # WATCHDOG_KILL_GRACE_S when this module is imported, which raises first.
     _load_worker_config()
 
 

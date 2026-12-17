@@ -223,14 +223,27 @@ def _reset_adopt_registries() -> None:
         jw._adopted_roots.pop(JOB_ID, None)
 
 
+class _RaisingJson(httpx.Response):
+    """A 200 whose decoder raises something that is not a ValueError, as the
+    JSON decoder does past the recursion limit (the next case drives that for
+    real where the interpreter raises it; this one does on every version)."""
+
+    def json(self, **kwargs):
+        raise RecursionError("maximum recursion depth exceeded while decoding a JSON array")
+
+
 @pytest.mark.parametrize(
     "bad",
     [
         _answer(status_code=200, content=b"<html>proxy error</html>"),
         _answer(status_code=200, json=None),
         _answer(status_code=200, json=["cancel"]),
+        # 3.11-3.13 raise RecursionError on this; an interpreter that parses it
+        # returns a list, which is no signal either.
+        _answer(status_code=200, content=b"[" * 100_000 + b"]" * 100_000),
+        _RaisingJson(200, request=httpx.Request("GET", "http://b/jobs/1/signal")),
     ],
-    ids=["not-json", "json-null", "json-list"],
+    ids=["not-json", "json-null", "json-list", "json-too-deep", "decoder-raises-non-valueerror"],
 )
 def test_an_unreadable_signal_reply_does_not_end_an_adopted_watch(monkeypatch, bad):
     """The watch outlives an unreadable reply and still hears the cancel after it."""
@@ -297,11 +310,20 @@ def test_log_records_name_the_failed_log_post(tmp_path, no_backoff, worker_recor
 # --- 5. a job thread that cannot be started -----------------------------------
 
 
-class _Unstartable(threading.Thread):
-    """A thread the host will not start, as under thread or memory exhaustion."""
+# What `Thread.start` raises when the host is out of threads (the OS refuses
+# one) and when it is out of memory (the allocation before that fails).
+START_ERRORS = [RuntimeError("can't start new thread"), MemoryError()]
+START_ERROR_IDS = ["no-thread", "no-memory"]
 
-    def start(self):
-        raise RuntimeError("can't start new thread")
+
+def _unstartable(error: BaseException) -> type[threading.Thread]:
+    class _Unstartable(threading.Thread):
+        """A thread the host will not start."""
+
+        def start(self):
+            raise error
+
+    return _Unstartable
 
 
 def _clear_in_flight() -> None:
@@ -310,15 +332,17 @@ def _clear_in_flight() -> None:
         jw._adopt_done.clear()
 
 
-def test_a_dispatch_whose_thread_cannot_start_gives_its_slot_back(monkeypatch):
+@pytest.mark.parametrize("error", START_ERRORS, ids=START_ERROR_IDS)
+def test_a_dispatch_whose_thread_cannot_start_gives_its_slot_back(monkeypatch, error):
     """The reservation used to stay forever: the slot was gone and every
     heartbeat named the job in flight, so the broker never reclaimed it."""
     _clear_in_flight()
     threads: list[threading.Thread] = []
-    monkeypatch.setattr(jw.threading, "Thread", _Unstartable)
+    monkeypatch.setattr(jw.threading, "Thread", _unstartable(error))
     try:
-        with pytest.raises(RuntimeError, match="can't start new thread"):
+        with pytest.raises(type(error)) as raised:
             jw._reserve_and_dispatch({"id": 41}, job_threads=threads, run_in_thread=print)
+        assert raised.value is error  # the start's own error, to the poll loop's log
         assert jw._in_flight_ids() == []
         assert threads == []
 
@@ -335,7 +359,8 @@ def test_a_dispatch_whose_thread_cannot_start_gives_its_slot_back(monkeypatch):
         _clear_in_flight()
 
 
-def test_an_adopted_watcher_that_cannot_start_does_not_strand_the_others(monkeypatch):
+@pytest.mark.parametrize("error", START_ERRORS, ids=START_ERROR_IDS)
+def test_an_adopted_watcher_that_cannot_start_does_not_strand_the_others(monkeypatch, error):
     """One adopted job whose watcher thread cannot start used to keep its
     reservation forever (so no later heartbeat would retry it) and raise out of
     the loop, so the jobs after it in the same list were never watched."""
@@ -345,7 +370,7 @@ def test_an_adopted_watcher_that_cannot_start_does_not_strand_the_others(monkeyp
     class _FirstUnstartable(threading.Thread):
         def start(self):
             if self.name == "adopt-51":
-                raise RuntimeError("can't start new thread")
+                raise error
             started.append(self.name)  # recorded, not run: no real watch here
 
     monkeypatch.setattr(jw.threading, "Thread", _FirstUnstartable)
