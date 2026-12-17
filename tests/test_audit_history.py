@@ -711,7 +711,7 @@ def test_worker_start_up_check_does_not_probe_capabilities(monkeypatch, tmp_path
 
 
 # ==========================================================================
-# Bugs of the same classes still present (strict xfail; see the PR body)
+# Bugs of the same classes found by this audit (strict xfail while open)
 # ==========================================================================
 
 
@@ -776,19 +776,17 @@ def test_profile_entry_with_a_name_key_is_not_a_keyword_collision(tmp_path):
         assert loaded["small"].name == "small" and loaded["small"].cpus == 2
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="JOBD_ENV_SCRUB_HOURS=nan/inf passes check_env, then every env-scrub pass raises",
-)
 @pytest.mark.parametrize("value", ["nan", "inf"])
 def test_env_scrub_hours_that_no_timedelta_holds_is_refused_at_start_up(
     monkeypatch, tmp_path, value
 ):
     """Class of 5ab48ff/da9959f (a parse gate wider than its consumer): the
     sweep knobs are checked at start-up "so the broker refuses to start rather
-    than fail every sweep", but float() reads nan and inf, and
-    `timedelta(hours=...)` raises on both, so the scrub that masks secrets at
-    rest fails on every pass and never runs."""
+    than fail every sweep", but float() read nan and inf, and
+    `timedelta(hours=...)` raised on both, so the scrub that masks secrets at
+    rest failed on every pass and never ran. Found by this audit as a strict
+    xfail; fixed on main by 37bbaa1 (nan is refused at start-up, an infinite
+    window is survived), so it is now a plain regression test."""
     engine = create_engine(f"sqlite:///{tmp_path}/scrub.db")
     init_db(engine)
     session_local = sessionmaker(engine)
