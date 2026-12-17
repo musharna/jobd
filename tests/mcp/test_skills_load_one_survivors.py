@@ -22,7 +22,7 @@ from jobd.mcp import skills
 
 _FILE_LIMIT = 102_400
 _SKILL_LIMIT = 409_600
-_RULE = "^[a-z0-9]+(-[a-z0-9]+)*$"
+_RULE = "^[a-z0-9]+(-[a-z0-9]+)*\\Z"
 
 
 def _md(name: str) -> bytes:
@@ -105,6 +105,18 @@ def test_a_name_off_the_rule_is_refused_by_exact_message(tmp_path, name):
     d = _skill(tmp_path, name)
     assert _refusal(d) == f"{d}: skill name {name!r} breaks the naming rule {_RULE}"
     assert skills._load_one(_skill(tmp_path, "a-b-9")).name == "a-b-9"
+
+
+def test_a_name_with_a_trailing_newline_is_refused(tmp_path):
+    # `$` without MULTILINE also matches before a final "\n", so the rule let a
+    # directory named "a-b\n" through and it loaded as skill://a-b\n/SKILL.md.
+    # Its frontmatter names it the same way, so only the name rule can refuse it.
+    name = "a-b\n"
+    d = tmp_path / name
+    d.mkdir()
+    (d / "SKILL.md").write_bytes(b'---\nname: "a-b\\n"\ndescription: Does a thing.\n---\n')
+    assert _refusal(d) == f"{d}: skill name {name!r} breaks the naming rule {_RULE}"
+    assert skills._load_one(_skill(tmp_path, "a-b")).name == "a-b"
 
 
 def test_a_missing_skill_md_is_refused_by_exact_message(tmp_path):
