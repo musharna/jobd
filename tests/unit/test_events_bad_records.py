@@ -171,6 +171,22 @@ def test_a_read_with_no_rotation_reads_the_backup_it_found(tmp_path):
     assert appended
 
 
+def test_a_backup_deleted_during_a_read_is_not_an_error(tmp_path):
+    # An operator clears the old backup while a read is in the live file: the
+    # read returns what is left, not a 500. (Its positive control is the
+    # no-rotation test above, which reads the backup it found.)
+    backup = tmp_path / events.ROTATED_FILENAME
+    _write_lines(backup, [json.dumps(_row(0)), json.dumps(_row(1))])
+    _write_lines(tmp_path / events.EVENTS_FILENAME, [json.dumps(_row(2)), json.dumps(_row(3))])
+
+    def match(row):
+        if row["job_id"] == 2:
+            backup.unlink(missing_ok=True)
+        return True
+
+    assert _ids(events.read_events(tmp_path, match=match, cutoff=None, limit=10)) == [2, 3]
+
+
 def test_a_read_that_began_with_no_backup_does_not_read_one_rotated_in_since(tmp_path, monkeypatch):
     # The first rotation lands mid-read: the new backup is the live file the
     # read has just gone through.
