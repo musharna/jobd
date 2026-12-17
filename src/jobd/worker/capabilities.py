@@ -55,10 +55,12 @@ def _has_nvidia() -> bool:
         import pynvml
 
         pynvml.nvmlInit()
-        pynvml.nvmlShutdown()
-        return True
     except Exception:
         return False
+    # The init answered the question; a shutdown that fails does not unfind the GPU.
+    with contextlib.suppress(Exception):
+        pynvml.nvmlShutdown()
+    return True
 
 
 # VRAM tier thresholds in GiB. A worker advertises every tier its total VRAM
@@ -80,7 +82,9 @@ def _max_cuda_vram_gb() -> int:
     the GPU silently fails to advertise its own class. Rounding to 12 is the
     intuitive answer.
 
-    Returns 0 if pynvml isn't available or no devices are visible.
+    Returns 0 if pynvml isn't available or no devices are visible. A device
+    whose handle or memory query raises (a GPU NVML reports as lost) is
+    skipped: the cards beside it still count.
     """
     try:
         import pynvml
@@ -90,8 +94,11 @@ def _max_cuda_vram_gb() -> int:
             count = pynvml.nvmlDeviceGetCount()
             best = 0
             for i in range(count):
-                handle = pynvml.nvmlDeviceGetHandleByIndex(i)
-                info = pynvml.nvmlDeviceGetMemoryInfo(handle)
+                try:
+                    handle = pynvml.nvmlDeviceGetHandleByIndex(i)
+                    info = pynvml.nvmlDeviceGetMemoryInfo(handle)
+                except Exception:
+                    continue
                 gb = round(info.total / (1024**3))
                 if gb > best:
                     best = gb
@@ -115,24 +122,47 @@ def _wsl() -> bool:
         return False
 
 
+def _system_battery_status(supply: Path) -> str | None:
+    """The `status` of `supply` if it is one of the host's own batteries, None if
+    it is not a battery or is a peripheral's (`scope` Device: a wireless mouse
+    or headset). Raises OSError if any of it cannot be read, FileNotFoundError
+    for a battery with no `status`."""
+    type_f = supply / "type"
+    if not type_f.exists() or type_f.read_text().strip() != "Battery":
+        return None
+    scope_f = supply / "scope"
+    if scope_f.exists() and scope_f.read_text().strip() == "Device":
+        return None
+    return (supply / "status").read_text().strip()
+
+
 def _on_battery() -> bool | None:
-    """Return True if any battery reports Discharging, False if none are, None if unknown."""
+    """Return True if any of the host's batteries reports Discharging, False if
+    there is one and none are, None if unknown (no battery, or one that could
+    not be read). Peripheral batteries (`scope` Device) are not the host's.
+    The answer does not depend on the order the supplies are listed in."""
     try:
         if not _POWER_SUPPLY_ROOT.exists():
             return None
-        found_any = False
-        for p in _POWER_SUPPLY_ROOT.iterdir():
-            type_f = p / "type"
-            if type_f.exists() and type_f.read_text().strip() == "Battery":
-                status_f = p / "status"
-                if not status_f.exists():
-                    return None
-                if status_f.read_text().strip() == "Discharging":
-                    return True
-                found_any = True
-        return False if found_any else None
+        supplies = list(_POWER_SUPPLY_ROOT.iterdir())
     except OSError:
         return None
+    found_any = False
+    unknown = False
+    for p in supplies:
+        try:
+            status = _system_battery_status(p)
+        except OSError:
+            unknown = True
+            continue
+        if status is None:
+            continue
+        if status == "Discharging":
+            return True
+        found_any = True
+    if unknown or not found_any:
+        return None
+    return False
 
 
 def _auto_tags() -> list[str]:

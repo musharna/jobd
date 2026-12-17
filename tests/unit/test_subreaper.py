@@ -135,7 +135,9 @@ def test_sweep_reparented_orphans_synthetic(monkeypatch):
                 raise OSError("ENOENT")
             import io
 
-            return io.StringIO(content)
+            # `_read_ppid` reads the stat as bytes, as the kernel serves it.
+            assert a == ("rb",), a
+            return io.BytesIO(content.encode())
         return real_open(path, *a, **kw)
 
     monkeypatch.setattr("builtins.open", fake_open)

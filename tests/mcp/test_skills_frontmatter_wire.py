@@ -20,7 +20,9 @@ before the fix:
    which file broke it.
 4. The name rule used `re.match` with `$`, which also matches before a
    trailing newline: a directory named `ok\\n` with `name: "ok\\n"` loaded and
-   served `skill://ok\\n/SKILL.md`.
+   served `skill://ok\\n/SKILL.md`. Main fixed the pattern (it now ends in
+   `\\Z`) in parallel; the test below keeps the case pinned through a whole
+   skill whose frontmatter name matches the directory.
 
 Every expected message is written out here, not read from `jobd.mcp.skills`,
 and each refusal sits beside a skill that loads, in the same test.
@@ -300,7 +302,7 @@ def test_a_supporting_file_that_is_not_utf8_is_a_skill_error_naming_it(tmp_path)
 def test_a_name_with_a_trailing_newline_breaks_the_naming_rule(tmp_path):
     bad = _skill(tmp_path / "bad", b'---\nname: "ok\\n"\ndescription: d\n---\n', name="ok\n")
     assert _refusal(tmp_path / "bad") == (
-        f"{bad}: skill name 'ok\\n' breaks the naming rule ^[a-z0-9]+(-[a-z0-9]+)*$"
+        f"{bad}: skill name 'ok\\n' breaks the naming rule ^[a-z0-9]+(-[a-z0-9]+)*\\Z"
     )
     _skill(tmp_path / "good", b"---\nname: ok\ndescription: d\n---\n")
     assert skills.load_skills(tmp_path / "good")[0].name == "ok"

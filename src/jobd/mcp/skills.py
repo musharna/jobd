@@ -40,7 +40,7 @@ _TTL_MS = 300_000
 _CACHE_SCOPE: Literal["public"] = "public"
 
 # Agent Skills naming rule: lowercase alphanumerics and single hyphens, <= 64.
-_NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+_NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*\Z")
 _NAME_MAX = 64
 # Claude Code refuses a text file over 100 KB or a skill over 400 KB. They are
 # stricter than the spec's 16 MiB, and Claude Code is the client this serves.
@@ -259,8 +259,7 @@ def _parse_frontmatter(path: Path, data: bytes) -> dict[str, Any]:
 
 def _load_one(skill_dir: Path) -> Skill:
     name = skill_dir.name
-    # fullmatch: with match, `$` also matches before a trailing newline.
-    if len(name) > _NAME_MAX or not _NAME_RE.fullmatch(name):
+    if len(name) > _NAME_MAX or not _NAME_RE.match(name):
         raise SkillError(
             f"{skill_dir}: skill name {name!r} breaks the naming rule {_NAME_RE.pattern}"
         )

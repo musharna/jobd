@@ -103,6 +103,9 @@ def _probe(
     )
     # The module has no global `open`; this one shadows the builtin for it alone.
     monkeypatch.setattr(gpu_holder_probe, "open", fake_open, raising=False)
+    # `live=None` is a host with no /proc at all; any set, even an empty one, is a
+    # host whose /proc has exactly those PIDs.
+    monkeypatch.setattr(gpu_holder_probe, "_proc_mounted", lambda: live is not None)
     seen.pids = gpu_holder_probe._fuser_nvidia_pids()
     return seen
 
@@ -146,12 +149,12 @@ def test_a_missing_fuser_is_looked_up_by_name_and_skips_the_run(monkeypatch, cap
 
 def test_fuser_is_run_verbosely_on_every_node_with_both_streams_as_text_within_5_s(monkeypatch):
     """The whole call: argv (a list, in this order, every node), the two capture
-    flags and the timeout. Nothing else is passed."""
+    flags, the decoding that cannot raise, and the timeout. Nothing else is passed."""
     seen = _probe(monkeypatch, nodes=("/dev/nvidia0", "/dev/nvidiactl"), stdout="4242")
     assert seen.run == [
         (
             (["fuser", "-v", "/dev/nvidia0", "/dev/nvidiactl"],),
-            {"capture_output": True, "text": True, "timeout": 5},
+            {"capture_output": True, "text": True, "errors": "replace", "timeout": 5},
         )
     ]
     assert seen.pids == {4242}
@@ -273,11 +276,16 @@ def test_pids_without_a_proc_entry_are_dropped_and_every_candidate_is_checked(mo
 
 def test_with_no_proc_at_all_the_candidates_come_back_unchecked(monkeypatch):
     """A host without /proc (the non-Linux test environments the fallback is for):
-    every check misses, and the raw set is returned rather than nothing. With one
-    candidate alive the same call returns that one alone."""
+    nothing is opened, and the raw set is returned rather than nothing. With /proc
+    there and one candidate alive the same call returns that one alone, and with
+    none alive it returns nothing (it used to fall back to the raw set then too)."""
     seen = _probe(monkeypatch, stdout="111 222", live=None)
     assert seen.pids == {111, 222}
-    assert sorted(path for path, _, _ in seen.opened) == ["/proc/111/comm", "/proc/222/comm"]
+    assert seen.opened == []
 
     one = _probe(monkeypatch, stdout="111 222", live={222})
     assert one.pids == {222}
+    assert sorted(path for path, _, _ in one.opened) == ["/proc/111/comm", "/proc/222/comm"]
+
+    none = _probe(monkeypatch, stdout="111 222", live=set())
+    assert none.pids == set()

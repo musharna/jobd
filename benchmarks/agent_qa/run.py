@@ -82,7 +82,7 @@ MODEL = "claude-opus-5-5"
 DEFAULT_MODEL = MODEL
 VERSION = "0.5.52"  # latest jobd on PyPI, 2026-10-20 (0.5.51 for the 10-16 and 10-18 sweeps)
 SERVER = f"jobd[mcp]=={VERSION}"
-GIT_SPEC = re.compile(r"^git\+https://github\.com/musharna/jobd@([0-9a-f]{40})$")
+GIT_SPEC = re.compile(r"^git\+https://github\.com/musharna/jobd@([0-9a-f]{40})\Z")
 MCP_SERVER = ["uvx", "--from", SERVER, "jobd-mcp"]
 CLI = ["uvx", "--from", f"jobd=={VERSION}", "job"]
 PAUSE_AT = 0.85  # five-hour utilization that pauses the sweep until its reset
