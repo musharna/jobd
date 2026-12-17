@@ -491,6 +491,7 @@ def load_classifier_rules(path: Path | str) -> list[ClassifierRule]:
 
 
 _CONFIDENCES = ("high", "medium", "low")
+_MATCH_KEYS = ("command_regex", "command_contains")
 
 
 def _classifier_rule(r: object, position: int, where: str) -> ClassifierRule | None:
@@ -506,7 +507,9 @@ def _classifier_rule(r: object, position: int, where: str) -> ClassifierRule | N
     with it still boots and every other rule still answers.
     """
     if not isinstance(r, dict):
-        raise ValueError(f"{where} rule #{position} must be a mapping, got {type(r).__name__}")
+        raise ValueError(
+            f"{where} rule #{position} {r!r} must be a mapping, got {type(r).__name__}"
+        )
     label = repr(r["id"]) if isinstance(r.get("id"), str) else f"#{position}"
     for key in ("id", "suggest_profile", "confidence"):
         if key not in r:
@@ -528,10 +531,20 @@ def _classifier_rule(r: object, position: int, where: str) -> ClassifierRule | N
     match_contains: list[str] = []
     for m in _section(r, "match", list, f"{where} rule {label}"):
         if not isinstance(m, dict):
-            # Was a TypeError when the string happened to contain a key name
-            # (`"command_regex" in m` is a substring test) and silence otherwise.
-            log.warning("%s rule %s match item %r is not a mapping — ignoring it", where, label, m)
-            continue
+            # The old loader asked `"command_regex" in m`. On a string or a
+            # list that is a membership test, False unless a key name is in
+            # it, so such an item was skipped and the broker booted: it still
+            # is, now with a warning. Anything else (a number, a null, a
+            # string or list holding a key name) raised TypeError and stopped
+            # the broker, and still does, as a ValueError naming the rule.
+            if isinstance(m, (str, list)) and not any(k in m for k in _MATCH_KEYS):
+                log.warning(
+                    "%s rule %s match item %r is not a mapping — ignoring it", where, label, m
+                )
+                continue
+            raise ValueError(
+                f"{where} rule {label} match item {m!r} must be a mapping, got {type(m).__name__}"
+            )
         if "command_regex" in m:
             pattern = m["command_regex"]
             if not isinstance(pattern, str):

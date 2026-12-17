@@ -331,8 +331,8 @@ def test_classify_answers_past_a_bad_rule_through_the_real_route(tmp_path):
 @pytest.mark.parametrize(
     ("rule", "message"),
     [
-        ("foo", "classifier.yaml rule #1 must be a mapping, got str"),
-        ("", "classifier.yaml rule #1 must be a mapping, got NoneType"),
+        ("foo", "classifier.yaml rule #1 'foo' must be a mapping, got str"),
+        ("", "classifier.yaml rule #1 None must be a mapping, got NoneType"),
         (
             "{suggest_profile: p, confidence: high}",
             "classifier.yaml rule #1 is missing id",
@@ -357,8 +357,12 @@ def test_a_rule_that_stopped_the_broker_is_still_refused_now_naming_it(tmp_path,
     assert [r.id for r in load_classifier_rules(path)] == ["good"]
 
 
-@pytest.mark.parametrize("item", ["foo", "command_regex", "xcommand_containsx", "5"])
-def test_a_match_item_that_is_not_a_mapping_is_dropped_with_a_warning(tmp_path, caplog, item):
+@pytest.mark.parametrize("item", ["foo", "[a, b]"])
+def test_a_match_item_the_old_loader_skipped_is_still_skipped_now_with_a_warning(
+    tmp_path, caplog, item
+):
+    # The old loader asked `"command_regex" in item`: False on a string or list
+    # holding no key name, so it skipped the item without a word and booted.
     path = tmp_path / "classifier.yaml"
     path.write_text(
         "rules:\n"
@@ -376,7 +380,35 @@ def test_a_match_item_that_is_not_a_mapping_is_dropped_with_a_warning(tmp_path, 
             confidence="high",
         )
     ]
-    shown = repr(5) if item == "5" else repr(item)
+    shown = "'foo'" if item == "foo" else "['a', 'b']"
     assert _warnings(caplog) == [
         f"classifier.yaml rule 'r' match item {shown} is not a mapping — ignoring it"
     ]
+
+
+@pytest.mark.parametrize(
+    ("item", "shown", "type_name"),
+    [
+        ("command_regex", "'command_regex'", "str"),
+        ("xcommand_containsx", "'xcommand_containsx'", "str"),
+        ("[command_regex]", "['command_regex']", "list"),
+        ("5", "5", "int"),
+        ("null", "None", "NoneType"),
+    ],
+)
+def test_a_match_item_that_stopped_the_broker_is_still_refused_now_naming_it(
+    tmp_path, item, shown, type_name
+):
+    # Each of these raised TypeError in the old loader (`in` on an int or None,
+    # or indexing a string or list by a key name it held).
+    path = tmp_path / "classifier.yaml"
+    path.write_text(
+        f"rules:\n  - {{id: r, suggest_profile: p, confidence: high, match: [{item}]}}\n"
+    )
+    with pytest.raises(ValueError) as exc:
+        load_classifier_rules(path)
+    assert str(exc.value) == (
+        f"classifier.yaml rule 'r' match item {shown} must be a mapping, got {type_name}"
+    )
+    path.write_text(f"rules:\n{_GOOD}")
+    assert [r.id for r in load_classifier_rules(path)] == ["good"]
