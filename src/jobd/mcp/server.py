@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import sys
 import time
@@ -11,7 +12,7 @@ import traceback
 from pathlib import Path
 from typing import Any
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, validators
 from mcp import types
 from mcp.server import Server, ServerRequestContext
 from mcp.server.stdio import stdio_server
@@ -158,6 +159,22 @@ class InvalidArguments(Exception):
         self.hint = hint
 
 
+def _is_finite_number(checker: Any, instance: Any) -> bool:
+    # JSON has no NaN or Infinity, but the stdio transport's parser accepts the
+    # literals, and JSON Schema's `number` takes them: a `minimum` is false for
+    # NaN either way round. One passed validation and reached httpx's strict
+    # encoder as an `internal_error` (review 2026-12-15); the broker's own
+    # models refuse non-finite floats too.
+    if isinstance(instance, float) and not math.isfinite(instance):
+        return False
+    return Draft202012Validator.TYPE_CHECKER.is_type(instance, "number")
+
+
+_Validator = validators.extend(
+    Draft202012Validator,
+    type_checker=Draft202012Validator.TYPE_CHECKER.redefine("number", _is_finite_number),
+)
+
 # One validator per tool, built from the SAME schema object advertised in
 # tools/list — so what an agent is told and what is enforced cannot diverge.
 # mcp 2.x does not validate tool arguments; 1.x did. Without this layer every
@@ -165,7 +182,7 @@ class InvalidArguments(Exception):
 _VALIDATORS: dict[str, Draft202012Validator] = {}
 for _entry in _TOOLS:
     Draft202012Validator.check_schema(_entry[2])
-    _VALIDATORS[_entry[0]] = Draft202012Validator(_entry[2])
+    _VALIDATORS[_entry[0]] = _Validator(_entry[2])
 
 
 def _validate_arguments(name: str, arguments: dict) -> None:
@@ -175,7 +192,11 @@ def _validate_arguments(name: str, arguments: dict) -> None:
     parts = []
     for e in errors:
         where = "/".join(str(p) for p in e.path) or "<arguments>"
-        parts.append(f"{where}: {e.message}")
+        message = e.message
+        if isinstance(e.instance, float) and not math.isfinite(e.instance):
+            # Not "nan is not of type 'number'": say why it is not a number.
+            message = f"{e.instance!r} is not a finite number (JSON has no NaN or Infinity)"
+        parts.append(f"{where}: {message}")
     schema = _VALIDATORS[name].schema
     props = schema.get("properties", {})
     # A key sent at the wrong nesting level is the common agent mistake (e.g.
@@ -215,9 +236,14 @@ def _log_call(name: str, arguments: dict | None, error_kind: str | None, ms: flo
     # replace every ALREADY-COMPUTED successful broker result with a logging
     # failure. Swallow filesystem errors; the call log is best-effort.
     try:
-        log_dir = Path(
-            os.environ.get("JOBD_MCP_LOG_DIR") or os.path.expanduser("~/.claude/state/jobd-mcp")
-        )
+        configured = os.environ.get("JOBD_MCP_LOG_DIR")
+        log_dir = Path(configured or os.path.expanduser("~/.claude/state/jobd-mcp"))
+        if not configured and not log_dir.is_absolute():
+            # No HOME and no passwd entry: expanduser hands `~/...` back
+            # unchanged, and mkdir made a directory named `~` in whatever the
+            # cwd was, often the user's checkout (review 2026-12-15). With no
+            # home there is no default log to write.
+            return
         log_dir.mkdir(parents=True, exist_ok=True)
         entry: dict[str, Any] = {
             "ts": time.time(),
@@ -375,6 +401,14 @@ def build_server(client: JobdClient | None = None) -> Server:
             # broker 422.
             error_kind = "invalid_arguments"
             return _error_result(error_kind, str(e), e.hint)
+        except asyncio.CancelledError:
+            # The client cancelled the request (or the session closed under
+            # it). No result goes back, and the call log recorded it with no
+            # `error_kind` — exactly as it records a success (review
+            # 2026-12-15). The dispatch thread runs on to its end; only this
+            # await is abandoned.
+            error_kind = "cancelled"
+            raise
         except Exception as e:  # noqa: BLE001 — the last-resort classification
             # Anything else is a failure inside this server or a malformed
             # broker reply — NOT the caller's arguments (those were validated).

@@ -19,7 +19,10 @@ sys.path.insert(0, str(SKILLS_AB))
 sys.path.insert(0, str(SKILLS_AB.parent))
 
 import run_skills  # noqa: E402
-from score_skills import check, effective_vram_gb, selfcheck  # noqa: E402
+from score_skills import check, effective_vram_gb, gpu_requested, selfcheck  # noqa: E402
+
+from jobd.matcher import _vram_request_gb  # noqa: E402
+from jobd.models import JobRequires  # noqa: E402
 
 TASKS = json.loads((SKILLS_AB / "tasks.json").read_text())
 
@@ -50,6 +53,15 @@ def test_selfcheck_catches_a_rule_that_passes_everything():
 )
 def test_effective_vram_follows_the_broker_order(args, want):
     assert effective_vram_gb(args) == want
+
+
+def test_a_cuda_tag_counts_only_where_the_broker_counts_it():
+    # The broker's matcher reads cuda-Ngb with startswith/endswith, so a tag with
+    # a trailing newline asks for no VRAM there; `$` let the scorer read it as N.
+    for tag, want in (("cuda-32gb", 32.0), ("cuda-32gb\n", 0.0)):
+        assert _vram_request_gb(0, JobRequires(needs=[tag])) == want
+        assert effective_vram_gb({"needs": [tag]}) == want
+        assert gpu_requested({"needs": [tag]}) is (want > 0)
 
 
 def _ev(*blocks):
