@@ -42,7 +42,7 @@ below fire beside it so an alert can name a single cause.
 | `unknown_project` | The typed `--project` was not registered and no `roots:` entry identified `cwd`; the job is priced at `_default`. |
 | `preflight_warning` | The preflight check on the command or environment reported something non-fatal. |
 | `cwd_route_warning` | `cwd` is reachable from some but not all otherwise-eligible workers. |
-| `serialization_warning` | A `depends_on` target was already terminal when the job was submitted. |
+| `serialization_warning` | Exactly one online worker can run the job, and every slot it advertises (`max_concurrent`) already holds a job, so the job will queue behind the oldest of them. |
 | `gpu_contention_warning` | The requested GPU is currently held by another process on the pinned host. |
 | `vram_fit_warning` | The job's VRAM request exceeds the usable free VRAM of every eligible worker, so it will queue until one frees up (often a `cuda-Ngb` tag on a card of that size, with no `vram_gb`). |
 | `sweep_warning` | The post-commit TOCTOU sweep found and cascaded a dependency that failed during submit. |

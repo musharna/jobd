@@ -118,7 +118,7 @@ _UNMATCHEABLE_WARNING_PREFIX = "no matching worker —"
 _BLOCKED_WARNING_PREFIX = "blocked: "
 _AUTO_PREEMPT_WARNING_PREFIX = "auto-preempted in favor of job "
 
-_SINCE_RELATIVE_RE = re.compile(r"^(\d+)([hdw])$")
+_SINCE_RELATIVE_RE = re.compile(r"^(\d+)([hdw])\Z")
 
 # depends_on terminal-state policy (see broker.state._deps_satisfied):
 #   default policy waits for COMPLETED; any-exit unblocks on any terminal.

@@ -218,6 +218,7 @@ async def test_the_match_is_exact_not_a_prefix(path, monkeypatch):
 
     class _Req:
         url = URL(f"http://broker{path}")
+        scope = {"path": path}
 
     with pytest.raises(HTTPException) as exc:
         await require_token(_Req(), authorization=None)  # type: ignore[arg-type]
@@ -259,6 +260,7 @@ async def test_probes_are_reachable_from_a_NON_TAILNET_source(path, monkeypatch)
         from starlette.datastructures import URL
 
         url = URL(f"http://broker{path}")
+        scope = {"path": path}
         client = _Client()
 
     mw = TailnetACLMiddleware(app=None)  # type: ignore[arg-type]
@@ -289,6 +291,7 @@ async def test_the_acl_still_rejects_a_container_on_a_real_route(monkeypatch):
 
     class _Req:
         url = URL("http://broker/workers")
+        scope = {"path": "/workers"}
         client = _Client()
 
     mw = TailnetACLMiddleware(app=None)  # type: ignore[arg-type]
