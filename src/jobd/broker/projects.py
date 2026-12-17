@@ -66,14 +66,7 @@ def _entry_to_jsonable(entry: ProjectEntry) -> dict:
 
 
 def _projects_to_jsonable(projects: dict[str, ProjectEntry]) -> dict[str, dict]:
-    # Walk a copy. `GET /projects` serializes the live table without
-    # `projects_mutation_lock` (taking it here would deadlock `_write_result`,
-    # which calls this while holding it), so a concurrent set/nudge minting a
-    # new project inserted a key mid-walk: "dictionary changed size during
-    # iteration", a 500 for the reader. `dict.copy` is one C-level step that no
-    # other thread can interleave with; the per-entry serialization below is
-    # Python code that can.
-    return {name: _entry_to_jsonable(entry) for name, entry in projects.copy().items()}
+    return {name: _entry_to_jsonable(entry) for name, entry in projects.items()}
 
 
 def _persist_projects(state: BrokerState) -> None:
@@ -107,9 +100,14 @@ def _persist_projects(state: BrokerState) -> None:
     try:
         tmp.write_text(yaml.safe_dump({"priorities": overrides}, sort_keys=False))
         os.replace(tmp, path)
-    except BaseException:
+    except BaseException as exc:
         # A write or rename that raised (disk full, read-only state dir) must not
         # leave its half-written temp file in the state dir, which is backed up
-        # with the DB. The caller still gets the original error.
-        tmp.unlink(missing_ok=True)
+        # with the DB. The removal can fail for the same reason the write did (a
+        # filesystem gone read-only refuses both); the caller still gets the
+        # original error, with a note naming the file left behind.
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError as cleanup:
+            exc.add_note(f"could not remove the temp file {tmp}: {cleanup}")
         raise

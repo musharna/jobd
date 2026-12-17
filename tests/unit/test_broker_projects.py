@@ -1,14 +1,14 @@
 """`jobd.broker.projects`: the `GET /projects` serializer and the priority overlay writer.
 
-Two defects found in review, each with the test that fails on the old code:
+`_persist_projects` left its `.tmp` sibling behind whenever the write or the rename
+raised, in the state directory that is backed up with the database; and its cleanup
+must not replace the error the caller sees, even when the cleanup fails too. Each
+test below fails on the code before that fix.
 
-* `_projects_to_jsonable` iterated the live, shared projects dict. `GET /projects`
-  runs on the threadpool without `projects_mutation_lock` (taking it there would
-  deadlock `_write_result`, which serializes while holding it), so a concurrent
-  `job projects set <new-name>` inserting a key mid-iteration made the listing raise
-  "dictionary changed size during iteration": a 500 for the reader.
-* `_persist_projects` left its `.tmp` sibling behind whenever the write or the rename
-  raised, in the state directory that is backed up with the database.
+`GET /projects` while a set/nudge registers a new project used to raise "dictionary
+changed size during iteration". The fix for that is in `routes/config.py` (a write
+publishes a new table instead of changing the one readers walk); the real-route test
+here is a regression test of it from this module's side.
 
 The rest are property tests of the module's invariants: what `_persist_projects`
 writes is exactly the delta from the baseline, and a broker that reloads it gets back
@@ -66,45 +66,7 @@ def _state(overlay: Path, baseline: dict[str, int], current: dict[str, int]) -> 
 # --- GET /projects while a write adds a project -------------------------------
 
 
-class _AddsAProjectWhenRead:
-    """A table row that, when serialized, inserts a new project into the table.
-
-    Stands in for another thread's `job projects set <new-name>` landing between two
-    rows of the listing: deterministic where the real interleaving is not.
-    """
-
-    def __init__(self, table: dict, priority: int) -> None:
-        self._table = table
-        self._priority = priority
-        self.defaults = ProjectDefaults()
-        self.roots: list[str] = []
-
-    @property
-    def priority(self) -> int:
-        self._table.setdefault("minted-mid-listing", ProjectEntry(priority=1))
-        return self._priority
-
-
-def test_a_project_added_while_the_table_is_listed_does_not_break_the_listing():
-    table: dict = {"alpha": ProjectEntry(priority=10)}
-    table["beta"] = _AddsAProjectWhenRead(table, 20)
-    table["gamma"] = ProjectEntry(priority=30)
-
-    listed = _projects_to_jsonable(table)
-
-    # The rows that were there when the listing started, each whole and in order.
-    assert listed == {
-        "alpha": {"priority": 10},
-        "beta": {"priority": 20},
-        "gamma": {"priority": 30},
-    }
-    assert list(listed) == ["alpha", "beta", "gamma"]
-    # The concurrent write itself landed; the next listing shows it.
-    assert _projects_to_jsonable(table)["minted-mid-listing"] == {"priority": 1}
-
-
-def test_a_table_nobody_writes_to_is_listed_whole():
-    """Positive control: the plain path lists every row, `_default` included."""
+def test_a_table_is_listed_whole_and_in_order():
     table = {
         "_default": ProjectEntry(priority=40),
         "alpha": ProjectEntry(priority=55, defaults=ProjectDefaults(max_wall_s=60)),
@@ -203,16 +165,35 @@ def test_a_write_that_fails_part_way_leaves_no_temp_file_and_the_old_overlay_who
     assert overlay.read_text() == "priorities:\n  p: 9\n"
 
 
-def test_a_failed_rename_still_raises_the_original_error(tmp_path, monkeypatch):
-    """Cleaning up must not replace the error the caller sees with its own."""
+def test_a_cleanup_that_fails_too_does_not_replace_the_original_error(tmp_path, monkeypatch):
+    """The rename fails, and so does removing the temp file (a filesystem gone read-only
+    after an I/O error refuses both). The caller must see the rename's error, not the
+    cleanup's, and be told the temp file is still there."""
     overlay = tmp_path / "project-priorities.yaml"
+    tmp = tmp_path / "project-priorities.yaml.tmp"
+    real_unlink = Path.unlink
 
-    def _boom(src, dst):
-        raise PermissionError(13, "read-only state dir")
+    def _replace_refused(src, dst):
+        raise PermissionError(13, "rename refused")
 
-    monkeypatch.setattr(projects.os, "replace", _boom)
-    with pytest.raises(PermissionError, match="read-only state dir"):
+    def _unlink_refused(self, missing_ok=False):
+        raise OSError(30, "Read-only file system")
+
+    monkeypatch.setattr(projects.os, "replace", _replace_refused)
+    monkeypatch.setattr(Path, "unlink", _unlink_refused)
+    with pytest.raises(PermissionError, match="rename refused") as caught:
         _persist_projects(_state(overlay, {}, {"p": 9}))
+    assert any(
+        str(tmp) in note and "Read-only file system" in note for note in caught.value.__notes__
+    )
+    assert tmp.exists()
+
+    # Positive control: with the cleanup working, the same failure still raises the
+    # rename's error, carries no note, and leaves no temp file.
+    monkeypatch.setattr(Path, "unlink", real_unlink)
+    with pytest.raises(PermissionError, match="rename refused") as caught:
+        _persist_projects(_state(overlay, {}, {"p": 9}))
+    assert getattr(caught.value, "__notes__", []) == []
     assert list(tmp_path.iterdir()) == []
 
 
