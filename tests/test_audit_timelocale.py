@@ -95,11 +95,9 @@ def test_broker_since_reads_offsets_across_the_fall_back_hour_as_distinct_instan
     assert first == datetime(2026, 11, 1, 5, 30, tzinfo=UTC)
     assert second == datetime(2026, 11, 1, 6, 30, tzinfo=UTC)
     assert second - first == timedelta(hours=1)
-    # A trailing Z and a date-only Z both mean UTC, aware.
+    # A trailing Z means UTC, aware. (Date-only values with an offset are a
+    # separate, failing case: test_date_only_value_with_an_offset_is_...)
     assert _parse_since("2026-11-01T01:30:00Z") == datetime(2026, 11, 1, 1, 30, tzinfo=UTC)
-    midnight = _parse_since("2026-04-26Z")
-    assert midnight == datetime(2026, 4, 26, tzinfo=UTC)
-    assert midnight.utcoffset() == timedelta(0)
     # No offset means UTC, not the broker's local zone (04:00 would be 08:00Z in EDT).
     assert _parse_since("2026-03-08T04:00:00") == datetime(2026, 3, 8, 4, 0, tzinfo=UTC)
     # Negative control: a non-timestamp is the caller's 400, not a 500.
@@ -209,6 +207,115 @@ def test_cli_recent_filter_compares_instants_not_local_wall_clock(local_zone, mo
     assert [j["id"] for j in cli._filter_recent(jobs, timedelta(days=1))] == [1, 2, 3, 4, 5]
 
 
+# A date-only ISO value with a UTC offset. `datetime.fromisoformat` takes ANY
+# single character after the date as the date/time separator, so it reads
+# "2026-04-26+05:00" as the naive time 05:00 on 2026-04-26 and drops the
+# offset. Every parser then calls the naive value UTC: 2026-04-26T05:00Z. The
+# instant the text names is midnight at +05:00, 2026-04-25T19:00Z, ten hours
+# earlier. A NEGATIVE offset hides the bug ("-05:00" misreads as 05:00Z, which
+# is also midnight at -05:00), and so does "Z" (midnight either way), so only a
+# positive offset can tell a correct parser from this one. Either correct fix
+# passes: read the instant, or refuse the value as not a timestamp.
+DATE_ONLY_PLUS_5 = "2026-04-26+05:00"
+FULL_PLUS_5 = "2026-04-26T00:00:00+05:00"
+MIDNIGHT_PLUS_5 = datetime(2026, 4, 25, 19, 0, tzinfo=UTC)
+REFUSED = "refused"
+
+
+def _via_broker_since(v):
+    from jobd.broker.events import _parse_since
+
+    try:
+        return _parse_since(v)
+    except HTTPException as e:
+        assert e.status_code == 400
+        return REFUSED
+
+
+def _via_event_ts(v):
+    from jobd.events import _parse_ts
+
+    got = _parse_ts(v)
+    return REFUSED if got is None else got
+
+
+def _via_mcp_parse_when(v):
+    from jobd.mcp.tools import ArgumentError, parse_when
+
+    try:
+        return parse_when("finished_after", v)
+    except ArgumentError:
+        return REFUSED
+
+
+def _via_mcp_finished(v):
+    from jobd.mcp.tools import _finished
+
+    try:
+        return _finished({"finished_at": v})
+    except ValueError:
+        return REFUSED
+
+
+def _via_mcp_translate(v):
+    from jobd.mcp.translate import _parse_iso
+
+    got = _parse_iso(v)
+    return REFUSED if got is None else got
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="a date-only ISO value with a positive offset (2026-04-26+05:00) is read "
+    "as naive 05:00 and then called UTC, ten hours after the instant it names: "
+    "fromisoformat takes '+' as the date/time separator (broker/events.py:37, "
+    "events.py:90, mcp/tools.py:385,404, mcp/translate.py:80)",
+)
+@pytest.mark.parametrize(
+    "parse",
+    [
+        _via_broker_since,
+        _via_event_ts,
+        _via_mcp_parse_when,
+        _via_mcp_finished,
+        _via_mcp_translate,
+    ],
+    ids=["broker_since", "event_ts", "mcp_parse_when", "mcp_finished", "mcp_translate"],
+)
+def test_date_only_value_with_an_offset_is_read_at_that_offset_or_refused(parse, local_zone):
+    # Positive control: the same instant written in full is read exactly.
+    full = parse(FULL_PLUS_5)
+    assert full == MIDNIGHT_PLUS_5
+    assert full.utcoffset() is not None
+    # Negative control: a non-timestamp is refused, not guessed.
+    assert parse("26/04/2026") == REFUSED
+    got = parse(DATE_ONLY_PLUS_5)
+    # A naive result compares unequal to the aware instant, so it fails here too.
+    assert got in (REFUSED, MIDNIGHT_PLUS_5), got
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="job graph --since keeps a job submitted '2026-04-26+05:00' (read as "
+    "05:00Z) when its real instant, 2026-04-25T19:00Z, is outside the window "
+    "(job_cli/cli.py:1621 _filter_recent: fromisoformat reads '+' as the separator)",
+)
+def test_cli_recent_filter_reads_a_date_only_offset_at_that_offset(local_zone, monkeypatch):
+    import job_cli.cli as cli
+
+    now = MIDNIGHT_PLUS_5 + timedelta(hours=1, seconds=1)  # cutoff 1s after 19:00Z
+    monkeypatch.setattr(cli, "datetime", _frozen_datetime(now))
+    jobs = [
+        {"id": 1, "submitted_at": "2026-04-26T00:30:00+05:00"},  # 19:30Z: kept
+        {"id": 2, "submitted_at": FULL_PLUS_5},  # 19:00Z: 1s too old
+        {"id": 3, "submitted_at": DATE_ONLY_PLUS_5},  # also 19:00Z: too old
+    ]
+    got = cli._filter_recent(jobs, timedelta(hours=1))
+    # Control: the full forms sort correctly on either side of the cutoff.
+    assert 1 in [j["id"] for j in got] and 2 not in [j["id"] for j in got]
+    assert [j["id"] for j in got] == [1]
+
+
 def test_cli_since_option_bounds_and_refusals():
     import typer
 
@@ -293,7 +400,7 @@ def test_api_timestamps_round_trip_through_sqlite_as_utc(client, app, local_zone
 @pytest.mark.xfail(
     strict=True,
     reason="GET /jobs/{id}/output serves pruned_at as a naive isoformat with no "
-    "UTC offset, unlike every other API timestamp (routes/jobs.py:752)",
+    "UTC offset, unlike every other API timestamp (routes/jobs.py:819)",
 )
 def test_output_pruned_at_carries_a_utc_offset(client, app, monkeypatch, local_zone):
     from jobd.broker.sweeper import prune_old_logs
@@ -324,7 +431,7 @@ def test_output_pruned_at_carries_a_utc_offset(client, app, monkeypatch, local_z
 @pytest.mark.xfail(
     strict=True,
     reason="sweeper's worker_offline/worker_stale/job_orphaned events write "
-    "last_heartbeat as naive isoformat with no UTC offset (sweeper.py:810,832,843)",
+    "last_heartbeat as naive isoformat with no UTC offset (sweeper.py:875,897,908)",
 )
 def test_worker_offline_event_last_heartbeat_carries_a_utc_offset(client, app, local_zone):
     from jobd.broker.sweeper import sweep_once
@@ -431,7 +538,7 @@ def test_shipped_config_loads_the_same_under_a_non_utf8_locale(loader, name):
 
 @pytest.mark.xfail(
     strict=True,
-    reason="worker.yaml is read with the locale's encoding (capabilities.py:196); "
+    reason="worker.yaml is read with the locale's encoding (capabilities.py:226); "
     "under a non-UTF-8 locale a valid UTF-8 file is refused with WorkerConfigError",
 )
 def test_worker_yaml_with_utf8_comment_loads_under_a_non_utf8_locale(tmp_path):
@@ -484,7 +591,7 @@ def test_ctest_cost_file_with_a_latin1_test_name_still_predicts(tmp_path, monkey
     reason="with JOBD_CTEST_PARSE=1, a `ctest -R` job whose cwd holds a "
     "CTestCostData.txt with a non-UTF-8 byte is committed by /submit, which then "
     "answers 500, and every GET /jobs answers 500 while it is queued "
-    "(jobinfo.py:182 -> ctest_eta.py:66)",
+    "(jobinfo.py:185 -> ctest_eta.py:66)",
 )
 def test_job_list_survives_a_non_utf8_ctest_cost_file(app, tmp_path, monkeypatch):
     monkeypatch.setenv("JOBD_CTEST_PARSE", "1")
@@ -523,13 +630,10 @@ def test_output_tail_replaces_invalid_bytes_and_reports_byte_counts(client, app)
     assert (body["size_bytes"], body["returned_bytes"], body["truncated"]) == (11, 11, False)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="GET /jobs/{id}/output?tail=N seeks N bytes back and can cut a multi-byte "
-    "UTF-8 character, so the tail starts with a U+FFFD the log never held "
-    "(routes/jobs.py:756-761)",
-)
 def test_output_tail_does_not_split_a_multibyte_character(client, app):
+    """Regression pin: the tail used to start with a U+FFFD when `tail` cut a
+    multi-byte character (found by this audit, fixed on main by dropping the
+    cut character's continuation bytes)."""
     jid = client.post(
         "/submit", json={"cmd": ["true"], "cwd": "/tmp", "project": "project-a"}
     ).json()["id"]
@@ -579,7 +683,7 @@ def test_submit_refuses_a_cwd_that_only_shares_a_string_prefix_with_a_mount_root
 @pytest.mark.xfail(
     strict=True,
     reason="/next-job filters queued jobs by mount_roots with str.startswith "
-    "(routes/workers.py:366): a worker with root /data is handed a /data2 job",
+    "(routes/workers.py:391): a worker with root /data is handed a /data2 job",
 )
 def test_next_job_does_not_offer_a_sibling_prefix_cwd(client):
     assert client.post("/heartbeat", json=_heartbeat("has-data", ["/data"])).status_code == 200
