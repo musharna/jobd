@@ -47,8 +47,8 @@ from jobd import cgroup_walk
 LOGGER = "jobd.cgroup_walk"
 READ_FAILED_MSG = "cgroup_walk: read %s failed: %s"
 HIDDEN_MSG = (
-    "cgroup_walk: %d process(es) in %s are outside this PID namespace "
-    "(listed as pid 0) and were not signalled"
+    "cgroup_walk: %d process(es) in %s or a cgroup below it are outside "
+    "this PID namespace (listed as pid 0) and were not signalled"
 )
 
 
@@ -160,8 +160,8 @@ def test_kill_scope_never_hands_os_kill_a_process_group_or_an_overflow(tmp_path,
             logging.WARNING,
             HIDDEN_MSG,
             (2, scope),
-            f"cgroup_walk: 2 process(es) in {scope} are outside this PID namespace "
-            "(listed as pid 0) and were not signalled",
+            f"cgroup_walk: 2 process(es) in {scope} or a cgroup below it are outside "
+            "this PID namespace (listed as pid 0) and were not signalled",
         )
     ]
     # Positive control: a scope with only real PIDs is signalled, silently.
@@ -414,6 +414,21 @@ def test_an_unreadable_cgroup_below_the_scope_does_not_hide_its_siblings(tmp_pat
     (scope / "a" / "cgroup.procs").write_text("3\n")
     assert cgroup_walk.list_scope_pids(scope) == [1, 3, 2]
     assert records == []
+
+
+def test_kill_scope_reports_a_hidden_process_in_a_child_cgroup(tmp_path, kills, records):
+    """A `0` entry can sit in a cgroup below the scope, not only in the
+    scope's own `cgroup.procs`; the WARNING says so rather than pinning it on
+    the scope (review nit on #334)."""
+    scope = _scope(tmp_path, "9\n")
+    (scope / "child").mkdir()
+    (scope / "child" / "cgroup.procs").write_text("0\n")
+    assert cgroup_walk.kill_scope(scope) == [9]
+    assert kills.calls == [(9, signal.SIGKILL)]
+    assert [r[4] for r in records] == [
+        f"cgroup_walk: 1 process(es) in {scope} or a cgroup below it are outside "
+        "this PID namespace (listed as pid 0) and were not signalled"
+    ]
 
 
 def test_kill_scope_signals_the_cgroups_below_the_scope(tmp_path, kills, records):

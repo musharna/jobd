@@ -105,8 +105,8 @@ def kill_scope(scope_path: Path | str, sig: int = signal.SIGKILL) -> list[int]:
     pids, hidden = _scan_scope(scope_path)
     if hidden:
         log.warning(
-            "cgroup_walk: %d process(es) in %s are outside this PID namespace "
-            "(listed as pid 0) and were not signalled",
+            "cgroup_walk: %d process(es) in %s or a cgroup below it are outside "
+            "this PID namespace (listed as pid 0) and were not signalled",
             hidden,
             scope_path,
         )
