@@ -298,6 +298,41 @@ def test_job_help_epilog_examples_seen_to_fail_for_the_stated_reason():
         assert _parse_ok([argv[0], "-p", "demo", *argv[1:]]) is None
 
 
+# One shell env assignment (`JOBD_URL=http://x`). The name cannot contain `=`,
+# so a token splits one way only: an earlier `(?:\S+=\S+\s+)*job` pattern let
+# both `\S+` take `=` and backtracked exponentially (CodeQL py/redos).
+_ENV_ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def _fenced_job_argv(line: str) -> list[str] | None:
+    """The argv after `job` in one fenced shell line, after any leading
+    `NAME=value` assignments; None if the line is not a `job` command."""
+    try:
+        toks = shlex.split(line.strip().rstrip("\\"))
+    except ValueError:
+        return None
+    while toks and _ENV_ASSIGN.match(toks[0]):
+        toks.pop(0)
+    if len(toks) < 2 or toks[0] != "job":
+        return None
+    return toks[1:]
+
+
+@pytest.mark.timeout(60)
+def test_fenced_job_argv_strips_env_prefixes_in_linear_time():
+    # Positive control: the shapes the docs use.
+    assert _fenced_job_argv("job list --state running") == ["list", "--state", "running"]
+    assert _fenced_job_argv("JOBD_URL=http://h:1 A=b job logs -f 3 \\") == ["logs", "-f", "3"]
+    assert _fenced_job_argv("JOBD_ALLOW_NO_AUTH=1 jobd") is None
+    assert _fenced_job_argv("job") is None
+    assert _fenced_job_argv("x=y=z job wait 1") == ["wait", "1"]
+    # 40 repetitions: the old pattern needs ~2**40 steps (about 35 hours at the
+    # rate measured for 20); the tokenizer needs one pass. The timeout is the
+    # failure mode for the old code, not a performance budget.
+    assert _fenced_job_argv("!==! " * 40) is None
+    assert _fenced_job_argv("A=! " * 40 + "job ping") == ["ping"]
+
+
 def test_fenced_job_commands_in_docs_parse_on_the_real_cli():
     """Concrete `job` lines in fenced code (no ID/PROJ placeholders) parse as
     written: required options present, values of the right type."""
@@ -310,13 +345,10 @@ def test_fenced_job_commands_in_docs_parse_on_the_real_cli():
             if code.startswith("#") or code.startswith("..."):
                 continue
             for alt in re.split(r"\s+/\s+", code):
-                m = re.match(r"^(?:\S+=\S+\s+)*job\s+(.*)$", alt.strip())
-                if not m:
+                found = _fenced_job_argv(alt)
+                if found is None:
                     continue
-                try:
-                    toks = shlex.split(m.group(1).rstrip("\\").strip())
-                except ValueError:
-                    continue
+                toks = found
                 # After `--` is the workload's argv, free text ({i} included).
                 opts = toks[: toks.index("--")] if "--" in toks else toks
                 if any(placeholder.search(t) for t in opts):
@@ -1173,7 +1205,7 @@ def test_preemption_doc_grace_cap_is_300():
 
 @pytest.mark.xfail(
     strict=True,
-    reason="preemption.md:98 calls the 300s grace cap 'the sweeper interval'; "
+    reason="preemption.md:109 calls the 300s grace cap 'the sweeper interval'; "
     "SWEEP_INTERVAL_SECONDS is 30",
 )
 def test_preemption_doc_sweeper_interval_is_300s():
@@ -1205,7 +1237,7 @@ def _time_remaining(grace: str | None) -> list[str]:
 
 @pytest.mark.xfail(
     strict=True,
-    reason="client.py:440 says time_remaining() before SIGTERM returns the full grace value; "
+    reason="client.py:476 says time_remaining() before SIGTERM returns the full grace value; "
     "until install_preemption_handler runs it returns a hard-coded 60.0 whatever "
     "JOBD_CHECKPOINT_GRACE_S is",
 )
@@ -1325,7 +1357,7 @@ def test_cli_doc_array_status_exit_codes_when_all_terminal(client, cli):
 @pytest.mark.xfail(
     strict=True,
     reason="docs/cli.md:35: `job status A<id>` exits non-zero if any member ended non-completed; "
-    "cli.py:1038 exits 0 whenever any member is still running, even after another failed",
+    "cli.py:1080 exits 0 whenever any member is still running, even after another failed",
 )
 def test_cli_doc_array_status_nonzero_once_a_member_failed(client, cli):
     assert "`job status A42` exits non-zero if any member ended in a non-completed" in (
