@@ -243,7 +243,22 @@ def test_reading_the_newest_events_of_a_large_file_is_memory_bounded(tmp_path):
 
 
 class _CountingBytes(bytes):
-    """bytes whose concatenation reports the bytes it copied to a shared tally."""
+    """bytes that report every byte they hand over to be copied or scanned.
+
+    Counted: concatenation (`+`), a scan by `split` (whose pieces are counted
+    the same way), a slice, and every read through the buffer protocol, which
+    is how `bytes.join`, `bytearray(...)` and `memoryview` take a subclass's
+    bytes (an exact `bytes` takes join's fast path and is never seen). So a
+    reader that stitches a long line with `+`, re-splits a growing buffer, or
+    rebuilds it with `b"".join` each chunk is counted on every pass, whichever
+    of them it uses. `__buffer__` is PEP 688: from Python 3.12 only, so on
+    3.11 a join is not counted (the bounds below still hold there).
+
+    Out of reach: a reader that re-joins an exact `bytes` it built itself
+    (`acc = b"".join([chunk, acc])`): a join returns an exact `bytes`, and its
+    later copies are never handed to this class. Timing sees that kind:
+    tests/unit/test_events_bad_records.py::test_a_line_longer_than_a_chunk_is_read_in_linear_time.
+    """
 
     tally = [0]
 
@@ -254,6 +269,21 @@ class _CountingBytes(bytes):
     def __radd__(self, other):
         _CountingBytes.tally[0] += len(self) + len(other)
         return _CountingBytes(bytes(other) + bytes(self))
+
+    def split(self, *a, **k):
+        _CountingBytes.tally[0] += len(self)
+        return [_CountingBytes(part) for part in bytes.split(self, *a, **k)]
+
+    def __getitem__(self, key):
+        got = bytes.__getitem__(self, key)
+        if isinstance(key, slice):
+            _CountingBytes.tally[0] += len(got)
+            return _CountingBytes(got)
+        return got
+
+    def __buffer__(self, flags):
+        _CountingBytes.tally[0] += len(self)
+        return memoryview(bytes(self))
 
 
 class _CountingReader:
@@ -295,7 +325,10 @@ def test_reverse_line_reader_copies_each_byte_a_bounded_number_of_times(tmp_path
     short.write_text("\n".join(short_lines) + "\n")
     got, copied = _bytes_copied_reading_reverse(short, chunk)
     assert got == short_lines[::-1]
-    assert copied <= 4 * short.stat().st_size, copied
+    # The counter sees the reader's work: every byte is scanned at least once.
+    # A count of 0 would mean the reader went around the instrumentation, and
+    # the upper bounds below would pass on anything.
+    assert short.stat().st_size <= copied <= 4 * short.stat().st_size, copied
 
     # One 256 KiB line between two short ones: same exact answer, same bound.
     long_ = tmp_path / "long.jsonl"
@@ -303,7 +336,7 @@ def test_reverse_line_reader_copies_each_byte_a_bounded_number_of_times(tmp_path
     long_.write_text("\n".join(long_lines) + "\n")
     got, copied = _bytes_copied_reading_reverse(long_, chunk)
     assert got == long_lines[::-1]
-    assert copied <= 4 * long_.stat().st_size, copied
+    assert long_.stat().st_size <= copied <= 4 * long_.stat().st_size, copied
 
 
 # --------------------------------------------------------------------------

@@ -242,16 +242,19 @@ def _cpu_seconds(fn) -> float:
 
 def test_a_line_longer_than_a_chunk_is_read_in_linear_time(tmp_path):
     # Not a wall-clock budget: the same input read two ways on the same host.
-    # Read in one chunk it is one copy; in 512 chunks of 8 KiB the old code
-    # re-copied and re-split the growing tail every time (~1 GB of work here,
-    # >100x the one-chunk read). Linear reading keeps the two within a small
-    # factor of each other.
+    # Read in one chunk it is one copy. In 4096 chunks of 1 KiB, a reader that
+    # rebuilds the growing tail on every chunk copies ~L^2/(2*chunk) bytes (~8
+    # GB here), whichever primitive it rebuilds with: the original `buf = read
+    # + buf` measured ~890x the one-chunk read, a `b"".join([chunk, acc])`
+    # rebuild ~150x. This reader measured ~2x. Timing is the only measure that
+    # sees a join of exact `bytes`, which no bytes subclass can count
+    # (tests/test_audit_scale.py counts the `+` and `split` kinds).
     p = tmp_path / "long.jsonl"
     size = 4 * 1024 * 1024
     p.write_bytes(b"x" * size + b"\nshort\n")
 
     def chunked():
-        assert len(list(events._iter_lines_reverse(p, chunk_size=8192))) == 2
+        assert len(list(events._iter_lines_reverse(p, chunk_size=1024))) == 2
 
     def whole():
         assert len(list(events._iter_lines_reverse(p, chunk_size=size + 16))) == 2
@@ -259,6 +262,6 @@ def test_a_line_longer_than_a_chunk_is_read_in_linear_time(tmp_path):
     ratio = _cpu_seconds(chunked) / max(_cpu_seconds(whole), 1e-4)
     assert ratio < 20, f"chunked read took {ratio:.0f}x the single-chunk read"
     # And it returns the same lines either way.
-    assert list(events._iter_lines_reverse(p, chunk_size=8192)) == list(
+    assert list(events._iter_lines_reverse(p, chunk_size=1024)) == list(
         events._iter_lines_reverse(p, chunk_size=size + 16)
     )
