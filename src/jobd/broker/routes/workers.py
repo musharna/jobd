@@ -15,7 +15,7 @@ from contextlib import suppress
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, HTTPException
-from sqlalchemy import exists, func, literal, select
+from sqlalchemy import delete, exists, func, literal, select
 
 from jobd.broker.adopt import adopted_jobs_for_host, adoption_fills_host
 from jobd.broker.constants import _LONGPOLL_RECHECK_S
@@ -101,52 +101,71 @@ def build_router(deps: BrokerDeps) -> APIRouter:
     def heartbeat(hb: WorkerHeartbeat):
         with SessionLocal() as session:
             now = datetime.now(UTC)
-            worker = session.execute(
-                select(Worker).where(Worker.host == hb.host)
-            ).scalar_one_or_none()
-            is_first_heartbeat = False
-            if worker is None:
-                # Register the host with ONE statement: insert it unless a row
-                # exists. This was an ORM add on "not found"; two first
-                # heartbeats for a host (a POST re-sent after a client-side
-                # timeout, a fleet re-registering after a broker restart) both
-                # saw no row, both inserted, and the loser's commit raised
-                # IntegrityError on uq_worker_host out of the endpoint as a 500.
-                # On SQLite the INSERT ... SELECT runs its NOT EXISTS under the
-                # write lock it takes, so exactly one caller inserts; the others
-                # insert nothing and update the row it made.
-                is_first_heartbeat = bool(
-                    session.execute(
-                        Worker.__table__.insert().from_select(  # type: ignore[attr-defined]  # SQLAlchemy: Table.insert on __table__
-                            ["host", "last_heartbeat"],
-                            select(
-                                literal(hb.host, Worker.host.type),
-                                literal(now, Worker.last_heartbeat.type),
-                            ).where(~exists().where(Worker.host == hb.host)),
-                        )
-                    ).rowcount
-                )
-                worker = session.execute(select(Worker).where(Worker.host == hb.host)).scalar_one()
-            worker.host_aliases_json = json.dumps(hb.host_aliases)
-            worker.last_heartbeat = now
-            worker.free_vram_gb = hb.free_vram_gb
-            worker.unregistered_vram_gb = hb.unregistered_vram_gb
-            worker.free_ram_gb = hb.free_ram_gb
-            worker.idle_cpus = hb.idle_cpus
-            worker.arch = hb.arch
-            worker.os = hb.os
-            worker.gpu = hb.gpu
-            worker.tags_json = json.dumps(hb.tags)
-            worker.mount_roots_json = json.dumps(hb.mount_roots)
-            worker.max_concurrent = hb.max_concurrent
-            worker.running = hb.running
-            # Assigned unconditionally, including None: a worker that stops
-            # reporting a version IS an older worker, and pinning the last-known
-            # value would make the fleet look newer than it is.
-            worker.version = hb.version
-            worker.state = "online"
+            report = {
+                "host_aliases_json": json.dumps(hb.host_aliases),
+                "last_heartbeat": now,
+                "free_vram_gb": hb.free_vram_gb,
+                "unregistered_vram_gb": hb.unregistered_vram_gb,
+                "free_ram_gb": hb.free_ram_gb,
+                "idle_cpus": hb.idle_cpus,
+                "arch": hb.arch,
+                "os": hb.os,
+                "gpu": hb.gpu,
+                "tags_json": json.dumps(hb.tags),
+                "mount_roots_json": json.dumps(hb.mount_roots),
+                "max_concurrent": hb.max_concurrent,
+                "running": hb.running,
+                # Written unconditionally, including None: a worker that stops
+                # reporting a version IS an older worker, and pinning the
+                # last-known value would make the fleet look newer than it is.
+                "version": hb.version,
+                "state": "online",
+            }
             if hb.in_flight_pids is not None:
-                worker.in_flight_pids_json = json.dumps(hb.in_flight_pids)
+                report["in_flight_pids_json"] = json.dumps(hb.in_flight_pids)
+            # Register the host with ONE statement: insert it unless a row
+            # exists. This was an ORM add on "not found"; two first heartbeats
+            # for a host (a POST re-sent after a client-side timeout, a fleet
+            # re-registering after a broker restart) both saw no row, both
+            # inserted, and the loser's commit raised IntegrityError on
+            # uq_worker_host out of the endpoint as a 500. On SQLite the
+            # INSERT ... SELECT runs its NOT EXISTS under the write lock it
+            # takes, so exactly one caller inserts; the others insert nothing
+            # and update the row it made.
+            #
+            # It runs on every heartbeat, and nothing is read before it. This
+            # read the row first and updated the object it got back: an
+            # operator's DELETE /workers/{host} of an offline worker that
+            # committed between the read and the update left the update
+            # matching no row, and the returning worker's heartbeat was a 500
+            # (StaleDataError). The INSERT's write lock (taken even when it
+            # inserts nothing) is held to the commit, so the row cannot go
+            # between it and the UPDATE below.
+            is_first_heartbeat = bool(
+                session.execute(
+                    Worker.__table__.insert().from_select(  # type: ignore[attr-defined]  # SQLAlchemy: Table.insert on __table__
+                        ["host", "last_heartbeat"],
+                        select(
+                            literal(hb.host, Worker.host.type),
+                            literal(now, Worker.last_heartbeat.type),
+                        ).where(~exists().where(Worker.host == hb.host)),
+                    )
+                ).rowcount
+            )
+            matched = session.execute(
+                Worker.__table__.update().where(Worker.host == hb.host).values(report)  # type: ignore[attr-defined]  # SQLAlchemy: Table.update on __table__
+            ).rowcount
+            # The lock above is the only thing that makes this exactly one row,
+            # so check it rather than assume it: a Core UPDATE that matches
+            # nothing raises nothing, and this heartbeat would answer 200 with
+            # no worker stored and no worker_registered event. Raising rolls the
+            # whole heartbeat back (a 500, as the ORM's StaleDataError was).
+            if matched != 1:
+                raise RuntimeError(
+                    f"heartbeat for worker {hb.host!r}: the report UPDATE matched "
+                    f"{matched} rows, expected the 1 its register INSERT just "
+                    "made or found under the write lock"
+                )
             orphan_records: list[tuple[int, str]] = []
             cascade_records: list[tuple[int, str, list[tuple[int, str]]]] = []
             requeued: list[int] = []
@@ -279,20 +298,26 @@ def build_router(deps: BrokerDeps) -> APIRouter:
     @router.delete("/workers/{host}")
     def delete_worker(host: str):
         with SessionLocal() as session:
-            worker = session.execute(select(Worker).where(Worker.host == host)).scalar_one_or_none()
-            if worker is None:
+            # The online check and the delete are ONE statement. This read the
+            # row, checked its state, then deleted it by id: a heartbeat that
+            # committed in between brought the worker back online, and the
+            # delete removed a live worker's row anyway.
+            deleted = session.execute(
+                delete(Worker).where(Worker.host == host, Worker.state != "online")
+            ).rowcount
+            if deleted:
+                session.commit()
+                return {"ok": True, "deleted": host}
+            # Nothing deleted: say why. No row is a 404; a row left is online.
+            if session.execute(select(Worker.id).where(Worker.host == host)).first() is None:
                 raise HTTPException(status_code=404, detail=f"no such worker: {host}")
-            if worker.state == "online":
-                raise HTTPException(
-                    status_code=409,
-                    detail=(
-                        f"worker {host!r} is online — stop the worker process first, "
-                        "or wait for the sweeper to mark it offline"
-                    ),
-                )
-            session.delete(worker)
-            session.commit()
-            return {"ok": True, "deleted": host}
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"worker {host!r} is online — stop the worker process first, "
+                    "or wait for the sweeper to mark it offline"
+                ),
+            )
 
     @router.post("/next-job", response_model=JobInfo | None)
     async def next_job(q: NextJobQuery):
