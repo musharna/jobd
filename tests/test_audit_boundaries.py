@@ -207,12 +207,6 @@ def test_cuda_tier_tag_resolution_at_zero_one_and_the_largest_float():
     assert vram_request_gb(0, tags("cuda-" + "9" * 308 + "gb")) == float("9" * 308)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="matcher._vram_request_gb calls float() on a cuda-Ngb tag's number "
-    "with no bound, so a 400-digit tag raises OverflowError and /submit answers 500",
-)
 def test_a_cuda_tier_tag_past_float_range_is_not_a_server_error(api):
     ok = _post_raw(api, "/submit", {**SUBMIT, "requires": {"needs": ["cuda-24gb"]}})
     assert ok.status_code == 200, ok.text
