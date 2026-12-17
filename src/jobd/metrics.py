@@ -11,6 +11,7 @@ port. Only non-sensitive aggregate counts are exposed.
 
 from __future__ import annotations
 
+import math
 import os
 import threading
 import time
@@ -23,6 +24,7 @@ from sqlalchemy.orm import sessionmaker
 
 from jobd import __version__
 from jobd.db import Job, Worker
+from jobd.envnum import env_number
 from jobd.models import JobState
 
 _WORKER_STATES: tuple[str, ...] = ("online", "stale", "offline")
@@ -50,6 +52,7 @@ EVENTS_TOTAL = Counter(
 # Cache the aggregate counts for a short TTL so the DB is hit at most once per
 # window regardless of scrape rate. Tunable via JOBD_METRICS_CACHE_TTL_S; set to
 # 0 to disable (always query — real-time counts, pre-existing behavior).
+_TTL_ENV = "JOBD_METRICS_CACHE_TTL_S"
 _DEFAULT_CACHE_TTL_S = 5.0
 
 
@@ -68,8 +71,27 @@ class _JobdCollector:
 
     def __init__(self, session_local: sessionmaker, cache_ttl_s: float | None = None) -> None:
         self._session_local = session_local
+        # Blank or unset is the default and a non-number is refused naming the
+        # variable, as for every other numeric knob (jobd.envnum). NaN and +inf
+        # parse but are refused too: `age >= ttl` is never true for either, so
+        # the first scrape's counts would be served for the life of the process.
+        # A TTL <= 0 (-inf included) still means "no cache".
+        from_env = cache_ttl_s is None
         if cache_ttl_s is None:
-            cache_ttl_s = float(os.environ.get("JOBD_METRICS_CACHE_TTL_S", _DEFAULT_CACHE_TTL_S))
+            cache_ttl_s = env_number(_TTL_ENV, _DEFAULT_CACHE_TTL_S, float)
+        if not cache_ttl_s < math.inf:
+            # The default is finite, so a refusal of a TTL read from the
+            # environment means the variable is set.
+            what = (
+                f"{_TTL_ENV}={os.environ[_TTL_ENV].strip()!r}"
+                if from_env
+                else f"cache_ttl_s={cache_ttl_s!r}"
+            )
+            raise ValueError(
+                f"{what} would never expire the cache: write a finite number of "
+                f"seconds, 0 to disable caching, or unset it for the default, "
+                f"{_DEFAULT_CACHE_TTL_S!r}"
+            )
         self._cache_ttl_s = cache_ttl_s
         self._lock = threading.Lock()
         self._cache: tuple[dict[str, int], dict[str, int], list[tuple[str, str]]] | None = None
@@ -92,7 +114,7 @@ class _JobdCollector:
         return job_counts, worker_counts, worker_versions
 
     def _counts(self) -> tuple[dict[str, int], dict[str, int], list[tuple[str, str]]]:
-        """Return (job_counts, worker_counts), served from a TTL cache. The query
+        """Return (job_counts, worker_counts, worker_versions), served from a TTL cache. The query
         runs under the lock so a scrape burst that all misses the cache issues a
         single DB round-trip (dogpile-proof), not one per concurrent request. A
         TTL of 0 disables caching (always query — real-time counts)."""

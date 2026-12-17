@@ -67,7 +67,7 @@ it again.
 
 | `termination_reason` | Meaning |
 |---|---|
-| `adopt_pid_gone` | The worker found no such PID (exited already, or wrong `--host`). |
+| `adopt_pid_gone` | The worker found no such PID (exited already, wrong `--host`, or a thread id rather than a process). |
 | `adopt_pid_mismatch` | The PID exists with a different start time: reused, or another machine's PID. |
 | `adopt_uid_mismatch` | The process is not owned by the worker's user. The worker could not signal it, so a `job cancel` would be a lie; it refuses to adopt rather than adopt something it cannot cancel. |
 

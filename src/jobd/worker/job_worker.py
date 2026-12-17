@@ -367,7 +367,7 @@ def _graceful_shutdown(client, job_threads: list[threading.Thread]) -> dict:
 
 
 _DEFAULT_JOBD_URL = "http://127.0.0.1:8765"
-_ANY_JOBD_SCOPE_RE = re.compile(r"^jobd-(?:[0-9a-f]{8}-)?\d+\.scope$")
+_ANY_JOBD_SCOPE_RE = re.compile(r"^jobd-(?:[0-9a-f]{8}-)?\d+\.scope\Z")
 
 
 def scope_namespace(jobd_url: str) -> str:
@@ -409,7 +409,7 @@ def _sweep_stale_scopes() -> list[str]:
     right now, and an un-namespaced jobd-<id>.scope (made before 0.5.46) cannot
     be attributed to anyone, so both are left alone and named in a warning.
     """
-    own_scope_re = re.compile(rf"^jobd-{_scope_ns}-\d+\.scope$")
+    own_scope_re = re.compile(rf"^jobd-{_scope_ns}-\d+\.scope\Z")
     systemctl = shutil.which("systemctl")
     if systemctl is None:
         return []

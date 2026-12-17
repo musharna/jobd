@@ -12,7 +12,7 @@ Here the packaged lookup is answered by a stand-in for `importlib.resources`
 that records the package it was asked for and serves a directory whose text
 differs from the checkout's, and the checkout lookup is made from a module path
 whose `parents[2]` and `parents[3]` hold different scripts. The last test is
-real execution: a wheel built by `uv build`, unpacked where no checkout is
+real execution: a wheel built by `uv build` (tests/wheel_build.py), unpacked where no checkout is
 beside it, read by `_asset` in a fresh interpreter.
 """
 
@@ -28,6 +28,7 @@ import pytest
 
 import job_cli.fleet as fleet_mod
 from job_cli.fleet import _asset
+from tests.wheel_build import build_wheel
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 NAMES = ("install-worker.sh", "update-worker.sh")
@@ -109,13 +110,7 @@ def test_an_installed_wheel_reads_its_packaged_copies(tmp_path):
     """Real execution: build the wheel, unpack it where no checkout is beside
     it (so the fallback finds nothing), and read both assets from a fresh
     interpreter that imports `job_cli` and `jobd` from the unpacked wheel."""
-    subprocess.run(
-        ["uv", "build", "--wheel", "-o", str(tmp_path / "dist")],
-        cwd=REPO_ROOT,
-        check=True,
-        capture_output=True,
-    )
-    (wheel,) = (tmp_path / "dist").glob("jobd-*.whl")
+    wheel = build_wheel(tmp_path / "dist")
     site = tmp_path / "a" / "b" / "site"
     zipfile.ZipFile(wheel).extractall(site)
     probe = (
