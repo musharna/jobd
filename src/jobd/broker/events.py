@@ -71,11 +71,11 @@ def _as_key(s: str) -> str:
 def _as_valid_text(envelope: dict) -> dict:
     """`envelope` (a row before its `ts`), with only text a UTF-8 reader can return.
 
-    A lone surrogate (from a POST /events body's ``"\\ud800"``, or a file name
-    that is not UTF-8, which Python decodes to U+DC80..U+DCFF) is written to
-    events.jsonl as a ``\\ud800`` escape and read back as the surrogate, which
-    no UTF-8 response can carry: every ``GET /events`` reaching the row was a
-    500. Only the bad characters change: in a value each becomes U+FFFD, as
+    A lone surrogate in text the broker writes itself (a file name that is not
+    UTF-8, which Python decodes to U+DC80..U+DCFF; POST /events refuses one at
+    ingest) was written to events.jsonl as a ``\\udcff`` escape and read back
+    as the surrogate, which no UTF-8 response can carry: ``GET /events`` failed
+    on the row, and now skips it. Only the bad characters change: in a value each becomes U+FFFD, as
     `jobd.events` already shows bytes that are not UTF-8; in a dict key it
     becomes its escape text (``\\ud800``, six characters), so two keys that
     differ only there stay two entries. A high/low pair joins into the one
