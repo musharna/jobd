@@ -39,10 +39,11 @@ def _submit(server, n: int) -> list[int]:
 
 
 def test_list_repeated_state_lists_each_job_once(app):
-    """`state` is an array with no uniqueItems, so ["queued", "queued"] is
-    schema-valid. Each named state was fetched once per mention and the pages
-    concatenated, so every queued job came back twice, and with the rows
-    doubled `truncated` (total - returned) went negative and vanished."""
+    """["queued", "queued"] fetched each state once per mention and joined the
+    pages, so every queued job came back twice, and with the rows doubled
+    `truncated` (total - returned) went negative and vanished. The MCP schema
+    now refuses a repeated state (`uniqueItems`, from main); jobd_list itself
+    lists each job once for any caller that reaches it without the schema."""
     c, tc, server = _rig(app)
     ids = _submit(server, 3)
     # The rig did what we think: three queued jobs, nothing else.
@@ -54,15 +55,17 @@ def test_list_repeated_state_lists_each_job_once(app):
     assert [j["job_id"] for j in once["jobs"]] == sorted(ids, reverse=True)
     assert once["counts"] == {"queued": 3}
 
-    e, twice = _call(server, "jobd_list", {"state": ["queued", "queued"]})
-    assert not e, twice
+    # Over MCP the repeat is the caller's error, named as such.
+    e, refused = _call(server, "jobd_list", {"state": ["queued", "queued"]})
+    assert e and refused["error"]["kind"] == "invalid_arguments", refused
+
+    twice = jobd_list(c, {"state": ["queued", "queued"]})
     assert [j["job_id"] for j in twice["jobs"]] == sorted(ids, reverse=True), twice
     assert twice["counts"] == {"queued": 3}
     assert "truncated" not in twice
 
     # A repeated state under the limit still truncates by the real total.
-    e, cut = _call(server, "jobd_list", {"state": ["queued", "queued"], "limit": 2})
-    assert not e, cut
+    cut = jobd_list(c, {"state": ["queued", "queued"], "limit": 2})
     assert [j["job_id"] for j in cut["jobs"]] == sorted(ids, reverse=True)[:2], cut
     assert cut["truncated"] == 1, cut
 

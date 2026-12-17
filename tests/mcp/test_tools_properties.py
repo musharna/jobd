@@ -173,6 +173,12 @@ def test_list_never_loses_or_doubles_a_job_that_changes_state_mid_call(rows, sta
             assert jid in listed, (jid, before[jid], after[jid], moves)
     assert listed == sorted(listed, reverse=True)
     assert len(broker.calls) <= 3 * len(states)
+    # Every page is whole (limit 200), so each listed row is counted under the
+    # state it is listed in: counts never say fewer than the rows show.
+    shown = Counter(j["state"] for j in out["jobs"])
+    for s in states:
+        assert out["counts"][s] >= shown[s], (s, out["counts"], dict(shown), moves)
+    assert "truncated" not in out or out["truncated"] > 0
 
 
 def _queued(i: int) -> dict:
@@ -196,6 +202,10 @@ def test_list_keeps_a_job_the_last_round_missed_when_no_two_rounds_agree():
         2: "running",
         3: "queued",  # the newest read that saw it
     }, out
+    # The counts describe the same rows (review of #300, round 2): the last
+    # round alone said queued=0 beside a row listed as queued.
+    assert out["counts"] == {"running": 2, "queued": 1}, out["counts"]
+    assert "truncated" not in out, out
     # Positive control: nothing moving, two rounds agree and the call stops.
     broker = RacingBroker([_queued(1), _queued(2), _queued(3)], {})
     out = jobd_list(broker, {"state": ["running", "queued"]})
