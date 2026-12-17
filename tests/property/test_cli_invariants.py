@@ -155,8 +155,8 @@ def test_orphans_are_exactly_the_jobs_with_a_visible_failed_parent(jobs):
     assert cli_mod._orphan_ids(jobs) == expected
 
 
-DOT_NODE = re.compile(r'^  (\d+) \[label="((?:[^"\\]|\\.)*)", color=(\w+)\];$')
-DOT_EDGE = re.compile(r"^  (\d+) -> (\d+);$")
+DOT_NODE = re.compile(r'^  (\d+) \[label="((?:[^"\\]|\\.)*)", color=(\w+)\];\Z')
+DOT_EDGE = re.compile(r"^  (\d+) -> (\d+);\Z")
 
 
 @PROPS
@@ -268,7 +268,7 @@ def test_a_sweep_spec_is_parsed_or_refused_with_exit_2(spec):
     assert axis["values"] and all(v and "," not in v for v in axis["values"])
 
 
-SHORT = re.compile(r"^(?:(\d+)s|(\d+)m|(\d+)h(\d\d)m|(\d+)d(\d+)h)$")
+SHORT = re.compile(r"^(?:(\d+)s|(\d+)m|(\d+)h(\d\d)m|(\d+)d(\d+)h)\Z")
 
 
 @PROPS

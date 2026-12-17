@@ -1575,7 +1575,7 @@ def projects_nudge(name: str, delta: int):
 # graph: cross-project DAG view
 # ---------------------------------------------------------------------------
 
-_SINCE_RE = re.compile(r"^(\d+)([hdw])$")
+_SINCE_RE = re.compile(r"^(\d+)([hdw])\Z")
 _GRAPH_GLYPHS: dict[str, str] = {
     "completed": "✓",
     "running": "→",

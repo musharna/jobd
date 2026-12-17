@@ -29,7 +29,7 @@ _DOCKERFILE = _REPO_ROOT / "Dockerfile"
 _HEALTHCHECK = _REPO_ROOT / "scripts" / "healthcheck.py"
 
 # docker-compose env interpolation with a default: ${JOBD_HOST:-127.0.0.1}
-_INTERP_WITH_DEFAULT = re.compile(r"^\$\{[A-Za-z_][A-Za-z0-9_]*:-(?P<default>.*)\}$")
+_INTERP_WITH_DEFAULT = re.compile(r"^\$\{[A-Za-z_][A-Za-z0-9_]*:-(?P<default>.*)\}\Z")
 
 
 def _host_is_safe(host: str) -> bool:
