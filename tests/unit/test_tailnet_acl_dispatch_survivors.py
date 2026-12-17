@@ -138,10 +138,11 @@ class _Client:
 
 
 class _Req:
-    """The two attributes `dispatch` reads."""
+    """The attributes `dispatch` reads: the routed path and the client."""
 
     def __init__(self, path: str, host: str | None):
         self.url = URL(f"http://broker{path}")
+        self.scope = {"path": path}
         self.client = None if host is None else _Client(host)
 
 

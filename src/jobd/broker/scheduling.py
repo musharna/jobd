@@ -73,19 +73,30 @@ def _find_preemptible_candidate(
 
 def _find_nonpreemptible_blocker(elig: list[WorkerSnapshot], session) -> Job | None:
     """If every eligible worker has a non-preemptible job in flight, return
-    the first such blocker. Returns None if at least one eligible worker is
-    free or running only preemptible jobs (the matcher can preempt those).
+    the first such blocker: on the first eligible worker, its oldest
+    non-preemptible in-flight job. Returns None if at least one eligible worker
+    is free or running only preemptible jobs (the matcher can preempt those).
+
+    The order is part of the contract. The sweeper's blocked warning names this
+    job and is its own dedup key, so the job must stay the same while the
+    worker stays held. With no ORDER BY, SQLite read the rows through
+    `ix_jobs_state`, ASSIGNED before RUNNING: on a multi-slot worker the
+    blocker changed the moment a second held job started running, and the
+    warning was rewritten and re-emitted for nothing.
     """
     blocker: Job | None = None
     for ws in elig:
         running = (
             session.execute(
                 _current(
-                    select(Job).where(
+                    select(Job)
+                    .where(
                         Job.worker == ws.host,
                         Job.state.in_([JobState.ASSIGNED.value, JobState.RUNNING.value]),
                         Job.preemptible.is_(False),
                     )
+                    .order_by(Job.id)
+                    .limit(1)
                 )
             )
             .scalars()
@@ -107,26 +118,37 @@ def _serialization_warning(
     vram_gb: float,
 ) -> str | None:
     """At submit time: if exactly one online worker can route this job AND
-    that worker has a non-terminal job, return a 'will queue behind' string.
-    Returns None otherwise.
+    every slot that worker advertises (its heartbeat's `max_concurrent`,
+    docs/concurrency.md) holds an in-flight job, return a 'will queue behind'
+    string naming the oldest of them. Returns None otherwise.
+
+    The slots are counted, not assumed to be one: a worker running one job of
+    three takes the next on its next poll, and the line used to tell that
+    submitter it would wait.
     """
     elig = eligible_workers(requires, host_pin, snapshots, vram_gb=vram_gb)
     if len(elig) != 1:
         return None
     only = elig[0]
-    busy = (
-        session.execute(
-            select(Job).where(
-                Job.worker == only.host,
-                Job.state.in_([JobState.ASSIGNED.value, JobState.RUNNING.value]),
-            )
+    # One statement: the in-flight jobs on the host, each beside the host's
+    # slot count. uq_worker_host makes the join one-to-one.
+    in_flight = session.execute(
+        select(Job.id, Worker.max_concurrent)
+        .outerjoin(Worker, Worker.host == Job.worker)
+        .where(
+            Job.worker == only.host,
+            Job.state.in_([JobState.ASSIGNED.value, JobState.RUNNING.value]),
         )
-        .scalars()
-        .first()
-    )
-    if busy is None:
+        .order_by(Job.id)
+    ).all()
+    if not in_flight:
         return None
-    return f"will queue behind job {busy.id} on {only.host}"
+    # A row migrated before the column existed, or a heartbeat that reported
+    # no positive count, is one slot: the worker's own default.
+    slots = max(1, in_flight[0].max_concurrent or 1)
+    if len(in_flight) < slots:
+        return None
+    return f"will queue behind job {in_flight[0].id} on {only.host}"
 
 
 def _build_snapshots(workers: list[Worker]) -> list[WorkerSnapshot]:
