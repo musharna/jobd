@@ -389,15 +389,13 @@ JUNK_PROC_LINES = st.sampled_from(["", "   ", "abc", "1.5", "0x1f", "pid", "-", 
 def test_list_scope_pids_returns_exactly_the_pids_in_order(tmp_path, entries, pad):
     text = "".join(f"{pad}{v}{pad}\n" for _, v in entries)
     (tmp_path / "cgroup.procs").write_text(text)
-    assert cgroup_walk.list_scope_pids(tmp_path) == [v for k, v in entries if k == "pid"]
+    # Each PID once, where it first appears: the kernel may list one twice
+    # (it moved out and back mid-read), and it is still one process.
+    pids = [v for k, v in entries if k == "pid"]
+    assert cgroup_walk.list_scope_pids(tmp_path) == list(dict.fromkeys(pids))
     assert cgroup_walk.list_scope_pids(tmp_path / "gone") == []  # no file: no pids
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="cgroup_walk.list_scope_pids returns the 0 cgroup v2 writes for a member "
-    "outside the reader's PID namespace, and kill_scope then calls os.kill(0, SIGKILL)",
-)
 def test_a_zero_in_cgroup_procs_is_never_signalled(tmp_path, monkeypatch):
     # Kernel format: cgroup_procs_show prints task_pid_vnr(), which is 0 for a
     # task the reader's PID namespace cannot see.
