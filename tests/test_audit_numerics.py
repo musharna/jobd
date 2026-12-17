@@ -387,11 +387,6 @@ def _start_check_refuses(check, name: str) -> bool:
     return False
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=(ValueError, OverflowError),
-    reason="JOBD_ENV_SCRUB_HOURS=nan/inf passes check_env, then timedelta(hours=...) raises on every sweep",
-)
 @pytest.mark.parametrize("value", ["nan", "inf"])
 def test_env_scrub_hours_that_boot_accepts_does_not_fail_the_scrub(client, monkeypatch, value):
     monkeypatch.setenv("JOBD_ENV_SCRUB_HOURS", "1.5")
@@ -402,11 +397,6 @@ def test_env_scrub_hours_that_boot_accepts_does_not_fail_the_scrub(client, monke
     client.app.state.scrub_terminal_env()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason="JOBD_VERSION_DRIFT_WARN_HOURS=nan passes check_env, then timedelta(hours=nan) raises",
-)
 def test_version_drift_hours_that_boot_accepts_does_not_fail_the_drift_check(client, monkeypatch):
     with client.app.state.engine.begin() as conn:
         conn.execute(
@@ -427,11 +417,6 @@ def test_version_drift_hours_that_boot_accepts_does_not_fail_the_drift_check(cli
     client.app.state.warn_version_drift(t0 + timedelta(hours=3))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=OverflowError,
-    reason="a retention/threshold knob past datetime's range passes check_env, then now - timedelta overflows every sweep",
-)
 @pytest.mark.parametrize(
     ("name", "value", "control"),
     [
@@ -456,22 +441,40 @@ def test_a_sweep_knob_that_boot_accepts_does_not_fail_the_sweep(
 @pytest.mark.xfail(
     strict=True,
     raises=OverflowError,
-    reason="JOBD_WORKER_DRAIN_GRACE_S=inf (or >~9.2e9) passes the start-up check, then Thread.join overflows at shutdown",
+    reason="JOBD_WORKER_DRAIN_GRACE_S=inf (or > threading.TIMEOUT_MAX, ~9.2e9) passes the start-up check, then Thread.join on a live job thread overflows at shutdown",
 )
 @pytest.mark.parametrize("value", ["inf", "1e10"])
 def test_drain_grace_that_start_up_accepts_does_not_fail_the_drain(monkeypatch, value):
-    t = threading.Thread(target=lambda: None)
-    t.start()
-    t.join()
+    # A drain joins job threads that are still running: that is its job. Before
+    # 3.13 a join on a thread that has already ended returns before reading the
+    # timeout at all, so the thread here is held alive until after the join
+    # starts. The timer only bounds a join that accepts the value: nothing
+    # releases the thread sooner, so it is alive whenever the join begins.
+    release = threading.Event()
+    job = threading.Thread(target=release.wait, daemon=True)
+    job.start()
     try:
+        # Control: a finite grace honours its deadline and abandons the
+        # still-running thread.
         monkeypatch.setenv("JOBD_WORKER_DRAIN_GRACE_S", "0.25")
         assert jw._drain_grace_s() == 0.25
-        assert jw.drain_in_flight([t], grace_s=jw._drain_grace_s()) == {"signaled": 0, "aborted": 0}
+        summary = jw.drain_in_flight([job], grace_s=jw._drain_grace_s(), join_margin_s=0.0)
+        assert summary["aborted"] == 1
+        assert job.is_alive()
+
         monkeypatch.setenv("JOBD_WORKER_DRAIN_GRACE_S", value)
         if _start_check_refuses(jw._drain_grace_s, "JOBD_WORKER_DRAIN_GRACE_S"):
             return
-        jw.drain_in_flight([t], grace_s=jw._drain_grace_s())
+        timer = threading.Timer(1.0, release.set)
+        timer.start()
+        try:
+            summary = jw.drain_in_flight([job], grace_s=jw._drain_grace_s(), join_margin_s=0.0)
+        finally:
+            timer.cancel()
+        assert summary["aborted"] == 0
     finally:
+        release.set()
+        job.join(5)
         jw._drain_event.clear()
 
 
