@@ -337,11 +337,6 @@ def test_every_listed_worker_can_be_deleted_through_the_client(client):
     assert client.get("/workers").json() == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="jobd_list with a repeated state (['queued','queued']) issues one "
-    "request per entry and returns every matching row twice",
-)
 def test_jobd_list_repeated_state_does_not_duplicate_rows(rig):
     tc, _, dispatch = rig
     a = _submit(tc)["id"]
@@ -418,11 +413,6 @@ def sigterm_restored():
     jobd_client._preempt_state.update(saved)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="client.time_remaining returns float(grace_s) unclamped before SIGTERM, "
-    "so JOBD_CHECKPOINT_GRACE_S=-5 gives -5.0 despite 'never returns negative'",
-)
 def test_time_remaining_never_negative(monkeypatch, sigterm_restored):
     """time_remaining(): 'Floors at 0; never returns negative.'"""
     monkeypatch.setenv("JOBD_CHECKPOINT_GRACE_S", "30")

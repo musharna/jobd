@@ -118,58 +118,34 @@ def test_env_number_unset_and_blank_are_default_and_a_set_value_wins(monkeypatch
 # ---------------------------------------------------------------------------
 
 # Each value below parses (so check_env, whose job is "the broker refuses to
-# start rather than fail every sweep", passes it) and then raises out of every
-# sweep pass. The stale threshold one raises before the pass's single commit,
-# so scheduling timeouts, offline marks and reclaims never land either.
+# start rather than fail every sweep", passes it) and used to raise out of every
+# sweep pass; the stale threshold one raised before the pass's single commit,
+# so scheduling timeouts, offline marks and reclaims never landed either. #304
+# made the sweep handle each one, so the pass must now run to the end.
 _UNUSABLE_SWEEP_VALUES = [
     pytest.param(
         "JOBD_ENV_SCRUB_HOURS",
         "nan",
-        marks=pytest.mark.xfail(
-            strict=True,
-            reason="env_number accepts 'nan'; check_env passes it and scrub_terminal_env "
-            "raises ValueError (timedelta(hours=nan)) on every sweep pass",
-        ),
         id="scrub-nan",
     ),
     pytest.param(
         "JOBD_ENV_SCRUB_HOURS",
         "inf",
-        marks=pytest.mark.xfail(
-            strict=True,
-            reason="env_number accepts 'inf'; check_env passes it and scrub_terminal_env "
-            "raises OverflowError on every sweep pass",
-        ),
         id="scrub-inf",
     ),
     pytest.param(
         "JOBD_STALE_WORKER_THRESHOLD_S",
         "100000000000",
-        marks=pytest.mark.xfail(
-            strict=True,
-            reason="check_env has no range check; a huge stale threshold makes sweep_once "
-            "raise OverflowError before its commit on every pass",
-        ),
         id="stale-huge",
     ),
     pytest.param(
         "JOBD_JOB_RETENTION_DAYS",
         "9999999999",
-        marks=pytest.mark.xfail(
-            strict=True,
-            reason="check_env has no range check; a huge job retention makes prune_old_jobs "
-            "raise OverflowError on every sweep pass",
-        ),
         id="job-retention-huge",
     ),
     pytest.param(
         "JOBD_LOG_RETENTION_DAYS",
         "9999999999",
-        marks=pytest.mark.xfail(
-            strict=True,
-            reason="check_env has no range check; a huge log retention makes prune_old_logs "
-            "raise OverflowError on every sweep pass",
-        ),
         id="log-retention-huge",
     ),
 ]

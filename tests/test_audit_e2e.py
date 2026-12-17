@@ -800,11 +800,6 @@ def test_next_job_does_not_offer_a_cwd_outside_the_workers_mount_roots(rig):
     assert second is None, (second["id"], second["cwd"])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="jobd_list repeats each row once per duplicate in `state` (no uniqueItems, no "
-    "dedup): state=[queued, queued] lists the one queued job twice",
-)
 def test_mcp_list_with_a_repeated_state_lists_each_job_once(rig, mcp):
     rig.submit(cmd=["true"])
     # Positive control: the single state lists the job once.

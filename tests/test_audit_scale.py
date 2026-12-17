@@ -377,14 +377,6 @@ def test_dispatch_gate_reads_all_parents_in_bulk_at_the_bind_limit(tmp_path):
     assert stmts.n <= len(done + pruned) // 100, stmts.n
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=OperationalError,
-    reason=(
-        "sweeper.prune_old_logs stamps every settled id in one IN (...); a backlog past SQLite's "
-        "variable limit raises every sweep, so sweep_once never reaches the env scrub"
-    ),
-)
 def test_log_retention_settles_a_backlog_larger_than_sqlite_binds_and_the_env_scrub_runs(
     tmp_path, monkeypatch
 ):
@@ -422,14 +414,6 @@ def test_log_retention_settles_a_backlog_larger_than_sqlite_binds_and_the_env_sc
     assert db.job(secret2).env_json == '{"TOKEN": "***"}'
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=OperationalError,
-    reason=(
-        "sweeper.prune_old_jobs deletes every expired id in one IN (...); a backlog past SQLite's "
-        "variable limit raises 'too many SQL variables' every sweep and is never pruned"
-    ),
-)
 def test_job_retention_prunes_a_backlog_larger_than_sqlite_binds(tmp_path, monkeypatch):
     monkeypatch.setenv("JOBD_JOB_RETENTION_DAYS", "30")
     db = StateDB(tmp_path)
