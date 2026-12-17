@@ -506,13 +506,6 @@ def test_broker_log_routes_hold_no_log_fd_between_requests(broker, tmp_path):
         assert _fds_under(logs) == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "_persist_projects (broker/projects.py) leaves project-priorities.yaml.tmp "
-        "behind when os.replace onto the overlay fails"
-    ),
-)
 def test_failed_priority_write_leaves_no_temp_file(broker, tmp_path):
     # Positive control: a writable overlay is written whole and no temp remains.
     good_dir = tmp_path / "state-ok"
@@ -533,5 +526,5 @@ def test_failed_priority_write_leaves_no_temp_file(broker, tmp_path):
     with TestClient(bad, raise_server_exceptions=False) as c:
         r = c.post("/projects/project-a", json={"priority": 70})
     assert r.status_code == 500
-    # Today: ['project-priorities.yaml', 'project-priorities.yaml.tmp'].
+    # Before #335 the temp file stayed: ['project-priorities.yaml', 'project-priorities.yaml.tmp'].
     assert sorted(p.name for p in bad_dir.iterdir()) == ["project-priorities.yaml"]
