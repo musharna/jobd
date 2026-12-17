@@ -522,13 +522,19 @@ def test_the_priority_overlay_loads_each_usable_value_clamped_and_skips_the_rest
     assert config.load_project_overrides(path) == {"p": 65}  # positive control
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="load_project_overrides lets OverflowError (.inf) and a YAML syntax error "
-    "escape, so a damaged optional overlay stops the broker from starting",
-)
 @pytest.mark.parametrize(
-    "overlay", ["priorities:\n  a: .inf\n  b: 70\n", "priorities:\n  a: [\n  b: 70\n"]
+    "overlay",
+    [
+        "priorities:\n  a: .inf\n  b: 70\n",
+        pytest.param(
+            "priorities:\n  a: [\n  b: 70\n",
+            marks=pytest.mark.xfail(
+                strict=True,
+                reason="load_project_overrides lets a YAML syntax error escape, so a "
+                "damaged optional overlay stops the broker from starting",
+            ),
+        ),
+    ],
 )
 def test_a_damaged_priority_overlay_never_stops_the_broker_from_starting(tmp_path, overlay):
     client, _ = _broker(tmp_path / "ok")
@@ -556,11 +562,6 @@ def test_project_roots_are_normalised_absolute_or_refused_with_value_error(roots
     assert config._parse_roots(["//home/x/"], "p") == ["/home/x"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="config loaders let a wrong-shaped entry escape as TypeError/KeyError/"
-    "AttributeError instead of the documented ValueError naming the file",
-)
 @pytest.mark.parametrize(
     ("filename", "text"),
     [
@@ -604,11 +605,6 @@ CLASSIFIER_RULE = (
 )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="load_classifier_rules stores an invalid regex, a non-string substring or an "
-    "unknown confidence unchecked, and every later POST /classify answers 500",
-)
 @pytest.mark.parametrize(
     ("match", "confidence"),
     [("command_regex: '('", "high"), ("command_contains: 5", "high"),
