@@ -62,9 +62,20 @@ def _open_pidfd(pid: int) -> int | None:
         return int(opener(pid))
     except ProcessLookupError:
         raise AdoptRefused(REFUSE_GONE, f"no process with pid {pid} on this host") from None
+    except OverflowError:
+        # The broker accepts any pid up to INT64_MAX; pid_t is 32 bits.
+        raise AdoptRefused(REFUSE_GONE, f"pid {pid} is out of range for this host") from None
     except OSError as e:
         if e.errno == errno.ENOSYS:
             return None
+        if e.errno in (errno.EINVAL, errno.ENOENT):
+            # No flags are passed, so EINVAL is the pid: 0, negative, or (before
+            # Linux 6.9) a thread that is not its group's leader; since 6.9 that
+            # thread is ENOENT. /proc/<tid>/stat still reads, so the CLI records
+            # one: it names no process, which is what this refusal says.
+            raise AdoptRefused(
+                REFUSE_GONE, f"no process with pid {pid} on this host (a thread id?)"
+            ) from None
         raise
 
 
@@ -78,7 +89,11 @@ def _verify(pid: int, start_ticks: int) -> None:
             f"pid {pid} started at tick {st.start_ticks}, not {start_ticks}: "
             "a different process (PID reuse, or a PID from another host)",
         )
-    owner = procident.read_owner_uid(pid)
+    try:
+        owner = procident.read_owner_uid(pid)
+    except FileNotFoundError:
+        # Reaped between the stat read above and this one.
+        raise AdoptRefused(REFUSE_GONE, f"no live process with pid {pid} on this host") from None
     if owner != os.getuid():
         raise AdoptRefused(
             REFUSE_UID,
@@ -103,7 +118,8 @@ def watch(
     process identified by `start_ticks`.
 
     `poll_signal` returns the broker's pending signal for the job; "cancel"
-    sends SIGTERM, then SIGKILL once `grace_s` has passed.
+    sends SIGTERM, then SIGKILL once `grace_s` has passed. A `poll_signal` that
+    raises is logged and asked again next interval; it is never read as a cancel.
     """
     fd = _open_pidfd(pid) if use_pidfd else None
     try:
@@ -132,6 +148,36 @@ def watch(
             except ProcessLookupError:
                 pass  # exited between the liveness look and the signal; the loop sees it
 
+        unanswered = 0
+
+        def pending_signal() -> str | None:
+            # The job stays running while the process lives, so no failure to
+            # read the broker's signal ends this loop: an exception escaping it
+            # posted the job failed and left the process unwatched, beyond the
+            # reach of a later cancel. The signal stays pending on the broker,
+            # and the next poll reads it.
+            nonlocal unanswered
+            try:
+                sig = poll_signal()
+            except Exception:  # noqa: BLE001 — see above: the loop must outlive it
+                if unanswered == 0:
+                    log.warning(
+                        "adopted pid %s: poll for a signal failed; watching on, and a "
+                        "cancel waits until a poll succeeds",
+                        pid,
+                        exc_info=True,
+                    )
+                unanswered += 1
+                return None
+            if unanswered:
+                log.info(
+                    "adopted pid %s: signal poll answered again after %d failure(s)",
+                    pid,
+                    unanswered,
+                )
+                unanswered = 0
+            return sig
+
         kill_at: float | None = None
         killed = False
         while True:
@@ -142,7 +188,7 @@ def watch(
             if stop.is_set():
                 return None
             if kill_at is None:
-                if poll_signal() == "cancel":
+                if pending_signal() == "cancel":
                     log.info("adopted pid %s: cancel requested, sending SIGTERM", pid)
                     send(signal.SIGTERM)
                     kill_at = time.monotonic() + grace_s

@@ -38,7 +38,7 @@ _TTL_MS = 300_000
 _CACHE_SCOPE: Literal["public"] = "public"
 
 # Agent Skills naming rule: lowercase alphanumerics and single hyphens, <= 64.
-_NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+_NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*\Z")
 _NAME_MAX = 64
 # Claude Code refuses a text file over 100 KB or a skill over 400 KB. They are
 # stricter than the spec's 16 MiB, and Claude Code is the client this serves.

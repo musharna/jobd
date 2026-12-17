@@ -75,10 +75,10 @@ def _int(value: str) -> int | None:
 
 def _seconds(value: str) -> float | None:
     v = value.replace(",", "").replace("`", "").strip()
-    m = re.match(r"^(\d+):([0-5]\d):([0-5]\d(?:\.\d+)?)$", v)
+    m = re.match(r"^(\d+):([0-5]\d):([0-5]\d(?:\.\d+)?)\Z", v)
     if m:
         return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
-    m = re.match(r"^~?\s*(\d+(?:\.\d+)?)\s*(?:s|sec|secs|seconds?)?\.?$", v, re.IGNORECASE)
+    m = re.match(r"^~?\s*(\d+(?:\.\d+)?)\s*(?:s|sec|secs|seconds?)?\.?\Z", v, re.IGNORECASE)
     return float(m.group(1)) if m else None
 
 
