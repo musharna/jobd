@@ -298,7 +298,7 @@ def test_fleet_status_shows_drift(ssh_stub, monkeypatch):
 def _directives(unit_text: str) -> dict[str, str]:
     out: dict[str, str] = {}
     for line in unit_text.splitlines():
-        m = re.match(r"^([A-Za-z]+)=(.*)$", line.strip())
+        m = re.match(r"^([A-Za-z]+)=(.*)\Z", line.strip())
         if m:
             out[m.group(1)] = m.group(2)
     return out
