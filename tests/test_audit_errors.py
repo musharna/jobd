@@ -303,13 +303,6 @@ def test_jobd_refuses_a_bad_port_naming_jobd_port(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("bad", ["high", ""])
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "projects.yaml: a non-integer `priority` (config.py:272 int()) raises a "
-        "bare ValueError/TypeError naming neither the file nor the project"
-    ),
-)
 def test_projects_yaml_bad_priority_is_refused_naming_file_and_project(tmp_path, bad):
     path = tmp_path / "projects.yaml"
     # Positive control.
@@ -325,13 +318,6 @@ def test_projects_yaml_bad_priority_is_refused_naming_file_and_project(tmp_path,
 
 
 @pytest.mark.parametrize("bad", ["4", "[gpu]", "yes"])
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "profiles.yaml: a profile that is not a mapping hits ProfileSpec(**cfg) "
-        "(config.py:426) and raises TypeError naming neither the file nor the profile"
-    ),
-)
 def test_profiles_yaml_non_mapping_profile_is_refused_naming_file_and_profile(tmp_path, bad):
     path = tmp_path / "profiles.yaml"
     # Positive control.
@@ -360,20 +346,20 @@ _GOOD_RULE = (
         ("  - {id: r2, match: [{command_regex: '^x'}], confidence: high}\n", "suggest_profile"),
         # A rule that is not a mapping: AttributeError today.
         ("  - just-a-string\n", "just-a-string"),
-        # A regex that does not compile: loads, then every POST /classify is a 500.
-        (
+        # A regex that does not compile: loaded, then every POST /classify was a 500.
+        pytest.param(
             "  - {id: r3, match: [{command_regex: '('}], suggest_profile: s, confidence: high}\n",
             "(",
+            marks=pytest.mark.xfail(
+                strict=True,
+                reason=(
+                    "classifier.yaml: a rule whose regex does not compile is dropped at "
+                    "load with a warning naming it (so a broker that booted with it still "
+                    "boots), not refused; whether to refuse is an owner decision (#305)"
+                ),
+            ),
         ),
     ],
-)
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "classifier.yaml: a rule missing a key or not a mapping raises a bare "
-        "KeyError/AttributeError (config.py:447-457) naming no file, and an invalid "
-        "command_regex loads and turns every /classify into a 500 (classifier.py:15)"
-    ),
 )
 def test_classifier_yaml_bad_rule_is_refused_naming_file_and_value(tmp_path, rule, names):
     path = tmp_path / "classifier.yaml"

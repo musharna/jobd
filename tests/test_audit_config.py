@@ -507,11 +507,6 @@ projects:
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="load_projects int()s a null `priority:` and raises TypeError, not the "
-    "ValueError its docstring promises for a wrong-shaped section",
-)
 def test_null_project_priority_is_a_value_error_naming_the_project(tmp_path):
     good = _write(tmp_path / "good.yaml", "projects:\n  alpha:\n    priority: 55\n")
     assert C.load_projects(good)["alpha"].priority == 55  # positive control
@@ -593,11 +588,6 @@ def test_overlay_values_are_clamped_and_garbage_entries_dropped(tmp_path, caplog
     assert C.load_project_overrides(_write(tmp_path / "m.yaml", "priorities: [a]\n")) == {}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="load_project_overrides catches only TypeError/ValueError, so a `.inf` "
-    "priority raises OverflowError and the broker cannot boot from its baseline",
-)
 def test_overlay_infinite_priority_is_ignored_not_fatal(tmp_path):
     ok = _write(tmp_path / "ok.yaml", "priorities: {a: 42}\n")
     assert C.load_project_overrides(ok) == {"a": 42}  # positive control
@@ -738,11 +728,6 @@ def test_profile_sits_between_project_default_and_global():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="a profile whose body is null (`gpu:` with every field commented out) "
-    "raises TypeError from ProfileSpec(**None), naming neither file nor profile",
-)
 def test_null_profile_body_is_named_or_reads_as_defaults(tmp_path):
     ok = _write(tmp_path / "ok.yaml", "profiles:\n  gpu: {vram_gb: 8}\n")
     assert C.load_profiles(ok) == {"gpu": ProfileSpec(name="gpu", vram_gb=8)}  # positive
@@ -760,11 +745,6 @@ _RULE = (
 )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="a classifier rule that is not a mapping raises AttributeError ('str' has "
-    "no .get) instead of a ValueError naming classifier.yaml",
-)
 def test_classifier_rule_that_is_not_a_mapping_is_a_named_value_error(tmp_path):
     ok = _write(tmp_path / "ok.yaml", f"rules: [{_RULE}]\n")
     assert [r.id for r in C.load_classifier_rules(ok)] == ["r1"]  # positive control
@@ -773,11 +753,6 @@ def test_classifier_rule_that_is_not_a_mapping_is_a_named_value_error(tmp_path):
         C.load_classifier_rules(bad)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="load_classifier_rules does not validate a rule's regex or confidence; it "
-    "loads, then every /classify that reaches the rule answers 500",
-)
 @pytest.mark.parametrize(
     "bad_rule",
     [

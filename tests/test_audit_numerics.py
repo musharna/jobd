@@ -483,11 +483,6 @@ def test_drain_grace_that_start_up_accepts_does_not_fail_the_drain(monkeypatch, 
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=OverflowError,
-    reason="load_project_overrides catches TypeError/ValueError but int(.inf) raises OverflowError: broker boot fails",
-)
 def test_priority_overlay_ignores_an_infinite_priority_like_any_other_non_int(tmp_path):
     path = tmp_path / "project-priorities.yaml"
     path.write_text("priorities:\n  hi: 150\n  lo: -5\n  word: abc\n  nan: .nan\n  ok: 42\n")
