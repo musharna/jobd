@@ -279,12 +279,10 @@ def test_overflowing_number_in_event_payload_is_not_silently_lost(api):
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="a cuda-<N>gb tag with 309+ digits makes matcher._vram_request_gb's "
-    "float(int) raise OverflowError: /submit is a 500",
-)
 def test_cuda_tier_tag_too_large_for_a_float_is_not_a_500(api):
+    # A cuda-<N>gb tag with 309+ digits made matcher._vram_request_gb's
+    # float(int) raise OverflowError, so /submit was a 500; #306's _tier_gb
+    # now reads such a tag as no tier.
     ok = api.post("/submit", json={**GOOD, "requires": {"needs": ["cuda-8gb"]}})
     assert ok.status_code == 200
     # More digits than int() reads (>4300) is skipped as a malformed tag today.
