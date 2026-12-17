@@ -286,14 +286,6 @@ def _bytes_copied_reading_reverse(path: Path, chunk: int) -> tuple[list[str], in
     return out, _CountingBytes.tally[0]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "events._iter_lines_reverse prepends each chunk to the whole pending line "
-        "(buf = read + buf) and re-splits it, so one L-byte line costs O(L^2 / chunk) copying"
-    ),
-)
 def test_reverse_line_reader_copies_each_byte_a_bounded_number_of_times(tmp_path):
     chunk = 1024
     # Positive control: many short lines come back exactly, newest first, and

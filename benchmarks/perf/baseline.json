@@ -23,14 +23,15 @@
      "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler": 1,
      "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler.<locals>.strict_handler": 1,
      "jobd/events.py:_iter_file_lines_reverse": 1,
-     "jobd/events.py:_open_files_newest_first": 1,
-     "jobd/events.py:read_events": 1
+     "jobd/events.py:_open_live_and_note_backup": 1,
+     "jobd/events.py:read_events": 1,
+     "jobd/events.py:read_events.<locals>.scan": 1
     },
     "sql": {}
    },
    "http": 1,
    "matcher_calls": 0,
-   "py_calls": 147,
+   "py_calls": 149,
    "sql": 0,
    "witness": {
     "kinds": "d563e4599d9ca682",
@@ -464,8 +465,9 @@
      "jobd/client.py:JobdClient._request": 1,
      "jobd/client.py:JobdClient.events": 1,
      "jobd/events.py:_iter_file_lines_reverse": 1,
-     "jobd/events.py:_open_files_newest_first": 1,
+     "jobd/events.py:_open_live_and_note_backup": 1,
      "jobd/events.py:read_events": 1,
+     "jobd/events.py:read_events.<locals>.scan": 1,
      "jobd/mcp/server.py:_validate_arguments": 1,
      "jobd/mcp/server.py:build_server": 1,
      "jobd/mcp/server.py:build_server.<locals>._dispatch": 1,
@@ -482,7 +484,7 @@
    },
    "http": 1,
    "matcher_calls": 0,
-   "py_calls": 162,
+   "py_calls": 164,
    "sql": 0,
    "witness": {
     "kinds": [

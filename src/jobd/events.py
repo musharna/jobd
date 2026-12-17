@@ -19,8 +19,9 @@ scale, both handled here:
 
 Writes are serialized by a module lock so a concurrent rotate+append (FastAPI
 runs sync endpoints in a threadpool) can't drop the file mid-rotation. A read
-opens both files under the same lock, so it sees one rotation state: a rotation
-after that moves names, not the open files being read.
+opens the live file under the same lock and notes which file is the backup
+beside it; it reads the backup only if that same file is still the backup, so a
+rotation during a read never hands the live rows over a second time.
 """
 
 from __future__ import annotations
@@ -28,7 +29,6 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import re
 import threading
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
@@ -42,10 +42,6 @@ ROTATED_FILENAME = "events.jsonl.1"
 DEFAULT_MAX_BYTES = 50 * 1024 * 1024  # 50 MB
 
 _write_lock = threading.Lock()
-
-# A lone surrogate reaches a decoded row only through a \uD800-\uDFFF escape:
-# raw bytes are decoded with "replace", which never yields one.
-_SURROGATE_ESCAPE = re.compile(r"\\u[dD][89a-fA-F]")
 
 
 def max_bytes() -> int:
@@ -155,37 +151,52 @@ def _iter_file_lines_reverse(f: BinaryIO, chunk_size: int = 65536) -> Iterator[s
         yield ln.decode("utf-8", "replace")
 
 
-def _open_files_newest_first(logs_dir: Path, stack: contextlib.ExitStack) -> list[BinaryIO]:
-    """Open the live file and the backup, those that exist, under ``_write_lock``.
+_OPEN_MISSING = (FileNotFoundError, NotADirectoryError)
 
-    Opened together under the writers' lock, the pair is one rotation state: a
-    rotation between the read of one and the open of the other would hand over
-    the old live file a second time as the backup (and lose the backup), or
-    find the live file gone between a check and an open.
+
+def _identity(st: os.stat_result) -> tuple[int, int, int, int]:
+    # A rotated backup is never written again, so its inode, size and mtime
+    # name it; the file a later rotation moves into its place differs in all.
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def _open_live_and_note_backup(
+    logs_dir: Path, stack: contextlib.ExitStack
+) -> tuple[BinaryIO | None, tuple[int, int, int, int] | None]:
+    """Open the live file and note the backup's identity, under ``_write_lock``.
+
+    Under the writers' lock the pair is one rotation state: the live file
+    cannot be caught between a rotation's ``os.replace`` and its re-creation,
+    and the backup noted is the one that was beside this live file.
     """
-    handles: list[BinaryIO] = []
     with _write_lock:
-        for fname in (EVENTS_FILENAME, ROTATED_FILENAME):
-            try:
-                handles.append(stack.enter_context((logs_dir / fname).open("rb")))
-            except (FileNotFoundError, NotADirectoryError):
-                continue
-    return handles
+        try:
+            live: BinaryIO | None = stack.enter_context((logs_dir / EVENTS_FILENAME).open("rb"))
+        except _OPEN_MISSING:
+            live = None
+        try:
+            backup_id = _identity((logs_dir / ROTATED_FILENAME).stat())
+        except _OPEN_MISSING:
+            backup_id = None
+    return live, backup_id
 
 
-def _sendable(row: dict) -> bool:
-    """False if ``row`` holds a lone surrogate, which cannot be encoded as UTF-8.
+def _open_backup_if_unrotated(
+    logs_dir: Path,
+    backup_id: tuple[int, int, int, int],
+    stack: contextlib.ExitStack,
+) -> BinaryIO | None:
+    """Open the backup noted by ``_open_live_and_note_backup``, or None.
 
-    JSON's ``\\ud800`` escape decodes to one, so the line parses, but the
-    response that carries it back cannot be written. The caller checks only a
-    line holding a surrogate escape (``_SURROGATE_ESCAPE``); an escaped pair is
-    a valid character and passes.
+    None when it is gone, or when a rotation since has put another file there:
+    that file is the live file the read has just gone through, and the backup
+    it noted is gone. Reading on would return those rows twice.
     """
     try:
-        json.dumps(row, ensure_ascii=False).encode("utf-8")
-    except UnicodeEncodeError:
-        return False
-    return True
+        f = stack.enter_context((logs_dir / ROTATED_FILENAME).open("rb"))
+    except _OPEN_MISSING:
+        return None
+    return f if _identity(os.fstat(f.fileno())) == backup_id else None
 
 
 def read_events(
@@ -204,10 +215,12 @@ def read_events(
     server-side ts. Rows with unparseable/missing ts under a cutoff are skipped
     and never used as the stop signal. Malformed JSON lines, NaN and Infinity
     included (jobd.strict_json), are skipped, as are lines that are JSON but
-    not an object, lines the decoder cannot finish (an integer past Python's
-    digit limit, nesting past the recursion limit) and rows holding a lone
-    surrogate: one bad line never fails the read. ``match`` only ever sees a
-    dict. A ``limit`` below 1 returns no rows.
+    not an object and lines the decoder cannot finish (an integer past
+    Python's digit limit, nesting past the recursion limit): one bad line never
+    fails the read. ``match`` only ever sees a dict. A ``limit`` below 1
+    returns no rows. A rotation during the read never returns a row twice: the
+    backup is read only if it is still the file that was the backup when the
+    read began (if not, its rows are gone from disk and are not returned).
 
     Equivalent to the prior full-scan ``out[-limit:]`` for a single file, plus
     it merges the rotated backup so history that crossed a rotation isn't lost.
@@ -215,38 +228,40 @@ def read_events(
     if limit < 1:
         return []
     collected: list[dict] = []
+
+    def scan(f: BinaryIO) -> bool:
+        """Collect from ``f``, newest first; True once the read is done."""
+        for raw in _iter_file_lines_reverse(f):
+            raw = raw.strip()
+            if not raw:
+                continue
+            try:
+                # Strict: a line holding NaN or Infinity (written before the
+                # broker refused them at ingest) parses in Python but cannot be
+                # sent back as JSON, so it is skipped like any malformed line.
+                # JSONDecodeError is a ValueError.
+                row = strict_json.decode_str(raw)
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(row, dict):
+                continue
+            if cutoff is not None:
+                ts = _parse_ts(row.get("ts"))
+                if ts is None:
+                    continue
+                if ts < cutoff:
+                    return True
+            if match(row):
+                collected.append(row)
+                if len(collected) >= limit:
+                    return True
+        return False
+
     with contextlib.ExitStack() as stack:
-        for f in _open_files_newest_first(logs_dir, stack):
-            stop = False
-            for raw in _iter_file_lines_reverse(f):
-                raw = raw.strip()
-                if not raw:
-                    continue
-                try:
-                    # Strict: a line holding NaN or Infinity (written before
-                    # the broker refused them at ingest) parses in Python but
-                    # cannot be sent back as JSON, so it is skipped like any
-                    # malformed line. JSONDecodeError is a ValueError.
-                    row = strict_json.decode_str(raw)
-                except (ValueError, RecursionError):
-                    continue
-                if not isinstance(row, dict):
-                    continue
-                if _SURROGATE_ESCAPE.search(raw) and not _sendable(row):
-                    continue
-                if cutoff is not None:
-                    ts = _parse_ts(row.get("ts"))
-                    if ts is None:
-                        continue
-                    if ts < cutoff:
-                        stop = True
-                        break
-                if match(row):
-                    collected.append(row)
-                    if len(collected) >= limit:
-                        stop = True
-                        break
-            if stop:
-                break
+        live, backup_id = _open_live_and_note_backup(logs_dir, stack)
+        if (live is None or not scan(live)) and backup_id is not None:
+            backup = _open_backup_if_unrotated(logs_dir, backup_id, stack)
+            if backup is not None:
+                scan(backup)
     collected.reverse()  # newest-last, matching the legacy endpoint's order
     return collected

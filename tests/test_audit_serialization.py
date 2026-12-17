@@ -260,11 +260,6 @@ def test_a_lone_surrogate_event_payload_cannot_break_get_events(http, tmp_path):
     assert events in (["good"], ["good", "bad"])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="events.jsonl line that is valid JSON but not an object (e.g. `42`) makes "
-    "read_events raise TypeError, so GET /events is a 500 instead of skipping it",
-)
 def test_a_non_object_events_line_is_skipped_like_a_malformed_one(http, tmp_path):
     assert http.post("/events", json={"source": "hook", "event": "good"}).status_code == 204
     logs = tmp_path / "logs" / "events.jsonl"

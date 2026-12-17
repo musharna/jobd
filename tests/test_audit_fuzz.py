@@ -283,11 +283,6 @@ def test_an_event_the_broker_accepted_never_makes_reading_events_a_server_error(
         assert r.json()[0]["event"] == "shallow"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="read_events skips only JSONDecodeError, so an events.jsonl line that is JSON "
-    "but not an object makes GET /events answer 500 or return that value as an event",
-)
 @pytest.mark.parametrize("line", ["5", "null", '"source"', '["source"]'])
 @pytest.mark.parametrize("since", [None, "1h"])
 def test_a_line_that_is_json_but_not_an_event_is_skipped_like_any_malformed_line(

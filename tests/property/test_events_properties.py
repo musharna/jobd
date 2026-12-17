@@ -7,8 +7,8 @@
   row; `limit` keeps the newest rows; a cutoff keeps exactly the rows at or
   after it.
 - Garbage lines (any text, any JSON that is not an object, lone surrogates,
-  torn rows) never fail a read and never come back, and the valid rows around
-  them all do. Every row returned can be sent back as UTF-8 JSON.
+  torn rows) never fail a read and never come back as valid rows, and the
+  valid rows around them all do. Every row returned is an object.
 """
 
 from __future__ import annotations
@@ -61,10 +61,10 @@ def _all(_row_):
 
 
 # JSON leaves as the broker writes them: text (any code point that UTF-8 can
-# hold), integers and finite floats. Non-finite floats and lone surrogates are
-# left out on purpose: `append_event` still writes them and `read_events`
-# skips the row (an open owner decision, see the PR that added this file);
-# the garbage test below holds the read side of that.
+# hold), integers and finite floats. Non-finite floats are left out on
+# purpose: `append_event` still writes them and `read_events` skips the row (an
+# open owner decision, see the PR that added this file). Lone surrogates are
+# refused at POST /events and skipped by GET /events, not by this module.
 _text = st.text(st.characters(exclude_categories=("Cs",)), max_size=12)
 _leaf = (
     st.none()
@@ -245,4 +245,4 @@ def test_garbage_lines_never_fail_a_read_and_never_come_back(layout, split, use_
         everything = events.read_events(d, match=_all, cutoff=None, limit=10_000)
     for row in everything:
         assert isinstance(row, dict)
-        json.dumps(row, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        json.dumps(row, allow_nan=False)

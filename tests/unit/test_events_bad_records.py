@@ -9,18 +9,17 @@ break or corrupt a whole `GET /events` page:
 - a line whose decoding raised something other than `JSONDecodeError` (an
   integer past Python's 4300-digit limit, nesting past the recursion limit)
   escaped the skip;
-- a row holding a lone surrogate, which `POST /events` accepts, was returned
-  and could not be encoded as UTF-8: every later `GET /events` that reached it
-  was a 500;
 - `limit=0` returned one row;
 - a rotation between the read of the live file and the open of the backup
-  returned the live rows twice and the backup's not at all;
+  returned the live rows twice (the old live file is the backup by then);
 - a torn last line (a crash or a full disk mid-write) swallowed the next
   appended event into one unparseable line;
 - a line longer than a read chunk was re-copied and re-split on every chunk,
   so a 32 MB line took 11 s to read backwards.
 
 Each test pairs the refused or repaired case with the valid path beside it.
+(A stored lone surrogate is `GET /events`'s to skip, with its own warning, and
+`POST /events` refuses one: tests/unit/test_events_route_correctness.py.)
 """
 
 from __future__ import annotations
@@ -114,47 +113,6 @@ def test_a_long_integer_under_the_digit_limit_is_still_read(tmp_path):
     assert out == [_row(0, n=big)]
 
 
-# ---- a row that cannot be sent back as UTF-8 ----
-
-
-def test_a_row_holding_a_lone_surrogate_is_skipped_and_a_surrogate_pair_is_read(tmp_path):
-    lone = '{"ts": "2026-06-01T00:01:00+00:00", "source": "hook", "job_id": 1, "k": "\\ud800"}'
-    upper = '{"ts": "2026-06-01T00:02:00+00:00", "source": "hook", "job_id": 2, "k": "a\\uDFFFb"}'
-    # Positive control: an escaped pair is one character (U+1F600), valid UTF-8.
-    pair = (
-        '{"ts": "2026-06-01T00:03:00+00:00", "source": "hook", "job_id": 3, "k": "\\ud83d\\ude00"}'
-    )
-    # An escaped backslash before "ud800" is the text \ud800, not a surrogate.
-    text = '{"ts": "2026-06-01T00:04:00+00:00", "source": "hook", "job_id": 4, "k": "\\\\ud800"}'
-    _write_lines(tmp_path / events.EVENTS_FILENAME, [json.dumps(_row(0)), lone, upper, pair, text])
-    out = events.read_events(tmp_path, match=_all, cutoff=None, limit=10)
-    assert _ids(out) == [0, 3, 4]
-    assert out[1]["k"] == "\N{GRINNING FACE}"
-    assert out[2]["k"] == "\\ud800"
-    for row in out:
-        json.dumps(row, ensure_ascii=False).encode("utf-8")
-
-
-def test_an_event_posted_with_a_lone_surrogate_does_not_break_get_events(client_logs):
-    # Through the real broker routes: POST /events takes the surrogate (its
-    # body is valid JSON), and GET /events must still answer for the rest.
-    client, _logs = client_logs
-    ok = client.post("/events", json={"event": "good", "source": "hook", "payload": {"k": "v"}})
-    assert ok.status_code == 204
-    bad = client.post(
-        "/events",
-        content=b'{"event": "bad", "source": "hook", "payload": {"k": "\\ud800"}}',
-        headers={"content-type": "application/json"},
-    )
-    assert bad.status_code == 204
-    after = client.post("/events", json={"event": "after", "source": "hook"})
-    assert after.status_code == 204
-
-    r = client.get("/events", params={"source": "hook"})
-    assert r.status_code == 200, r.text
-    assert [e["event"] for e in r.json()] == ["good", "after"]
-
-
 # ---- limit ----
 
 
@@ -169,7 +127,7 @@ def test_a_limit_below_one_returns_no_rows(tmp_path, limit):
 # ---- a rotation during a read ----
 
 
-def test_a_rotation_during_a_read_neither_repeats_nor_drops_rows(tmp_path, monkeypatch):
+def test_a_rotation_during_a_read_never_returns_a_row_twice(tmp_path, monkeypatch):
     backup = tmp_path / events.ROTATED_FILENAME
     live = tmp_path / events.EVENTS_FILENAME
     _write_lines(backup, [json.dumps(_row(0)), json.dumps(_row(1))])
@@ -187,10 +145,47 @@ def test_a_rotation_during_a_read_neither_repeats_nor_drops_rows(tmp_path, monke
         return True
 
     out = events.read_events(tmp_path, match=match, cutoff=None, limit=10)
-    assert _ids(out) == [0, 1, 2, 3]
+    # The rotation deleted rows 0 and 1 (the old backup) and moved 2 and 3 into
+    # the backup's name; those were read already, from the live file.
+    assert _ids(out) == [2, 3]
     # Control: the rotation really happened, and a read after it sees it.
     assert appended
     assert _ids(events.read_events(tmp_path, match=_all, cutoff=None, limit=10)) == [2, 3, 4]
+
+
+def test_a_read_with_no_rotation_reads_the_backup_it_found(tmp_path):
+    # Positive control for the check above: an append that does not rotate
+    # leaves the backup in place, and the read goes on into it.
+    _write_lines(tmp_path / events.ROTATED_FILENAME, [json.dumps(_row(0)), json.dumps(_row(1))])
+    _write_lines(tmp_path / events.EVENTS_FILENAME, [json.dumps(_row(2)), json.dumps(_row(3))])
+    appended = []
+
+    def match(row):
+        if row["job_id"] == 2 and not appended:
+            events.append_event(tmp_path, _row(4))
+            appended.append(True)
+        return True
+
+    out = events.read_events(tmp_path, match=match, cutoff=None, limit=10)
+    assert _ids(out) == [0, 1, 2, 3]
+    assert appended
+
+
+def test_a_read_that_began_with_no_backup_does_not_read_one_rotated_in_since(tmp_path, monkeypatch):
+    # The first rotation lands mid-read: the new backup is the live file the
+    # read has just gone through.
+    _write_lines(tmp_path / events.EVENTS_FILENAME, [json.dumps(_row(2)), json.dumps(_row(3))])
+    monkeypatch.setenv("JOBD_EVENTS_MAX_BYTES", "1")
+    appended = []
+
+    def match(row):
+        if row["job_id"] == 2 and not appended:
+            events.append_event(tmp_path, _row(4))
+            appended.append(True)
+        return True
+
+    assert _ids(events.read_events(tmp_path, match=match, cutoff=None, limit=10)) == [2, 3]
+    assert (tmp_path / events.ROTATED_FILENAME).exists()
 
 
 # ---- a torn last line ----
