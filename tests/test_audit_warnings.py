@@ -28,6 +28,7 @@ import textwrap
 import warnings
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -97,9 +98,9 @@ def _socket_fds() -> int:
     return n
 
 
-def _run_to_completion(tc: TestClient) -> int:
+def _run_to_completion(tc: TestClient, **extra: object) -> int:
     """Submit, claim, start, log and complete one job; return its id."""
-    sub = tc.post("/submit", json=_JOB)
+    sub = tc.post("/submit", json={**_JOB, **extra})
     assert sub.status_code == 200
     assert sub.json()["state"] == "queued"
     job_id = sub.json()["id"]
@@ -152,11 +153,16 @@ def _client_on(app) -> JobdClient:
 # ---------------------------------------------------------------------------
 
 
-def test_broker_http_lifecycle_emits_no_warnings(broker, caplog):
+def test_broker_http_lifecycle_emits_no_warnings(broker, tmp_path, caplog, monkeypatch):
+    # Retention is off by default (0 days), and prune_old_jobs then returns
+    # before touching the database. One day, read two days later, makes the
+    # finished job old enough that its row and its log are really deleted.
+    monkeypatch.setenv("JOBD_JOB_RETENTION_DAYS", "1")
     caplog.set_level("WARNING", logger="asyncio")
     with _recorded_warnings() as rec:
         with TestClient(broker) as tc:
-            job_id = _run_to_completion(tc)
+            job_id = _run_to_completion(tc, env={"AUDIT_SECRET": "s3cret"})
+            log_file = tmp_path / "logs" / f"{job_id}.log"
             out = tc.get(f"/jobs/{job_id}/output").json()
             listed = tc.get("/jobs")
             info = tc.get(f"/jobs/{job_id}").json()
@@ -164,12 +170,21 @@ def test_broker_http_lifecycle_emits_no_warnings(broker, caplog):
             events = tc.get("/events")
             metrics = tc.get("/metrics")
             health = tc.get("/health")
+            log_before_prune = log_file.exists()
+            later = datetime.now(UTC).replace(tzinfo=None) + timedelta(days=2)
             broker.state.sweep_once()
-            broker.state.prune_old_jobs()
-            broker.state.scrub_terminal_env()
-            broker.state.warn_version_drift()
+            scrubbed = broker.state.scrub_terminal_env(later)
+            drifted = broker.state.warn_version_drift(later)
+            pruned = broker.state.prune_old_jobs(later)
+            after_prune = tc.get(f"/jobs/{job_id}")
 
     assert _described(rec) == []
+    # Each sweeper pass reached its write path: the env was masked; the worker
+    # reports no version, sweep_once stamped that mismatch now, so read two days
+    # later it is past the 24 h threshold and warned once; the row and its log
+    # were deleted.
+    assert (scrubbed, drifted, pruned) == (1, 1, 1)
+    assert (log_before_prune, log_file.exists(), after_prune.status_code) == (True, False, 404)
     # The asyncio loop the lifespan ran on reported nothing either (a task
     # destroyed while pending, a never-retrieved exception).
     assert [r.getMessage() for r in caplog.records if r.name == "asyncio"] == []
@@ -241,27 +256,30 @@ def test_mcp_dispatch_emits_no_warnings(broker):
 
 
 def test_client_refused_connection_leaks_no_socket_and_warns_nothing(broker):
-    # A port nothing listens on: bound, then released, so connect() is refused.
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
+    # A port that is bound but never listened on: Linux answers a connect to it
+    # with RST, so it is refused, and holding it bound for the whole test keeps
+    # any other process from taking it between the bind and the connect.
+    with socket.socket() as held:
+        held.bind(("127.0.0.1", 0))
+        port = held.getsockname()[1]
 
-    before = _socket_fds()
-    with _recorded_warnings() as rec:
-        with JobdClient(base_url=f"http://127.0.0.1:{port}", timeout=(2.0, 2.0)) as jc:
-            with pytest.raises(BrokerUnreachable) as exc:
-                jc.status(1)
-        # Positive control: the same client class, on a broker that answers.
-        live = _client_on(broker)
-        with live:
-            submitted = live.submit(_JOB)
-            fetched = live.status(submitted["id"])
+        before = _socket_fds()
+        with _recorded_warnings() as rec:
+            with JobdClient(base_url=f"http://127.0.0.1:{port}", timeout=(2.0, 2.0)) as jc:
+                with pytest.raises(BrokerUnreachable) as exc:
+                    jc.status(1)
+            # Positive control: the same client class, on a broker that answers.
+            live = _client_on(broker)
+            with live:
+                submitted = live.submit(_JOB)
+                fetched = live.status(submitted["id"])
+        after = _socket_fds()
 
     assert _described(rec) == []
     assert exc.value.kind == "refused"
     assert isinstance(exc.value.__cause__, httpx.ConnectError)
     assert (fetched["id"], fetched["state"]) == (submitted["id"], "queued")
-    assert _socket_fds() == before
+    assert after == before
 
 
 def test_worker_spawn_failure_closes_its_pipes_and_warns_nothing(tmp_path):
@@ -373,6 +391,13 @@ def _child(tmp_path: Path, mode: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+# sqlite3 reports an unclosed connection as a ResourceWarning from Python 3.13
+# on; before that it closes it silently, so this symptom cannot appear there.
+# The fd count above shows the same leak on every version.
+@pytest.mark.skipif(
+    sys.version_info < (3, 13),
+    reason="sqlite3 warns about unclosed connections only from Python 3.13",
+)
 @pytest.mark.xfail(
     strict=True,
     reason="a broker app that served and shut down leaves 'unclosed database' ResourceWarnings at exit",
