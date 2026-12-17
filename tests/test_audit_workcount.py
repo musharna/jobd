@@ -406,11 +406,6 @@ def test_output_reads_only_the_tail_it_returns_and_never_past_the_1_mib_clamp(
         assert (reads.opens, reads.bytes) == (1, want)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="GET /jobs/{id}/output reads to EOF after stat(): an append landing between "
-    "them is returned too, past `tail`, the 1 MiB clamp and size_bytes",
-)
 def test_output_read_is_bounded_while_the_log_is_being_appended(
     broker: Broker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -539,8 +534,10 @@ def test_a_steady_heartbeat_costs_the_same_for_1_and_8_jobs_in_flight(tmp_path: 
     eight = _steady_heartbeat(tmp_path / "k8", 8)
     assert _verbs(eight) == _verbs(one)
     assert _verbs(one) == [
-        "SELECT workers",  # the worker row
-        "UPDATE workers",  # the heartbeat's fields, autoflushed before the next read
+        # #312: register-if-absent under the write lock (inserts nothing for a
+        # known host), then one Core UPDATE of the report; no read of the row.
+        "INSERT workers",
+        "UPDATE workers",  # the heartbeat's fields
         "SELECT jobs",  # _promote_launched: ASSIGNED jobs with pids (none)
         "SELECT jobs",  # _reconcile_worker_in_flight: claimed jobs
         "SELECT jobs",  # adopted_jobs_for_host

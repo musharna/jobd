@@ -165,13 +165,6 @@ def _post_log_streamed(
     return asyncio.run(go())
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "POST /jobs/{id}/log checks the claim before awaiting the body, so a chunk "
-        "from a reclaimed run lands in the next claim's log"
-    ),
-)
 def test_log_chunk_from_a_claim_reclaimed_while_its_body_streamed_is_refused(app, tmp_path):
     """A worker freezes mid-POST of a /log chunk (the WSL-freeze case that
     motivated the resurrect path). The sweeper reclaims its idempotent job, w2
