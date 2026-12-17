@@ -5,7 +5,7 @@ held ~250 lines of the real admission engine inside a FastAPI handler.
 
 A worker that sees live GPU contention at the moment of dispatch refuses the job it was
 just assigned, and the broker decides what that means: requeue it, fail it terminally,
-exclude this host for an unreachable cwd, or auto-preempt a blocker. Each branch carries
+exclude this host for an unreachable cwd, or honor a cancel the user sent. Each branch carries
 its own compare-and-swap, ORM refresh, dependency cascade and event teardown — and every
 state write is CAS-guarded on `state=ASSIGNED`, so a refusal can never clobber a
 `/complete` that lands in the same window (audit finding F1).
@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from jobd.broker.events import _emit_event
 from jobd.broker.jobinfo import _to_info
@@ -51,6 +51,39 @@ from jobd.matcher import eligible_workers
 from jobd.models import AdmissionRefusal, JobRequires, JobState
 
 log = logging.getLogger("jobd")
+
+
+def _finish_user_cancel(
+    session: Any,
+    job: Job,
+    *,
+    logs_dir: Path,
+    wake_dispatchers: Callable[[], None],
+    before: Callable[[], None] | None = None,
+) -> Any:
+    """Teardown after a guarded write turned the claim into CANCELLED: refresh,
+    cascade, commit, then emit (`before` first, then `job_cancelled` by the user,
+    then the cascade) and wake the dispatchers if any child was cancelled."""
+    session.refresh(job)  # sync ORM state so the cascade fires
+    cascaded = _cascade_on_parent_terminal(session, job)
+    session.commit()
+    if before is not None:
+        before()
+    _emit_event(
+        logs_dir,
+        "job_cancelled",
+        source="broker",
+        job_id=job.id,
+        project=job.project,
+        prior_state=JobState.ASSIGNED.value,
+        by="user",
+        via="refuse_admission",
+    )
+    _emit_cascade_cancellations(logs_dir, cascaded, job.id, JobState.CANCELLED.value)
+    if cascaded:
+        wake_dispatchers()
+    session.refresh(job)
+    return _to_info(job)
 
 
 def refuse_admission(
@@ -114,24 +147,9 @@ def refuse_admission(
         if _honor_pending_cancel(
             session, job_id, (JobState.ASSIGNED,), now=datetime.now(UTC), fence=claim
         ):
-            session.refresh(job)  # sync ORM state so the cascade fires
-            cascaded = _cascade_on_parent_terminal(session, job)
-            session.commit()
-            _emit_event(
-                logs_dir,
-                "job_cancelled",
-                source="broker",
-                job_id=job_id,
-                project=job.project,
-                prior_state=JobState.ASSIGNED.value,
-                by="user",
-                via="refuse_admission",
+            return _finish_user_cancel(
+                session, job, logs_dir=logs_dir, wake_dispatchers=wake_dispatchers
             )
-            _emit_cascade_cancellations(logs_dir, cascaded, job_id, JobState.CANCELLED.value)
-            if cascaded:
-                wake_dispatchers()
-            session.refresh(job)
-            return _to_info(job)
 
         if payload.reason == "cwd_missing":
             # The worker found the job's cwd absent on its host (e.g. a git
@@ -157,10 +175,16 @@ def refuse_admission(
             # alternative is the silent-queue this whole feature exists to kill.)
             online = session.execute(select(Worker).where(Worker.state == "online")).scalars().all()
             snapshots = _build_snapshots(list(online))
+            # The same per-host filters /next-job applies before it offers this
+            # job to a worker: the exclusion set, and the worker's mount_roots
+            # (one that advertises roots, none of which prefixes the cwd, is
+            # never offered it; one that advertises none is). Counting a worker
+            # /next-job would skip requeued the job to nobody: QUEUED for good.
             elig = [
                 w
                 for w in eligible_workers(req, job.host_pin, snapshots, vram_gb=job.vram_gb)
                 if w.host not in excluded
+                and (not w.mount_roots or any(job.cwd.startswith(r) for r in w.mount_roots))
             ]
 
             # cwd_refused is emitted AFTER the commit in each branch below,
@@ -184,18 +208,34 @@ def refuse_admission(
                 # is stamped like every other terminalizing write — without
                 # it the row never ages out of retention pruning, which
                 # filters on finished_at (audit 2026-07-05 F-3). A pending
-                # signal is cleared for the same reason /complete clears it.
+                # preempt signal is cleared for the same reason /complete
+                # clears it. A user CANCEL is not: like the requeue branches
+                # (A2), the write is qualified on it, and a cancel that landed
+                # after the check at the top is honored instead of erased under
+                # a failed/cwd_unreachable label. Failing first and honoring
+                # only on a miss leaves no window between the two writes.
+                now = datetime.now(UTC)
                 if not _cas_state(
                     session,
                     job_id,
                     (JobState.ASSIGNED,),
-                    fence=claim,
+                    fence=(*claim, or_(Job.signal.is_(None), Job.signal != "cancel")),
                     state=JobState.FAILED,
                     worker=None,
-                    finished_at=datetime.now(UTC),
+                    finished_at=now,
                     signal=None,
                     termination_reason="cwd_unreachable",
                 ):
+                    if _honor_pending_cancel(
+                        session, job_id, (JobState.ASSIGNED,), now=now, fence=claim
+                    ):
+                        return _finish_user_cancel(
+                            session,
+                            job,
+                            logs_dir=logs_dir,
+                            wake_dispatchers=wake_dispatchers,
+                            before=_emit_cwd_refused,
+                        )
                     session.refresh(job)
                     return _to_info(job)
                 session.refresh(job)  # sync ORM state so the cascade sees FAILED
@@ -253,25 +293,13 @@ def refuse_admission(
                 session.refresh(job)
                 return _to_info(job)
             if outcome == "cancelled":
-                session.refresh(job)  # sync ORM state so the cascade fires
-                cascaded = _cascade_on_parent_terminal(session, job)
-                session.commit()
-                _emit_cwd_refused()
-                _emit_event(
-                    logs_dir,
-                    "job_cancelled",
-                    source="broker",
-                    job_id=job_id,
-                    project=job.project,
-                    prior_state=JobState.ASSIGNED.value,
-                    by="user",
-                    via="refuse_admission",
+                return _finish_user_cancel(
+                    session,
+                    job,
+                    logs_dir=logs_dir,
+                    wake_dispatchers=wake_dispatchers,
+                    before=_emit_cwd_refused,
                 )
-                _emit_cascade_cancellations(logs_dir, cascaded, job_id, JobState.CANCELLED.value)
-                if cascaded:
-                    wake_dispatchers()
-                session.refresh(job)
-                return _to_info(job)
             session.commit()
             _emit_cwd_refused()
             # Job is back in QUEUED, excluding the refusing host — re-route it.
@@ -298,24 +326,9 @@ def refuse_admission(
             session.refresh(job)
             return _to_info(job)
         if outcome == "cancelled":
-            session.refresh(job)  # sync ORM state so the cascade fires
-            cascaded = _cascade_on_parent_terminal(session, job)
-            session.commit()
-            _emit_event(
-                logs_dir,
-                "job_cancelled",
-                source="broker",
-                job_id=job_id,
-                project=job.project,
-                prior_state=JobState.ASSIGNED.value,
-                by="user",
-                via="refuse_admission",
+            return _finish_user_cancel(
+                session, job, logs_dir=logs_dir, wake_dispatchers=wake_dispatchers
             )
-            _emit_cascade_cancellations(logs_dir, cascaded, job_id, JobState.CANCELLED.value)
-            if cascaded:
-                wake_dispatchers()
-            session.refresh(job)
-            return _to_info(job)
         session.commit()
         _emit_event(
             logs_dir,
