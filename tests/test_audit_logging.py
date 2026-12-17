@@ -243,10 +243,6 @@ def test_a_failed_setup_error_log_post_is_reported_as_that_post(capture, broker,
     assert not errors[1].startswith("complete POST error"), errors[1]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="_spawn_workload skips /complete when the /log POST fails: the job is left assigned, unsettled",
-)
 def test_a_failed_setup_error_log_post_still_settles_the_job(capture, broker, tmp_path):
     capture(WORKER)
     _spawn_ok_with_secret(broker, 35, tmp_path)

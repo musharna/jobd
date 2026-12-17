@@ -81,11 +81,6 @@ def no_orphan_sweep(monkeypatch):
 # --- 1. the checkpoint directory cannot be created ---------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=NotADirectoryError,
-    reason="run_job: an uncreatable checkpoint dir raises before any terminal post; job stays assigned",
-)
 def test_a_checkpoint_dir_the_worker_cannot_create_fails_the_job_instead_of_stranding_it(
     tmp_path, monkeypatch, no_orphan_sweep
 ):
