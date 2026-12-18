@@ -326,13 +326,6 @@ def test_stale_worker_threshold_past_year_one(api, monkeypatch):
     assert _worker_state(api, "h2") == "online"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=OverflowError,
-    reason="JOBD_WORKER_DRAIN_GRACE_S=inf passes the worker's start-up check, then "
-    "drain_in_flight joins a live job thread with timeout inf, which Thread.join "
-    "refuses with OverflowError",
-)
 def test_drain_grace_that_no_join_timeout_holds(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("JOBD_WORKER_CONFIG", raising=False)
@@ -368,10 +361,15 @@ def test_drain_grace_that_no_join_timeout_holds(monkeypatch, tmp_path):
         assert summary == {"signaled": 1, "aborted": 1}
         assert graces == [0.01]
         assert job.is_alive()
-        # Zero, negative and NaN all mean the default, as documented.
-        for v in ("0", "-5", "nan"):
+        # Zero and negative mean the default, as documented. NaN is not a
+        # number of seconds: the start-up check refuses it, naming the variable
+        # (test_audit_errors.py::test_worker_startup_refuses_a_nan_drain_grace_naming_it).
+        for v in ("0", "-5"):
             monkeypatch.setenv("JOBD_WORKER_DRAIN_GRACE_S", v)
             assert job_worker._drain_grace_s() == job_worker.DRAIN_GRACE_DEFAULT_S
+        assert _start_up_refuses(
+            monkeypatch, "JOBD_WORKER_DRAIN_GRACE_S", "nan", job_worker._check_startup_config
+        )
 
         if _start_up_refuses(
             monkeypatch, "JOBD_WORKER_DRAIN_GRACE_S", "inf", job_worker._check_startup_config
