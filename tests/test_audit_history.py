@@ -715,10 +715,6 @@ def test_worker_start_up_check_does_not_probe_capabilities(monkeypatch, tmp_path
 # ==========================================================================
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="load_project_overrides lets OverflowError from int(.inf) escape: broker boot crashes",
-)
 def test_priority_overlay_infinite_priority_is_skipped_not_a_boot_crash(tmp_path):
     """Class of #212/2af7616 (a config value a loader cannot convert): the
     overlay's contract is "malformed -> ignored, the broker always starts", and
@@ -755,10 +751,6 @@ def test_profile_with_infinite_vram_is_not_a_committed_job_behind_a_500(tmp_path
     assert r.status_code in (400, 422), r.text
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="profiles.yaml entry with a `name:` key is a TypeError at boot (**cfg collides)",
-)
 def test_profile_entry_with_a_name_key_is_not_a_keyword_collision(tmp_path):
     """Class of cf1cf2a (user-controlled mapping forwarded as **kwargs into a
     call that names one of its keys itself): `ProfileSpec(name=name, **cfg)`

@@ -22,16 +22,14 @@
      "jobd/broker/routes/events.py:build_router.<locals>.get_events.<locals>._match": 132,
      "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler": 1,
      "jobd/broker/routes/strict.py:StrictJSONRoute.get_route_handler.<locals>.strict_handler": 1,
-     "jobd/events.py:_iter_file_lines_reverse": 1,
-     "jobd/events.py:_open_live_and_note_backup": 1,
-     "jobd/events.py:read_events": 1,
-     "jobd/events.py:read_events.<locals>.scan": 1
+     "jobd/events.py:_iter_lines_reverse": 1,
+     "jobd/events.py:read_events": 1
     },
     "sql": {}
    },
    "http": 1,
    "matcher_calls": 0,
-   "py_calls": 149,
+   "py_calls": 147,
    "sql": 0,
    "witness": {
     "kinds": "d563e4599d9ca682",
@@ -216,6 +214,7 @@
      "jobd/estimator.py:WallPrediction.basis": 12,
      "jobd/estimator.py:_PredictCache.get": 76,
      "jobd/estimator.py:_quantile": 4,
+     "jobd/estimator.py:_stored_head": 82,
      "jobd/estimator.py:cmd_head": 94,
      "jobd/estimator.py:make_predict_cache": 1,
      "jobd/estimator.py:predict_wall": 2,
@@ -230,7 +229,7 @@
    },
    "http": 1,
    "matcher_calls": 0,
-   "py_calls": 810,
+   "py_calls": 892,
    "sql": 6,
    "witness": {
     "ids": "4077514da5d5d808",
@@ -274,6 +273,7 @@
      "jobd/ctest_eta.py:predict_ctest": 1,
      "jobd/estimator.py:ColdStart.basis": 1,
      "jobd/estimator.py:_PredictCache.get": 1,
+     "jobd/estimator.py:_stored_head": 3,
      "jobd/estimator.py:cmd_head": 4,
      "jobd/estimator.py:make_predict_cache": 1,
      "jobd/estimator.py:predict_wall": 1,
@@ -317,7 +317,7 @@
    },
    "http": 1,
    "matcher_calls": 60,
-   "py_calls": 129,
+   "py_calls": 132,
    "sql": 7,
    "witness": {
     "id": 41,
@@ -467,10 +467,8 @@
      "jobd/client.py:JobdClient.__init__": 1,
      "jobd/client.py:JobdClient._request": 1,
      "jobd/client.py:JobdClient.events": 1,
-     "jobd/events.py:_iter_file_lines_reverse": 1,
-     "jobd/events.py:_open_live_and_note_backup": 1,
+     "jobd/events.py:_iter_lines_reverse": 1,
      "jobd/events.py:read_events": 1,
-     "jobd/events.py:read_events.<locals>.scan": 1,
      "jobd/mcp/server.py:_validate_arguments": 1,
      "jobd/mcp/server.py:build_server": 1,
      "jobd/mcp/server.py:build_server.<locals>._dispatch": 1,
@@ -487,7 +485,7 @@
    },
    "http": 1,
    "matcher_calls": 0,
-   "py_calls": 164,
+   "py_calls": 162,
    "sql": 0,
    "witness": {
     "kinds": [
@@ -526,6 +524,7 @@
      "jobd/estimator.py:WallPrediction.basis": 12,
      "jobd/estimator.py:_PredictCache.get": 76,
      "jobd/estimator.py:_quantile": 4,
+     "jobd/estimator.py:_stored_head": 82,
      "jobd/estimator.py:cmd_head": 94,
      "jobd/estimator.py:make_predict_cache": 3,
      "jobd/estimator.py:predict_wall": 2,
@@ -556,7 +555,7 @@
    },
    "http": 3,
    "matcher_calls": 0,
-   "py_calls": 599,
+   "py_calls": 681,
    "sql": 14,
    "witness": {
     "counts": {
@@ -783,6 +782,7 @@
      "jobd/ctest_eta.py:predict_ctest": 1,
      "jobd/estimator.py:ColdStart.basis": 1,
      "jobd/estimator.py:_PredictCache.get": 1,
+     "jobd/estimator.py:_stored_head": 3,
      "jobd/estimator.py:cmd_head": 4,
      "jobd/estimator.py:make_predict_cache": 1,
      "jobd/estimator.py:predict_wall": 1,
@@ -837,7 +837,7 @@
    },
    "http": 1,
    "matcher_calls": 25,
-   "py_calls": 115,
+   "py_calls": 118,
    "sql": 7,
    "witness": {
     "job_id": 41,

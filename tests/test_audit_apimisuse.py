@@ -274,12 +274,6 @@ def _broker_with_overlay(tmp_path: Path, overlay: str, name: str):
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=OverflowError,
-    reason="a .inf priority in the override overlay raises OverflowError out of "
-    "load_project_overrides, so build_app (the broker) cannot start",
-)
 def test_an_infinite_priority_override_does_not_stop_the_broker_starting(tmp_path):
     # Positive control: an overlay overrides project-a's priority, and an entry
     # that is not a number ("nan", which int() refuses with ValueError) is

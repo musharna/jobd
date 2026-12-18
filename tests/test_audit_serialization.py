@@ -564,13 +564,6 @@ def test_quoted_numeric_project_names_load_as_strings(tmp_path):
     }
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AttributeError,
-    reason="an unquoted YAML project key that is not a string (2024, yes, 1.5, null) is kept "
-    "as int/bool/float/None, and loading the config raises AttributeError ('casefold') "
-    "instead of a ValueError naming projects.yaml or reading the name as text",
-)
 @pytest.mark.parametrize("key", ["2024", "yes", "1.5", "null"])
 def test_an_unquoted_non_string_project_key_is_read_or_refused_cleanly(tmp_path, key):
     p = tmp_path / "projects.yaml"
