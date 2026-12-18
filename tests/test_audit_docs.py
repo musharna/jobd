@@ -30,6 +30,7 @@ from typing import Any
 import pytest
 import typer
 from fastapi.testclient import TestClient
+from sqlalchemy.pool import NullPool
 
 from job_cli.cli import app as cli_app
 from jobd import main as jobd_main
@@ -495,7 +496,10 @@ def test_db_pool_and_logs_dir_defaults(monkeypatch, tmp_path):
     real = jobd_app.create_engine
 
     def spy(url, **kw):
-        seen.append(kw)
+        # Only the broker's pooled engine: build_app also opens a NullPool
+        # engine of its own on SQLite, to check the database is shared.
+        if kw.get("poolclass") is not NullPool:
+            seen.append(kw)
         return real(url, **kw)
 
     monkeypatch.setattr(jobd_app, "create_engine", spy)
@@ -506,7 +510,8 @@ def test_db_pool_and_logs_dir_defaults(monkeypatch, tmp_path):
         profiles_path=tmp_path / "pr.yaml",
         classifier_path=tmp_path / "c.yaml",
     )
-    assert (seen[-1]["pool_size"], seen[-1]["max_overflow"]) == (20, 60)
+    [first] = seen
+    assert (first["pool_size"], first["max_overflow"]) == (20, 60)
     assert (tmp_path / "logs").is_dir()
     # Positive control: the overrides reach the engine.
     monkeypatch.setenv("JOBD_DB_POOL_SIZE", "3")
