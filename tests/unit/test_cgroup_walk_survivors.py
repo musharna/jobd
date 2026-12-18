@@ -16,9 +16,9 @@ handler never formats them: a broken log call fails the comparison here.
 Every test that makes a function refuse, skip or fail something also runs it,
 in the same test, on the input one step away that succeeds.
 
-At the system boundary the real thing is driven: `list_scope_pids` and
-`resolve_user_scope_path` read this process's own cgroup v2 directory under
-`/sys/fs/cgroup` (read-only), and `kill_scope` signals real `sleep` children of
+At the system boundary the real thing is driven: `list_scope_pids` reads this
+process's own cgroup v2 directory and `resolve_user_scope_path` finds a real
+directory directly under `/sys/fs/cgroup` (both read-only), and `kill_scope` signals real `sleep` children of
 this test (never anything else) and reads back how each one died.
 """
 
@@ -190,11 +190,16 @@ KILL_FAILED_MSG = "cgroup_walk: kill(%d, %d) failed: %s"
 class _FakeOs:
     """Stands in for the module's `os` (only that module's name is replaced, so
     no other code in the process sees a fake `os.kill`). Records each call and
-    raises the OSError scripted for its PID, if any."""
+    raises the OSError scripted for its PID, if any. Every other attribute is
+    the real `os`'s."""
 
     def __init__(self, errors: dict[int, OSError] | None = None) -> None:
         self.calls: list[tuple] = []
         self.errors = errors or {}
+
+    def __getattr__(self, name):
+        # Every other name (`walk`, ...) is the real one.
+        return getattr(os, name)
 
     def kill(self, *args, **kwargs):
         self.calls.append((args, kwargs))
@@ -375,15 +380,24 @@ def test_resolve_user_scope_path_prefers_app_slice_then_the_user_service_then_th
 
 
 def test_resolve_user_scope_path_finds_a_real_cgroup_under_sys_fs_cgroup():
-    """Real execution, read-only: the real base, the real uid. This process's
-    own cgroup v2 directory, named by its path below /sys/fs/cgroup, is found
-    there (no `user-<uid>.slice` holds a unit of that name); a unit that does
-    not exist is not."""
-    found = _own_cgroup_v2_dir()
-    if found is None:
-        pytest.skip("no cgroup v2 hierarchy under /sys/fs/cgroup")
-    own_dir, rel = found
-    if rel in ("", "."):
-        pytest.skip("this process sits in the root cgroup at /sys/fs/cgroup")
-    assert cgroup_walk.resolve_user_scope_path(rel) == own_dir
+    """Real execution, read-only: the real base, the real uid. A real
+    directory directly below /sys/fs/cgroup whose name no `user-<uid>.slice`
+    candidate also holds is found there; a unit that does not exist is not.
+    (A unit name is one directory entry, so this process's own cgroup, which
+    is usually several levels down, cannot be named.)"""
+    base = Path("/sys/fs/cgroup")
+    if not base.is_dir():
+        pytest.skip("no /sys/fs/cgroup")
+    uid = os.getuid()
+    service = base / "user.slice" / f"user-{uid}.slice" / f"user@{uid}.service"
+    names = sorted(
+        p.name
+        for p in base.iterdir()
+        if p.is_dir()
+        and not (service / "app.slice" / p.name).exists()
+        and not (service / p.name).exists()
+    )
+    if not names:
+        pytest.skip("no directory directly below /sys/fs/cgroup")
+    assert cgroup_walk.resolve_user_scope_path(names[0]) == base / names[0]
     assert cgroup_walk.resolve_user_scope_path(f"jobd-absent-{os.getpid()}.scope") is None
