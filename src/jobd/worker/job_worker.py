@@ -620,8 +620,14 @@ def _watch_adopted_job(
             log.error("adopted job %s: GET /signal reply could not be read: %r", job_id, e)
             return None
         if not isinstance(body, dict):
+            # The type, never the value: `%.200r` reprs the whole value before
+            # cutting it, and a reply nested past the stack (one Python 3.14
+            # parses with a large `ulimit -s`) made this line raise RecursionError,
+            # which logging re-raises, so the watch ended as a crash after all.
             log.error(
-                "adopted job %s: GET /signal reply is not a JSON object: %.200r", job_id, body
+                "adopted job %s: GET /signal reply is a JSON %s, not an object",
+                job_id,
+                type(body).__name__,
             )
             return None
         return body.get("signal")

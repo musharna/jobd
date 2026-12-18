@@ -20,6 +20,7 @@ reason it names; each sits beside the valid path it must leave alone.
 
 from __future__ import annotations
 
+import io
 import logging
 import sys
 import threading
@@ -232,6 +233,23 @@ class _RaisingJson(httpx.Response):
         raise RecursionError("maximum recursion depth exceeded while decoding a JSON array")
 
 
+class _TooDeepToRepr(httpx.Response):
+    """A 200 that decodes to a list nested deeper than any stack can repr.
+
+    Python 3.14 bounds recursion by the C stack, not a counter, so with a large
+    enough `ulimit -s` the 100k-deep body below parses, and CI's 3.14.4 then
+    overflowed in the poll's own error log, whose `%.200r` reprs the whole value
+    before cutting it to 200 characters. Logging re-raises RecursionError, so the
+    watch ended as a crash. Nested a million deep, the repr overflows on every
+    interpreter and every stack size, so this case fails without the fix."""
+
+    def json(self, **kwargs):
+        value: list = []
+        for _ in range(1_000_000):
+            value = [value]
+        return value
+
+
 @pytest.mark.parametrize(
     "bad",
     [
@@ -242,11 +260,29 @@ class _RaisingJson(httpx.Response):
         # returns a list, which is no signal either.
         _answer(status_code=200, content=b"[" * 100_000 + b"]" * 100_000),
         _RaisingJson(200, request=httpx.Request("GET", "http://b/jobs/1/signal")),
+        _TooDeepToRepr(200, request=httpx.Request("GET", "http://b/jobs/1/signal")),
     ],
-    ids=["not-json", "json-null", "json-list", "json-too-deep", "decoder-raises-non-valueerror"],
+    ids=[
+        "not-json",
+        "json-null",
+        "json-list",
+        "json-too-deep",
+        "decoder-raises-non-valueerror",
+        "decoded-too-deep-to-repr",
+    ],
 )
 def test_an_unreadable_signal_reply_does_not_end_an_adopted_watch(monkeypatch, bad):
-    """The watch outlives an unreadable reply and still hears the cancel after it."""
+    """The watch outlives an unreadable reply and still hears the cancel after it.
+
+    The worker's own handler and formatter render every record, as they do in
+    production, so a log line that cannot be rendered fails here too."""
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(jw._JournalPriorityFormatter(journal=False))
+    jw.log.addHandler(handler)
+    monkeypatch.setattr(jw.log, "level", logging.DEBUG)
+    monkeypatch.setattr(jw.log, "propagate", False)
+    monkeypatch.setattr(logging, "raiseExceptions", True)
     _reset_adopt_registries()
     heard: list[str | None] = []
 
@@ -265,10 +301,16 @@ def test_an_unreadable_signal_reply_does_not_end_an_adopted_watch(monkeypatch, b
     finally:
         _reset_adopt_registries()
 
+    finally_lines = stream.getvalue().splitlines()
+    jw.log.removeHandler(handler)
     assert heard == [None, "cancel"]
     assert client.completes == [
         {"exit_code": None, "final_state": "cancelled", "termination_reason": None}
     ]
+    # The unreadable reply is named in one bounded line.
+    reply_lines = [line for line in finally_lines if "GET /signal reply" in line]
+    assert len(reply_lines) == 1
+    assert len(reply_lines[0]) < 400
 
 
 # --- 4. a grace that is not a finite number of seconds ------------------------
