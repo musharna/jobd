@@ -250,6 +250,7 @@
      "jobd/auth.py:_check_token": 2,
      "jobd/auth.py:_token_required": 2,
      "jobd/auth.py:require_token": 1,
+     "jobd/broker/events.py:_as_valid_text": 1,
      "jobd/broker/events.py:_emit_event": 1,
      "jobd/broker/jobinfo.py:_build_eta_ctx": 1,
      "jobd/broker/jobinfo.py:_populate_eta": 1,
@@ -317,7 +318,7 @@
    },
    "http": 1,
    "matcher_calls": 60,
-   "py_calls": 132,
+   "py_calls": 133,
    "sql": 7,
    "witness": {
     "id": 41,
@@ -781,6 +782,7 @@
      "jobd/auth.py:_check_token": 2,
      "jobd/auth.py:_token_required": 2,
      "jobd/auth.py:require_token": 1,
+     "jobd/broker/events.py:_as_valid_text": 1,
      "jobd/broker/events.py:_emit_event": 1,
      "jobd/broker/jobinfo.py:_build_eta_ctx": 1,
      "jobd/broker/jobinfo.py:_populate_eta": 1,
@@ -867,7 +869,7 @@
    },
    "http": 1,
    "matcher_calls": 25,
-   "py_calls": 127,
+   "py_calls": 128,
    "sql": 7,
    "witness": {
     "job_id": 41,
@@ -1037,6 +1039,7 @@
      "jobd/auth.py:_token_required": 8,
      "jobd/auth.py:require_token": 4,
      "jobd/broker/adopt.py:adoption_fills_host": 4,
+     "jobd/broker/events.py:_as_valid_text": 4,
      "jobd/broker/events.py:_emit_event": 4,
      "jobd/broker/jobinfo.py:_presentable_warning": 4,
      "jobd/broker/jobinfo.py:_to_info": 4,
@@ -1076,7 +1079,7 @@
    },
    "http": 4,
    "matcher_calls": 106,
-   "py_calls": 392,
+   "py_calls": 396,
    "sql": 20,
    "witness": [
     [
