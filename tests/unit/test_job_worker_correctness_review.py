@@ -438,3 +438,44 @@ def _recording_thread(started: list[str]) -> type[threading.Thread]:
             started.append(self.name)
 
     return _Recording
+
+
+# --- 6. a grace longer than any wait can take ----------------------------------
+
+
+class _LiveProc:
+    pid = 78
+
+    def poll(self):
+        return None
+
+
+@pytest.mark.parametrize("grace", [1e10, threading.TIMEOUT_MAX * 2])
+def test_a_kill_timer_longer_than_any_wait_is_armed_not_crashed(monkeypatch, grace):
+    """A finite grace above threading.TIMEOUT_MAX (about 9.2e9 s on Linux) made
+    the SIGKILL timer's own wait raise OverflowError in its thread: the thread
+    died at once and the SIGKILL never came. The timer must stay armed."""
+    run = jw._WorkloadRun(
+        None,  # type: ignore[arg-type]
+        {"id": 73},
+        _LiveProc(),  # type: ignore[arg-type]
+        None,
+        checkpoint_grace_s=None,
+        max_wall_s=None,
+        idle_timeout_s=None,
+    )
+    monkeypatch.setattr(run, "signal_workload", lambda sig: None)
+    crashed: list[BaseException] = []
+    monkeypatch.setattr(threading, "excepthook", lambda args: crashed.append(args.exc_value))
+    try:
+        run.initiate_termination("cancel", None, grace)
+        timer = run.kill_timers[0]
+        timer.join(0.5)  # a crashing timer is dead well within this
+        assert crashed == []
+        assert timer.is_alive()
+    finally:
+        run.cancel_kill_timers()
+    # Positive control: cancelled, the armed timer ends without firing.
+    timer.join(5)
+    assert not timer.is_alive()
+    assert crashed == []

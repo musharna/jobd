@@ -82,6 +82,14 @@ SIGNAL_POLL_INTERVAL_S = 2.0
 POLL_TIMEOUT_S = 30.0
 
 
+def _waitable(seconds: float) -> float:
+    """`seconds` as a timeout every threading wait accepts: at most
+    threading.TIMEOUT_MAX (about 292 years on Linux). A longer finite timeout
+    raises OverflowError from `Thread.join`, and inside a `threading.Timer`,
+    where it kills the timer's thread and the action never runs."""
+    return min(seconds, threading.TIMEOUT_MAX)
+
+
 def _finite_seconds(name: str, default: float) -> float:
     """A number of seconds from env (`default` when unset or blank). A value
     that is not a finite number raises ValueError naming the variable: `inf`
@@ -339,7 +347,7 @@ def drain_in_flight(
             log.error("drain hook for job %s failed: %s", jid, e)
     deadline = time.monotonic() + grace_s + join_margin_s
     for t in job_threads:
-        t.join(max(0.0, deadline - time.monotonic()))
+        t.join(_waitable(max(0.0, deadline - time.monotonic())))
     aborted = sum(1 for t in job_threads if t.is_alive())
     return {"signaled": len(hooks), "aborted": aborted}
 
@@ -1683,7 +1691,7 @@ class _WorkloadRun:
                 )
                 self.signal_workload("KILL")
 
-        kill_timer = threading.Timer(grace_s, _kill_after_grace)
+        kill_timer = threading.Timer(_waitable(grace_s), _kill_after_grace)
         with self.kill_timers_lock:
             if self.kill_timers_closed:
                 return
