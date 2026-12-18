@@ -628,13 +628,6 @@ def test_worker_numeric_knob_blank_is_default_and_unit_stops_startup(var, tmp_pa
     assert bad["ok"] is False and bad["error"].startswith(f"{var}='4h' is not "), bad
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="JOBD_WORKER_WATCHDOG_KILL_GRACE_S is float()-parsed at import "
-    "(job_worker.py:86): blank or '60s' crashes the import with a bare "
-    "'could not convert string to float' instead of meaning the default / "
-    "naming the variable",
-)
 @pytest.mark.parametrize("value", ["", "60s"])
 def test_watchdog_kill_grace_follows_the_worker_numeric_contract(value, tmp_path):
     var = "JOBD_WORKER_WATCHDOG_KILL_GRACE_S"
@@ -651,7 +644,12 @@ def test_watchdog_kill_grace_follows_the_worker_numeric_contract(value, tmp_path
     if value == "":
         assert got == {"ok": True, "value": 60.0}
     else:
-        assert got.get("ok") is False and got.get("error", "").startswith(f"{var}='60s'"), got
+        # This knob is read when the module is imported (#307), so it stops the
+        # worker there, before _check_startup_config runs: the probe reports
+        # the import's own ValueError as a crash, which must name the variable
+        # and its value as the start-up check's errors do.
+        assert got.get("ok") is False, got
+        assert got.get("crash", "").startswith(f"ValueError: {var}='60s' is not "), got
 
 
 def test_watchdog_kill_grace_seen_to_fail_for_the_stated_reason(tmp_path):
