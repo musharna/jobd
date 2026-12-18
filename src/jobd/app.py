@@ -86,7 +86,10 @@ _POINT_AT_A_FILE = (
 
 
 def _refuse_a_database_per_connection(engine, db_url: str) -> None:
-    """Refuse a database that a second connection of the pool does not share.
+    """Refuse a SQLite database that a second connection of the pool does not share.
+
+    SQLite only (build_app gates the call): a client-server backend serves
+    every connection the same database.
 
     The URL test in build_app refuses the in-memory spellings SQLAlchemy
     itself recognises, but SQLite's URI filenames have more ways to give each
@@ -232,7 +235,11 @@ def build_app(
 
     init_db(engine)
     migrate(engine)
-    _refuse_a_database_per_connection(engine, db_url)
+    # SQLite only, as the pragmas above: on a client-server backend every
+    # connection sees the one server-side database, so the check could never
+    # refuse and would only open a second engine on every start.
+    if engine.dialect.name == "sqlite":
+        _refuse_a_database_per_connection(engine, db_url)
     SessionLocal = sessionmaker(engine, expire_on_commit=False)
 
     logs_dir = Path(logs_path) if logs_path else Path(os.environ.get("JOBD_LOGS_DIR", "./logs"))

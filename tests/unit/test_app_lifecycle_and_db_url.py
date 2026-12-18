@@ -31,6 +31,9 @@ import threading
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect
+from sqlalchemy.dialects import registry
+from sqlalchemy.dialects.sqlite.pysqlite import SQLiteDialect_pysqlite
+from sqlalchemy.pool import NullPool
 
 import jobd.app as app_mod
 from jobd.app import build_app
@@ -251,6 +254,57 @@ def test_a_memdb_database_under_a_slash_name_is_shared_and_serves(tmp_path, conf
         assert TestClient(app).get(f"/jobs/{job_id}").json()["state"] == "queued"
     finally:
         engine.dispose()
+
+
+class _NotSqliteDialect(SQLiteDialect_pysqlite):
+    """A backend that is not SQLite by name, kept on a real SQLite file.
+
+    No client-server database runs in this harness, so the dialect is renamed
+    instead: build_app's SQLite-only branches key on the name, and every query
+    still runs on a real database.
+    """
+
+    name = "jobdnotsqlite"
+    supports_statement_cache = True
+
+
+registry.register("jobdnotsqlite", __name__, "_NotSqliteDialect")
+
+
+def test_the_shared_database_check_runs_on_sqlite_only(tmp_path, config, quiet_sweep, monkeypatch):
+    """Review of #316: on a client-server backend every connection sees the one
+    server-side database, so the check can never refuse there; it only opened a
+    second, unpooled engine on every start. It now runs only on SQLite.
+
+    Seen failing before the gate: the renamed backend made a second, NullPool
+    `create_engine` call.
+    """
+    real = app_mod.create_engine
+    calls: list[dict] = []
+
+    def spy(*args, **kwargs):
+        calls.append(kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(app_mod, "create_engine", spy)
+
+    app = build_app(
+        db_url=f"jobdnotsqlite:///{tmp_path}/other.db", logs_path=tmp_path / "l1", **config
+    )
+    assert app.state.engine.dialect.name == "jobdnotsqlite"
+    assert [kw.get("poolclass") for kw in calls] == [None], "a probe engine was opened"
+    # ...and the broker on that backend serves.
+    job_id = _submit(TestClient(app))
+    assert TestClient(app).get(f"/jobs/{job_id}").json()["state"] == "queued"
+    app.state.engine.dispose()
+
+    # Positive control: on SQLite the probe engine is opened, and still refuses.
+    calls.clear()
+    app = build_app(db_url=f"sqlite:///{tmp_path}/jobd.db", logs_path=tmp_path / "l2", **config)
+    assert [kw.get("poolclass") for kw in calls] == [None, NullPool]
+    app.state.engine.dispose()
+    with pytest.raises(ValueError, match="gives each connection a database of its own"):
+        build_app(db_url="sqlite:///file::memory:?uri=true", logs_path=tmp_path / "l3", **config)
 
 
 def test_the_shared_database_check_fits_in_a_pool_of_one(tmp_path, config, monkeypatch):
