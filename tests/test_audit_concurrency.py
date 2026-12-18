@@ -7,10 +7,10 @@ here are not database writes, so the fence never covered them:
 - `POST /jobs/{id}/log` appends to a file. Its stale-claim check runs BEFORE
   the body is read, and reading the body is an `await`: a reclaim can commit
   between the check and the append.
-- events.jsonl is append-only and serialized by a lock, but each row's `ts` is
-  stamped BEFORE that lock is taken, while `read_events` stops its backward
-  scan at the first row older than the `since` cutoff, on the stated belief
-  that file order is ts order.
+- events.jsonl is append-only and serialized by a lock, and `read_events`
+  stops its backward scan at the first row older than the `since` cutoff, on
+  the stated belief that file order is ts order. Each row's `ts` was stamped
+  BEFORE that lock was taken (fixed in #331: stamp and append share a lock).
 - The worker's in-flight registries (`_in_flight`, `_drain_hooks`,
   `_in_flight_pids`) are keyed by job id alone, but the broker can hand the
   same job id to the same host again while its first run is still alive.
@@ -206,7 +206,7 @@ def test_log_chunk_from_a_claim_reclaimed_while_its_body_streamed_is_refused(app
 
 
 # --------------------------------------------------------------------------
-# events.jsonl: ts is stamped outside the lock that orders the file.
+# events.jsonl: ts must be stamped under the lock that orders the file.
 # --------------------------------------------------------------------------
 
 
@@ -234,14 +234,15 @@ class _ParkOneWriter:
         return self.real.__exit__(*exc)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "_emit_event stamps ts before append_event takes the write lock, so file "
-        "order is not ts order and a since= scan stops before a newer event"
-    ),
-)
-def test_since_filter_finds_an_event_appended_ahead_of_an_older_stamp(app, tmp_path, monkeypatch):
+def test_since_filter_finds_an_event_emitted_while_an_older_stamp_is_unwritten(
+    app, tmp_path, monkeypatch
+):
+    """Job 101 is stamped and parked before the write lock; job 202 is emitted
+    meanwhile. With the stamp outside the lock (before #331), 202 stamps later
+    and lands first, and a since= scan stops at 101 without returning 202.
+    With the stamp under the lock, 202 waits for 101's row: the late writer's
+    join below ends at its timeout (only then, so a slow host can never fail
+    this on fixed code) and the file is in ts order."""
     client = TestClient(app)
     logs = tmp_path / "logs"
     park = _ParkOneWriter(jobd_events._write_lock, parked="early-writer")
@@ -258,13 +259,20 @@ def test_since_filter_finds_an_event_appended_ahead_of_an_older_stamp(app, tmp_p
     cutoff = datetime.now(UTC)
     while cutoff <= park.reached_at:
         cutoff = datetime.now(UTC)
-    _emit_event(logs, "job_submitted", source="broker", job_id=202)
+    late = threading.Thread(
+        target=lambda: _emit_event(logs, "job_submitted", source="broker", job_id=202),
+        name="late-writer",
+    )
+    late.start()
+    late.join(1.0)  # finishes here only if it could overtake the parked row
     park.go.set()
     early.join(30)
-    assert not early.is_alive()
+    late.join(30)
+    assert not early.is_alive() and not late.is_alive()
 
     lines = [json.loads(x) for x in (logs / "events.jsonl").read_text().splitlines()]
-    assert [r["job_id"] for r in lines] == [202, 101]  # 202 was appended first
+    stamps = [datetime.fromisoformat(r["ts"]) for r in lines]
+    assert stamps == sorted(stamps), [r["job_id"] for r in lines]
     stamped = {r["job_id"]: datetime.fromisoformat(r["ts"]) for r in lines}
     assert stamped[101] < cutoff <= stamped[202]
 
