@@ -9,13 +9,16 @@ body level and the whole suite passes unchanged.
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from fastapi import APIRouter, Response
-from sqlalchemy import text
+from sqlalchemy import column, select
+from sqlalchemy.sql.elements import ColumnClause
 
 from jobd import __version__
 from jobd.broker.context import BrokerDeps
 from jobd.broker.routes.strict import StrictJSONRoute
+from jobd.db import Job
 
 log = logging.getLogger("jobd")
 
@@ -50,7 +53,20 @@ def build_router(deps: BrokerDeps) -> APIRouter:
 
     @router.get("/readyz")
     def readyz(response: Response):
-        """The broker can actually SERVE — round-trips a query to SQLite.
+        """The broker can actually SERVE — reads one row of the `jobs` table.
+
+        It reads a real table, not `SELECT 1`. On SQLite `SELECT 1` evaluates a
+        constant without reading the database file, so with `jobs` missing or
+        its pages corrupt this probe answered "ready" while every `/jobs`
+        request was a 500. It reads every mapped column: `SELECT jobs.id` alone
+        is answered from whichever index is smallest (every SQLite index holds
+        the rowid), so it never touches the table's own pages, and naming each
+        column fails when one the broker selects is missing. The columns are
+        untyped, so values come back raw: readiness is about the database, and
+        one stored value the ORM cannot convert in the row read here must not
+        make the whole broker unready. It is not an integrity check: it reads
+        the pages on the path to one row, no more. `limit(1)` compiles to each
+        dialect's own row limit.
 
         /livez green + /readyz red = "the process is fine, the database is wedged",
         which says fix the DB rather than restart the process. Restarting would have
@@ -70,11 +86,15 @@ def build_router(deps: BrokerDeps) -> APIRouter:
         the asymmetry is intentional. A cached readiness probe can answer
         "ready" for the length of its TTL after the database has gone — wrong
         at the only moment the probe matters. Getting that right costs one
-        `SELECT 1` per scrape.
+        single-row read per scrape.
         """
         try:
             with SessionLocal() as session:
-                session.execute(text("SELECT 1"))
+                # One row of `jobs`, every mapped column, untyped (no result
+                # conversion): the docstring says why each of the three holds.
+                cols: list[ColumnClause[Any]] = [column(c.name) for c in Job.__table__.columns]
+                query = select(*cols).select_from(Job.__table__).limit(1)
+                session.execute(query).all()
         except Exception as exc:
             # 503, not 500: "not ready" is a retryable state, and it is what every
             # monitor and orchestrator expects from a readiness probe.

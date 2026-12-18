@@ -113,48 +113,24 @@ def test_212_overrides_top_level_non_mapping_reads_as_empty(tmp_path, document):
     [
         pytest.param(
             "null",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=TypeError,
-                reason="config.py:272 int(cfg['priority']) on a null priority raises "
-                "TypeError naming no file or project",
-            ),
         ),
         pytest.param(
             "[1]",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=TypeError,
-                reason="config.py:272 int(cfg['priority']) on a list priority raises "
-                "TypeError naming no file or project",
-            ),
         ),
         pytest.param(
             "{x: 1}",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=TypeError,
-                reason="config.py:272 int(cfg['priority']) on a mapping priority raises "
-                "TypeError naming no file or project",
-            ),
         ),
         pytest.param(
             ".inf",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=OverflowError,
-                reason="config.py:272 int(cfg['priority']) on priority .inf raises "
-                "OverflowError naming no file or project",
-            ),
         ),
     ],
 )
 def test_load_projects_non_number_priority_is_valueerror_naming_the_file(tmp_path, priority):
     # Positive control: a numeric priority loads exactly, and a non-numeric
-    # string is already the documented ValueError.
+    # string is the documented ValueError, naming the file and the project.
     good = _write(tmp_path, "projects.yaml", "projects: {a: {priority: 7}}")
     assert {k: v.priority for k, v in load_projects(good).items()} == {"a": 7, "_default": 40}
-    with pytest.raises(ValueError, match=r"invalid literal for int\(\)"):
+    with pytest.raises(ValueError, match=r"^projects\.yaml 'a': priority 'x' is not an integer$"):
         load_projects(_write(tmp_path, "projects.yaml", "projects: {a: {priority: x}}"))
 
     bad = _write(tmp_path, "projects.yaml", f"projects: {{a: {{priority: {priority}}}}}")
@@ -162,12 +138,6 @@ def test_load_projects_non_number_priority_is_valueerror_naming_the_file(tmp_pat
 
 
 @pytest.mark.parametrize("value", [".inf", "-.inf"])
-@pytest.mark.xfail(
-    strict=True,
-    raises=OverflowError,
-    reason="config.py:325 int(priority) on an overlay priority of +/-.inf raises "
-    "OverflowError, so the broker cannot boot from its git baseline",
-)
 def test_overrides_infinite_priority_is_ignored_not_raised(tmp_path, value):
     # Positive control: an int is kept, a non-int string and NaN are dropped
     # with a log line, which is the documented "ignore a bad entry" path.
@@ -178,12 +148,6 @@ def test_overrides_infinite_priority_is_ignored_not_raised(tmp_path, value):
     assert load_project_overrides(bad) == {"a": 70}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=OverflowError,
-    reason="config.py:325 an overlay priority of .inf escapes build_app as "
-    "OverflowError: the broker does not start",
-)
 def test_overrides_infinite_priority_does_not_stop_build_app(
     tmp_path, sample_projects_yaml, sample_profiles_yaml, sample_classifier_yaml
 ):
@@ -214,30 +178,12 @@ def test_overrides_infinite_priority_does_not_stop_build_app(
     [
         pytest.param(
             "1",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=TypeError,
-                reason="config.py:426 ProfileSpec(**cfg) on a scalar profile entry "
-                "raises TypeError naming no file",
-            ),
         ),
         pytest.param(
             "[1]",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=TypeError,
-                reason="config.py:426 ProfileSpec(**cfg) on a list profile entry "
-                "raises TypeError naming no file",
-            ),
         ),
         pytest.param(
             "{name: other}",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=TypeError,
-                reason="config.py:426 a profile entry with its own `name:` key raises "
-                "TypeError (multiple values for 'name') naming no file",
-            ),
         ),
     ],
 )
@@ -253,12 +199,6 @@ def test_load_profiles_non_mapping_entry_is_valueerror_naming_the_file(tmp_path,
     _refused_naming(load_profiles, bad)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=TypeError,
-    reason="config.py:426 a profile with every key commented out (null) raises "
-    "TypeError, where `_section` reads null as empty",
-)
 def test_load_profiles_null_entry_is_empty_or_refused_by_name(tmp_path):
     # Positive control: an empty mapping entry is a profile of all defaults.
     good = _write(tmp_path, "profiles.yaml", "profiles: {p: {}}")
@@ -328,13 +268,6 @@ _VALID_RULE = "{id: r, match: [{command_regex: '^train'}], suggest_profile: p, c
 def test_load_classifier_rules_bad_rule_is_valueerror_naming_the_file(
     tmp_path, request, rules, raised, why
 ):
-    request.applymarker(
-        pytest.mark.xfail(
-            strict=True,
-            raises=raised,
-            reason=f"load_classifier_rules on {why} raises {raised.__name__} naming no file",
-        )
-    )
     # Positive control: a valid rule loads to the exact ClassifierRule.
     good = _write(tmp_path, "classifier.yaml", f"rules: [{_VALID_RULE}]")
     assert load_classifier_rules(good) == [
@@ -376,14 +309,6 @@ def test_load_classifier_rules_bad_rule_is_valueerror_naming_the_file(
 def test_classifier_rule_accepted_at_load_does_not_500_classify(
     tmp_path, sample_projects_yaml, sample_profiles_yaml, request, rule, why
 ):
-    request.applymarker(
-        pytest.mark.xfail(
-            strict=True,
-            raises=AssertionError,
-            reason=f"load_classifier_rules (config.py:430) accepts {why}; the broker "
-            "boots and every POST /classify reaching the rule returns 500",
-        )
-    )
     classifier = tmp_path / "classifier.yaml"
 
     def boot() -> TestClient:

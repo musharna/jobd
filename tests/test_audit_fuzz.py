@@ -389,15 +389,13 @@ JUNK_PROC_LINES = st.sampled_from(["", "   ", "abc", "1.5", "0x1f", "pid", "-", 
 def test_list_scope_pids_returns_exactly_the_pids_in_order(tmp_path, entries, pad):
     text = "".join(f"{pad}{v}{pad}\n" for _, v in entries)
     (tmp_path / "cgroup.procs").write_text(text)
-    assert cgroup_walk.list_scope_pids(tmp_path) == [v for k, v in entries if k == "pid"]
+    # Each PID once, where it first appears: the kernel may list one twice
+    # (it moved out and back mid-read), and it is still one process.
+    pids = [v for k, v in entries if k == "pid"]
+    assert cgroup_walk.list_scope_pids(tmp_path) == list(dict.fromkeys(pids))
     assert cgroup_walk.list_scope_pids(tmp_path / "gone") == []  # no file: no pids
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="cgroup_walk.list_scope_pids returns the 0 cgroup v2 writes for a member "
-    "outside the reader's PID namespace, and kill_scope then calls os.kill(0, SIGKILL)",
-)
 def test_a_zero_in_cgroup_procs_is_never_signalled(tmp_path, monkeypatch):
     # Kernel format: cgroup_procs_show prints task_pid_vnr(), which is 0 for a
     # task the reader's PID namespace cannot see.
@@ -522,13 +520,19 @@ def test_the_priority_overlay_loads_each_usable_value_clamped_and_skips_the_rest
     assert config.load_project_overrides(path) == {"p": 65}  # positive control
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="load_project_overrides lets OverflowError (.inf) and a YAML syntax error "
-    "escape, so a damaged optional overlay stops the broker from starting",
-)
 @pytest.mark.parametrize(
-    "overlay", ["priorities:\n  a: .inf\n  b: 70\n", "priorities:\n  a: [\n  b: 70\n"]
+    "overlay",
+    [
+        "priorities:\n  a: .inf\n  b: 70\n",
+        pytest.param(
+            "priorities:\n  a: [\n  b: 70\n",
+            marks=pytest.mark.xfail(
+                strict=True,
+                reason="load_project_overrides lets a YAML syntax error escape, so a "
+                "damaged optional overlay stops the broker from starting",
+            ),
+        ),
+    ],
 )
 def test_a_damaged_priority_overlay_never_stops_the_broker_from_starting(tmp_path, overlay):
     client, _ = _broker(tmp_path / "ok")
@@ -556,11 +560,6 @@ def test_project_roots_are_normalised_absolute_or_refused_with_value_error(roots
     assert config._parse_roots(["//home/x/"], "p") == ["/home/x"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="config loaders let a wrong-shaped entry escape as TypeError/KeyError/"
-    "AttributeError instead of the documented ValueError naming the file",
-)
 @pytest.mark.parametrize(
     ("filename", "text"),
     [
@@ -604,11 +603,6 @@ CLASSIFIER_RULE = (
 )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="load_classifier_rules stores an invalid regex, a non-string substring or an "
-    "unknown confidence unchecked, and every later POST /classify answers 500",
-)
 @pytest.mark.parametrize(
     ("match", "confidence"),
     [("command_regex: '('", "high"), ("command_contains: 5", "high"),
