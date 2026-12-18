@@ -429,11 +429,6 @@ def test_watchdog_kill_grace_reads_a_set_value(tmp_path):
     assert done.stdout == "5.0\n"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="JOBD_WORKER_WATCHDOG_KILL_GRACE_S is float()-parsed at import: blank "
-    "crashes the worker instead of meaning 60, and '60s' raises without naming it",
-)
 @pytest.mark.parametrize("value", ["", "60s"])
 def test_watchdog_kill_grace_blank_is_default_and_garbage_is_named(tmp_path, value):
     ok = _import_worker_grace("5", tmp_path)  # positive control

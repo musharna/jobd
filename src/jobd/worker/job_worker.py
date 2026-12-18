@@ -14,6 +14,7 @@ import argparse
 import contextlib
 import hashlib
 import logging
+import math
 import os
 import re
 import shutil
@@ -79,11 +80,42 @@ def _nvml_ok() -> bool:
 HEARTBEAT_INTERVAL_S = 5.0
 SIGNAL_POLL_INTERVAL_S = 2.0
 POLL_TIMEOUT_S = 30.0
+
+
+def _waitable(seconds: float) -> float:
+    """`seconds` as a timeout every threading wait accepts: at most
+    threading.TIMEOUT_MAX (about 292 years on Linux). A longer finite timeout
+    raises OverflowError from `Thread.join`, and inside a `threading.Timer`,
+    where it kills the timer's thread and the action never runs."""
+    return min(seconds, threading.TIMEOUT_MAX)
+
+
+def _finite_seconds(name: str, default: float) -> float:
+    """A number of seconds from env (`default` when unset or blank). A value
+    that is not a finite number raises ValueError naming the variable: `inf`
+    parses as a float, and a wait of `inf` raises OverflowError out of
+    `Thread.join` and inside a `threading.Timer`, in the middle of a drain or
+    in place of a SIGKILL."""
+    v = env_number(name, default, float)
+    if not math.isfinite(v):
+        raise ValueError(
+            f"{name}={os.environ.get(name, '').strip()!r} is not a finite number: write the "
+            f"bare number of seconds, or unset it for the default, {default!r}"
+        )
+    return v
+
+
+def _watchdog_kill_grace_s() -> float:
+    """JOBD_WORKER_WATCHDOG_KILL_GRACE_S, default 60; one that is not a finite
+    number raises."""
+    return _finite_seconds("JOBD_WORKER_WATCHDOG_KILL_GRACE_S", 60.0)
+
+
 # Grace between a watchdog SIGTERM and the forced SIGKILL. Matches the broker
 # cancel path's default grace so escalation is bounded the same way whether it
 # comes from the kill timer or the post-loop proc.wait(). Env-tunable so ops can
 # shorten it for fast-failing fleets (and the live escalation test can too).
-WATCHDOG_KILL_GRACE_S = float(os.environ.get("JOBD_WORKER_WATCHDOG_KILL_GRACE_S", "60"))
+WATCHDOG_KILL_GRACE_S = _watchdog_kill_grace_s()
 
 # Retry for the terminal /complete POST. The endpoint is idempotent (returns
 # current info if the job is already terminal), so re-POSTing is safe. It retries
@@ -279,9 +311,9 @@ def _drain_grace_s() -> float:
     default 60). Caps each job's checkpoint_grace_s so a 300s checkpoint
     window can't pin shutdown past the systemd stop budget — raising this
     requires raising TimeoutStopSec in job-worker.service in step. Zero or
-    negative is the default too; a value that is not a number raises (`main`
-    checks it at start-up)."""
-    v = env_number("JOBD_WORKER_DRAIN_GRACE_S", DRAIN_GRACE_DEFAULT_S, float)
+    negative is the default too; a value that is not a finite number raises
+    (`main` checks it at start-up)."""
+    v = _finite_seconds("JOBD_WORKER_DRAIN_GRACE_S", DRAIN_GRACE_DEFAULT_S)
     return v if v > 0 else DRAIN_GRACE_DEFAULT_S
 
 
@@ -315,7 +347,7 @@ def drain_in_flight(
             log.error("drain hook for job %s failed: %s", jid, e)
     deadline = time.monotonic() + grace_s + join_margin_s
     for t in job_threads:
-        t.join(max(0.0, deadline - time.monotonic()))
+        t.join(_waitable(max(0.0, deadline - time.monotonic())))
     aborted = sum(1 for t in job_threads if t.is_alive())
     return {"signaled": len(hooks), "aborted": aborted}
 
@@ -582,7 +614,31 @@ def _watch_adopted_job(
         except httpx.HTTPError as e:
             log.error("adopted job %s: GET /signal failed: %s", job_id, e)
             return None
-        return r.json().get("signal") if r.status_code == 200 else None
+        if r.status_code != 200:
+            return None
+        # A reply that is not a JSON object (a proxy's error page, a truncated
+        # body, `null`) is a poll that read nothing, as an outage is. Raising
+        # here ended the watch as a watcher crash and reported the still-running
+        # process `failed`.
+        # Every exception, not only ValueError: a reply nested deeper than the
+        # recursion limit raises RecursionError from the JSON decoder.
+        try:
+            body = r.json()
+        except Exception as e:  # noqa: BLE001 - any unreadable reply is no signal
+            log.error("adopted job %s: GET /signal reply could not be read: %r", job_id, e)
+            return None
+        if not isinstance(body, dict):
+            # The type, never the value: `%.200r` reprs the whole value before
+            # cutting it, and a reply nested past the stack (one Python 3.14
+            # parses with a large `ulimit -s`) made this line raise RecursionError,
+            # which logging re-raises, so the watch ended as a crash after all.
+            log.error(
+                "adopted job %s: GET /signal reply is a JSON %s, not an object",
+                job_id,
+                type(body).__name__,
+            )
+            return None
+        return body.get("signal")
 
     outcome: _adopt.AdoptOutcome | None
     try:
@@ -640,12 +696,23 @@ def _start_adopted_watchers(
             if job_id in _in_flight or job_id in _adopt_done:
                 continue
             _in_flight[job_id] = _in_flight_entry(job)
-        threading.Thread(
-            target=_watch_adopted_job,
-            args=(client, job, tracked_pids, stop_event),
-            daemon=True,
-            name=f"adopt-{job_id}",
-        ).start()
+        try:
+            threading.Thread(
+                target=_watch_adopted_job,
+                args=(client, job, tracked_pids, stop_event),
+                daemon=True,
+                name=f"adopt-{job_id}",
+            ).start()
+        except Exception as e:  # noqa: BLE001 - RuntimeError or MemoryError, per job
+            # The watcher owns releasing the reservation, and there is none. Give
+            # it back so the next heartbeat that lists the job tries again, and
+            # go on to the rest of the list. `Thread.start` raises RuntimeError
+            # when the OS refuses a thread and MemoryError when the allocation
+            # before that fails; either is this one job's.
+            with _in_flight_lock:
+                _in_flight.pop(job_id, None)
+            log.error("adopted job %s: cannot start a watcher: %s", job_id, e)
+            continue
         started.append(job_id)
     return started
 
@@ -710,7 +777,13 @@ def _reserve_and_dispatch(
     """
     _register_in_flight(job)
     t = threading.Thread(target=run_in_thread, args=(job,), daemon=True)
-    t.start()
+    try:
+        t.start()
+    except BaseException:
+        # No thread, so nothing will ever release the slot: every heartbeat would
+        # name the job in flight and the broker would never take it back.
+        _unregister_in_flight(int(job["id"]))
+        raise
     job_threads.append(t)
 
 
@@ -1206,6 +1279,8 @@ def _check_startup_config() -> None:
         _env_int(name)
     _max_concurrent_jobs()
     _drain_grace_s()
+    # JOBD_WORKER_WATCHDOG_KILL_GRACE_S is not checked here: it is read into
+    # WATCHDOG_KILL_GRACE_S when this module is imported, which raises first.
     _load_worker_config()
 
 
@@ -1352,6 +1427,22 @@ def _initial_workload_env(job: dict) -> dict[str, str]:
     return env
 
 
+def _settle_unstarted(client: httpx.Client, job_id: int, note: str, payload: dict) -> None:
+    """Settle a job that will not start: `note` into its log, best effort, then
+    its terminal `payload` through `_post_complete_with_retry`.
+
+    The two used to be one bare POST each in one try, so a log POST that failed
+    skipped the terminal report, and a report that failed or got a 5xx was
+    dropped. The job then sat `assigned` until the broker's heartbeat reconcile
+    requeued it, or orphaned it as `worker_restarted`, instead of recording why
+    it never ran."""
+    try:
+        client.post(f"/jobs/{job_id}/log", content=note.encode(), timeout=10.0)
+    except Exception as e:
+        log.error("job %s: setup-error log POST failed: %s", job_id, e)
+    _post_complete_with_retry(client, job_id, payload)
+
+
 def _cwd_admission(client: httpx.Client, job_id: int, cwd: str) -> bool:
     """Pre-dispatch cwd-exists check; False = refused. A host-local cwd (e.g. a
     git worktree that lives only on another host) is absent here even though the
@@ -1382,25 +1473,12 @@ def _launcher_admission(client: httpx.Client, job_id: int, cmd: list[str], cwd: 
     if missing is None:
         return True
     log.warning("job %s: launcher missing or non-executable: %s", job_id, missing)
-    try:
-        client.post(
-            f"/jobs/{job_id}/log",
-            content=(
-                f"[worker pre-dispatch] launcher missing or non-executable: {missing}\n"
-            ).encode(),
-            timeout=10.0,
-        )
-        client.post(
-            f"/jobs/{job_id}/complete",
-            json={
-                "exit_code": 127,
-                "final_state": "failed",
-                "termination_reason": "launcher_missing",
-            },
-            timeout=10.0,
-        )
-    except Exception as post_err:
-        log.error("launcher_missing POST error for job %s: %s", job_id, post_err)
+    _settle_unstarted(
+        client,
+        job_id,
+        f"[worker pre-dispatch] launcher missing or non-executable: {missing}\n",
+        {"exit_code": 127, "final_state": "failed", "termination_reason": "launcher_missing"},
+    )
     return False
 
 
@@ -1481,19 +1559,12 @@ def _spawn_workload(
     # post and the job sat `assigned` until the reconcile requeued it.
     except (OSError, ValueError) as e:
         log.error("failed to start job %s: %s", job_id, e)
-        try:
-            client.post(
-                f"/jobs/{job_id}/log",
-                content=f"[worker setup error] {e}\n".encode(),
-                timeout=10.0,
-            )
-            client.post(
-                f"/jobs/{job_id}/complete",
-                json={"exit_code": 127, "final_state": "failed"},
-                timeout=10.0,
-            )
-        except Exception as post_err:
-            log.error("complete POST error: %s", post_err)
+        _settle_unstarted(
+            client,
+            job_id,
+            f"[worker setup error] {e}\n",
+            {"exit_code": 127, "final_state": "failed"},
+        )
         return None
 
 
@@ -1620,7 +1691,7 @@ class _WorkloadRun:
                 )
                 self.signal_workload("KILL")
 
-        kill_timer = threading.Timer(grace_s, _kill_after_grace)
+        kill_timer = threading.Timer(_waitable(grace_s), _kill_after_grace)
         with self.kill_timers_lock:
             if self.kill_timers_closed:
                 return
@@ -1959,7 +2030,19 @@ def run_job(client: httpx.Client, job: dict, tracked_pids: set[int]) -> None:
     env["JOBD_CHECKPOINT_GRACE_S"] = str(
         checkpoint_grace_s if checkpoint_grace_s is not None else 60
     )
-    env["JOBD_CHECKPOINT_DIR"] = str(_ensure_checkpoint_dir(job_id))
+    try:
+        env["JOBD_CHECKPOINT_DIR"] = str(_ensure_checkpoint_dir(job_id))
+    except OSError as e:
+        # Before Popen, so outside the terminal guard below: raising here left
+        # the job `assigned` with nothing posted.
+        log.error("job %s: cannot make the checkpoint directory: %s", job_id, e)
+        _settle_unstarted(
+            client,
+            job_id,
+            f"[worker setup error] cannot make the checkpoint directory: {e}\n",
+            {"exit_code": None, "final_state": "failed", "termination_reason": "worker_exec_error"},
+        )
+        return
 
     full_cmd, scope_unit = _wrap_in_scope(cmd, job, job_id)
 
