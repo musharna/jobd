@@ -65,7 +65,9 @@ def _orphan(*, ignore_term: bool) -> int:
     """A `sleep` whose parent has exited, so it is reparented to this process."""
     trap = 'trap "" TERM; ' if ignore_term else ""
     sh = subprocess.Popen(
-        ["sh", "-c", f"{trap}sleep 60 >/dev/null 2>&1 </dev/null & echo $!"],
+        # The shell exits a moment after closing stdout, so the wait below
+        # finds it still running and has to poll for it.
+        ["sh", "-c", f"{trap}sleep 60 >/dev/null 2>&1 </dev/null & echo $!; exec >&-; sleep 0.2"],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
@@ -116,11 +118,14 @@ def test_a_killed_orphan_is_reaped_and_not_found_again(orphans, monkeypatch):
         _wait_for_state(dies, "Z")
 
     monkeypatch.setattr(os, "waitpid", waitpid)
-    monkeypatch.setattr(subreaper.time, "sleep", sleep)
 
-    assert subreaper.sweep_and_kill_reparented_orphans(known, escalate_after_s=0.25) == sorted(
-        [dies, stays]
-    )
+    # `subreaper.time` is the time module itself, so a stub there replaces
+    # `time.sleep` for every caller, `subprocess`'s wait for a child included.
+    # Each stub is in place for its sweep only.
+    with monkeypatch.context() as mp:
+        mp.setattr(subreaper.time, "sleep", sleep)
+        swept = subreaper.sweep_and_kill_reparented_orphans(known, escalate_after_s=0.25)
+    assert swept == sorted([dies, stays])
     assert slept == [0.25]
     # SIGTERM killed one and it was reaped; the other ignored SIGTERM, so it
     # was sent SIGKILL and has not been waited for yet.
@@ -131,7 +136,9 @@ def test_a_killed_orphan_is_reaped_and_not_found_again(orphans, monkeypatch):
     # The next sweep must not find the dead orphan again, and must reap the one
     # SIGKILL ended without signalling it or sleeping.
     _wait_for_state(stays, "Z")
-    assert subreaper.sweep_and_kill_reparented_orphans(known, escalate_after_s=0.25) == []
+    with monkeypatch.context() as mp:
+        mp.setattr(subreaper.time, "sleep", sleep)
+        assert subreaper.sweep_and_kill_reparented_orphans(known, escalate_after_s=0.25) == []
     assert slept == [0.25]
     assert list(reaped) == [dies, stays]
     assert os.WIFSIGNALED(reaped[stays]) and os.WTERMSIG(reaped[stays]) == signal.SIGKILL
@@ -145,7 +152,8 @@ def test_a_killed_orphan_is_reaped_and_not_found_again(orphans, monkeypatch):
         slept.append(seconds)
         _wait_for_state(again, "Z")
 
-    monkeypatch.setattr(subreaper.time, "sleep", sleep_again)
-    assert subreaper.sweep_and_kill_reparented_orphans(known, escalate_after_s=0.25) == [again]
+    with monkeypatch.context() as mp:
+        mp.setattr(subreaper.time, "sleep", sleep_again)
+        assert subreaper.sweep_and_kill_reparented_orphans(known, escalate_after_s=0.25) == [again]
     assert os.WTERMSIG(reaped[again]) == signal.SIGTERM
     assert _stat(again) is None
