@@ -132,9 +132,30 @@ def _emit_event(
     Best-effort: errors are logged at WARNING and swallowed so observability
     never breaks broker liveness.
 
+    For the broker's own events, whose payload keys are written in the code.
     `logs_dir` and `event` are positional-only so that `**payload` can carry a
-    key of either name: POST /events forwards a caller's payload here, and a
-    `logs_dir` key used to collide with the parameter (an uncaught 500).
+    key of either name. A payload whose keys come from a request goes to
+    `_emit_payload` as one dict instead, never through `**`.
+    """
+    _emit_payload(logs_dir, event, source=source, job_id=job_id, project=project, payload=payload)
+
+
+def _emit_payload(
+    logs_dir: Path,
+    event: str,
+    *,
+    source: str,
+    job_id: int | None,
+    project: str | None,
+    payload: dict[str, Any],
+) -> None:
+    """`_emit_event` with the payload passed as one dict.
+
+    POST /events forwards a caller's payload here. Its keys are the caller's,
+    so they are never spread into this call's keyword arguments: a key cannot
+    name a parameter (a `logs_dir` key used to collide with the parameter, an
+    uncaught 500), and nothing from the request reaches the path the row is
+    written to.
     """
     # M-3: mirror every event to a Prometheus Counter for rate-based alerting.
     # Guarded like the jsonl append below — observability never breaks liveness.

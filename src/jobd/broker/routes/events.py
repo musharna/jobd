@@ -17,7 +17,7 @@ from fastapi.exceptions import RequestValidationError
 
 from jobd import events as _events
 from jobd.broker.context import BrokerDeps
-from jobd.broker.events import _emit_event, _parse_since
+from jobd.broker.events import _emit_payload, _parse_since
 from jobd.broker.projects import projects_mutation_lock
 from jobd.broker.routes.strict import StrictJSONRoute
 from jobd.config import canonical_project_name
@@ -87,13 +87,13 @@ def build_router(deps: BrokerDeps) -> APIRouter:
                     }
                 ]
             )
-        _emit_event(
+        _emit_payload(
             logs_dir,
             body.event,
             source=body.source,
             job_id=body.job_id,
             project=body.project,
-            **body.payload,
+            payload=body.payload,
         )
         return Response(status_code=204)
 
