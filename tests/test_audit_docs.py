@@ -1448,3 +1448,99 @@ def test_fleet_status_does_not_call_a_newer_worker_behind(client, cli):
     assert "behind broker" in lines["old"]
     assert "⚠" not in lines["same"]
     assert "behind" not in lines["new"], lines["new"]
+
+
+# ---------------------------------------------------------------------------
+# 7. gpu_holder_probe's docstring contract (found by main's property test)
+# ---------------------------------------------------------------------------
+
+_FUSER_HEADER = " " * 21 + "USER        PID ACCESS COMMAND\n/dev/nvidia0:\n"
+
+
+def _fuser_pids_for_user(user: str, *, holder: int | None = None, live=None) -> set[int]:
+    """`_fuser_nvidia_pids` on psmisc's stream-apart layout: stderr holds the
+    table (one row, for `user`, with an empty PID cell), stdout the PIDs."""
+    from tests.unit.test_fuser_nvidia_pids_survivors import _probe
+
+    stderr = _FUSER_HEADER + " " * 21 + user + "      f.... python3\n"
+    stdout = f" {holder:5d}" if holder is not None else ""
+    with pytest.MonkeyPatch.context() as mp:
+        return _probe(mp, stdout=stdout, stderr=stderr, live=live).pids
+
+
+def test_gpu_probe_reads_only_the_pid_column_for_ordinary_user_names():
+    from jobd import gpu_holder_probe
+
+    doc = gpu_holder_probe._fuser_nvidia_pids.__doc__ or ""
+    assert "Only a number in fuser's PID column is a PID" in doc
+    # A digit-bearing user name is not read as a PID; the real holder is.
+    assert _fuser_pids_for_user("1user") == set()
+    assert _fuser_pids_for_user("u\ufffd1") == set()  # undecodable byte, as decoded
+    assert _fuser_pids_for_user("1user", holder=4242) == {4242}
+
+
+# Characters str.splitlines() breaks at besides \n and \r (cause A), and
+# Unicode whitespace that is NOT a line boundary, which `\s` in a str pattern
+# still matches (cause B). All of them reach the probe from a user name: fuser
+# prints names as they are and the probe decodes UTF-8 with errors="replace".
+_LINE_BOUNDARIES = ["\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"]
+_INLINE_WHITESPACE = ["\x1f", "\xa0", "\u3000"]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="gpu_holder_probe.py:156 splits fuser's output with str.splitlines(), which also "
+    "breaks at \\x1c-\\x1e, \\x85, \\u2028/9; a user name like '1\\x1c' leaves '1' on a line "
+    "of its own, read as PID 1, against the docstring at :123 (CI's falsifying example for "
+    "main's test_a_user_name_of_any_bytes_costs_no_pid)",
+)
+@pytest.mark.parametrize("sep", _LINE_BOUNDARIES)
+def test_gpu_probe_user_name_ending_in_a_line_boundary_costs_no_pid(sep):
+    # Positive control: the same name without the separator costs nothing, and
+    # the separator with no digits before it costs nothing.
+    assert _fuser_pids_for_user("1x") == set()
+    assert _fuser_pids_for_user("x" + sep) == set()
+    # PID 1 exists on every Linux host, so the /proc filter keeps the artifact.
+    assert _fuser_pids_for_user("1" + sep, live={1}) == set()
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="gpu_holder_probe.py:108 _FUSER_PID_RE uses Unicode `\\s`, so a user name like "
+    "'u\\x1f1' or 'u\\xa01' reads as user 'u', PID 1, against the docstring at :123 (seed 9 "
+    "of main's test_a_user_name_of_any_bytes_costs_no_pid: b'\\x00\\x1f1')",
+)
+@pytest.mark.parametrize("sep", _INLINE_WHITESPACE)
+def test_gpu_probe_user_name_with_unicode_whitespace_costs_no_pid(sep):
+    assert _fuser_pids_for_user("u1") == set()  # positive control
+    assert _fuser_pids_for_user("u" + sep + "x", live={1}) == set()
+    assert _fuser_pids_for_user("u" + sep + "1", holder=4242, live={1, 4242}) == {4242}
+
+
+@pytest.mark.parametrize("sep", _LINE_BOUNDARIES)
+def test_gpu_probe_user_name_with_digits_after_a_line_boundary_costs_no_pid(sep):
+    """Holds on main only because splitlines() cuts 'u<sep>1' before the regex
+    sees it. Splitting on '\\n' alone (the obvious fix for the first xfail)
+    hands the whole line to the Unicode `\\s` of the second, and this fails:
+    the two causes have to be fixed together (e.g. re.ASCII on the pattern)."""
+    assert _fuser_pids_for_user("u" + sep + "1", live={1}) == set()
+    assert _fuser_pids_for_user("u" + sep + "1", holder=4242, live={1, 4242}) == {4242}
+
+
+def test_gpu_probe_unicode_line_and_space_seen_to_fail_for_the_stated_reasons():
+    """Pins the mechanisms behind both xfails."""
+    import re as _re
+
+    from jobd.gpu_holder_probe import _FUSER_PID_RE
+
+    # Cause A: splitlines() breaks at \x1c; a '\n'-only split would not.
+    assert "a\x1cb".splitlines() == ["a", "b"]
+    assert "a\x1cb\nc".partition("\n")[0] == "a\x1cb"
+    assert _fuser_pids_for_user("1\x1c") == {1}
+    # Cause B: \x1f is no line boundary, but the pattern's `\s` takes it, and
+    # the digits after it become the PID cell.
+    assert "u\x1f1".splitlines() == ["u\x1f1"]
+    assert not _FUSER_PID_RE.flags & _re.ASCII
+    m = _FUSER_PID_RE.match(" " * 21 + "u\x1f77      f.... python3")
+    assert m is not None and m.group(1) == "77"
+    assert _fuser_pids_for_user("u\x1f77", holder=4242) == {77, 4242}
