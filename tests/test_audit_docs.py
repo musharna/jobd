@@ -652,16 +652,20 @@ def test_watchdog_kill_grace_follows_the_worker_numeric_contract(value, tmp_path
         assert got.get("crash", "").startswith(f"ValueError: {var}='60s' is not "), got
 
 
-def test_watchdog_kill_grace_seen_to_fail_for_the_stated_reason(tmp_path):
-    """Pins the mechanism behind the xfail above: the import itself dies, and
-    the message names neither the variable nor its default."""
+def test_watchdog_kill_grace_is_refused_by_the_import_naming_it(tmp_path):
+    """Pins the mechanism the test above reads: the import itself stops on a
+    value that is not a number, and its message names the variable and the
+    value. (Before #307 it died with a bare 'could not convert string to
+    float' that named neither, and blank died the same way.)"""
     var = "JOBD_WORKER_WATCHDOG_KILL_GRACE_S"
-    for value in ("", "60s"):
-        proc = _run_worker_probe("print('imported')", HOME=str(tmp_path), **{var: value})
-        assert proc.returncode == 1
-        last = proc.stderr.strip().splitlines()[-1]
-        assert last == f"ValueError: could not convert string to float: {value!r}"
-        assert var not in last
+    proc = _run_worker_probe("print('imported')", HOME=str(tmp_path), **{var: "60s"})
+    assert proc.returncode == 1
+    last = proc.stderr.strip().splitlines()[-1]
+    assert last.startswith(f"ValueError: {var}='60s' is not a number"), last
+    assert "could not convert string to float" not in proc.stderr
+    # Positive control: blank and a bare number both import.
+    blank = _run_worker_probe("print(w.WATCHDOG_KILL_GRACE_S)", HOME=str(tmp_path), **{var: ""})
+    assert (blank.returncode, blank.stdout.strip()) == (0, "60.0"), blank.stderr
     ok = _run_worker_probe("print('imported')", HOME=str(tmp_path), **{var: "5"})
     assert (ok.returncode, ok.stdout.strip()) == (0, "imported")
 
