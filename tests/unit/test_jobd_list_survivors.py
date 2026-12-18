@@ -165,7 +165,9 @@ def client(broker: Broker) -> JobdClient:
 def test_no_state_asks_for_each_active_state_and_merges_them_newest_first(broker, client):
     out = jobd_list(client, {})
 
-    assert broker.requests == [
+    # Two rounds of the same reads: the second agrees with the first, so the
+    # first is a consistent view and the reads stop (review of #300).
+    assert broker.requests == 2 * [
         get(state_filter="queued", limit="50"),
         get(state_filter="assigned", limit="50"),
         get(state_filter="running", limit="50"),
@@ -182,7 +184,7 @@ def test_no_state_asks_for_each_active_state_and_merges_them_newest_first(broker
 def test_listed_states_go_to_the_broker_with_the_project_and_limit(broker, client):
     out = jobd_list(client, {"state": ["failed", "queued"], "project": "alpha", "limit": 3})
 
-    assert broker.requests == [
+    assert broker.requests == 2 * [
         get(state_filter="failed", project="alpha", limit="3"),
         get(state_filter="queued", project="alpha", limit="3"),
     ]
@@ -197,7 +199,7 @@ def test_listed_states_go_to_the_broker_with_the_project_and_limit(broker, clien
     # The same call with nothing cut reports no `truncated` (5 jobs, limit 5).
     broker.requests.clear()
     out = jobd_list(client, {"state": ["failed", "queued"], "project": "alpha", "limit": 5})
-    assert broker.requests == [
+    assert broker.requests == 2 * [
         get(state_filter="failed", project="alpha", limit="5"),
         get(state_filter="queued", project="alpha", limit="5"),
     ]

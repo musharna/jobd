@@ -563,13 +563,15 @@ def test_jobd_list_issues_one_bounded_request_per_state():
     client = JobdClient(base_url="http://broker.test")
     jobd_list(client, {"state": ["queued", "running"], "limit": 5})
 
-    assert len(route.calls) == 2
-    seen = {}
+    # One bounded request per state, per round; a quiet broker agrees on the
+    # second round, so two rounds (review of #300: one round is no snapshot).
+    assert len(route.calls) == 4
+    seen = []
     for call in route.calls:
         params = call.request.url.params
         assert params.get("limit") == "5", "a request went out UNBOUNDED"
-        seen[params.get("state_filter")] = True
-    assert set(seen) == {"queued", "running"}
+        seen.append(params.get("state_filter"))
+    assert seen == ["queued", "running", "queued", "running"]
 
 
 @respx.mock
