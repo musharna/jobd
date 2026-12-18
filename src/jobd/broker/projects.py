@@ -97,5 +97,17 @@ def _persist_projects(state: BrokerState) -> None:
     # this file is read back at startup/reload, and half a YAML document would
     # take the runtime priorities down with it.
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(yaml.safe_dump({"priorities": overrides}, sort_keys=False))
-    os.replace(tmp, path)
+    try:
+        tmp.write_text(yaml.safe_dump({"priorities": overrides}, sort_keys=False))
+        os.replace(tmp, path)
+    except BaseException as exc:
+        # A write or rename that raised (disk full, read-only state dir) must not
+        # leave its half-written temp file in the state dir, which is backed up
+        # with the DB. The removal can fail for the same reason the write did (a
+        # filesystem gone read-only refuses both); the caller still gets the
+        # original error, with a note naming the file left behind.
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError as cleanup:
+            exc.add_note(f"could not remove the temp file {tmp}: {cleanup}")
+        raise

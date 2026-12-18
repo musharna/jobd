@@ -63,8 +63,39 @@ def cmd_head(cmd: list[str]) -> str:
     return head[:CMD_HEAD_MAX]
 
 
+def _stored_head(cmd_json: str) -> str | None:
+    """`cmd_head` of a stored row's `cmd_json`, or None if it is not an argv.
+
+    The API stores only a JSON list of strings, but a row is read back as
+    whatever the column holds; one that is not an argv (or not JSON, or NULL:
+    `json.loads(None)` is a TypeError) is passed over by every reader here
+    instead of raising out of `cmd_head` and failing the whole request it is a
+    bystander to.
+    """
+    try:
+        cmd = json.loads(cmd_json)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(cmd, list):
+        return None
+    # A loop, not all(<genexpr>): this runs once per history row, and a
+    # generator is one more counted call per row in benchmarks/perf.
+    for tok in cmd:
+        if not isinstance(tok, str):
+            return None
+    return cmd_head(cmd)
+
+
 def _quantile(sorted_vals: list[float], q: float) -> float:
-    """Linear-interpolated quantile. Empty list → 0.0."""
+    """Linear-interpolated quantile. Empty list → 0.0.
+
+    The result lies between the two neighbours it interpolates. Written as
+    `a * (1 - f) + b * f`, floating-point rounding could put it outside them:
+    three runs of exactly 32200.176639 s gave a p90 of 32200.176638999998,
+    below every sample and below the p50. Interpolating from the nearer
+    neighbour (`a + d * f` below the midpoint, `b - d * (1 - f)` above it) is
+    exact when `a == b` and stays within `[a, b]` otherwise.
+    """
     n = len(sorted_vals)
     if n == 0:
         return 0.0
@@ -74,7 +105,11 @@ def _quantile(sorted_vals: list[float], q: float) -> float:
     lo = int(pos)
     hi = min(lo + 1, n - 1)
     frac = pos - lo
-    return sorted_vals[lo] * (1 - frac) + sorted_vals[hi] * frac
+    a, b = sorted_vals[lo], sorted_vals[hi]
+    d = b - a
+    if frac < 0.5:
+        return a + d * frac
+    return b - d * (1 - frac)
 
 
 @dataclass(frozen=True)
@@ -122,11 +157,7 @@ def predict_wall(session: Session, project: str, head: str) -> WallPrediction | 
     walls: list[float] = []
     clipped = 0
     for job in session.execute(stmt).scalars():
-        try:
-            row_cmd = json.loads(job.cmd_json)
-        except (TypeError, ValueError):
-            continue
-        if cmd_head(row_cmd) != head:
+        if _stored_head(job.cmd_json) != head:
             continue
         if job.started_at is None or job.finished_at is None:
             continue
@@ -154,13 +185,17 @@ def predict_wall(session: Session, project: str, head: str) -> WallPrediction | 
 def remaining_for_running(
     job: Job, prediction: WallPrediction, now: datetime
 ) -> tuple[float, float]:
-    """For a running job: (p50_remaining, p90_remaining), floored at 0."""
+    """For a running job: (p50_remaining, p90_remaining), floored at 0.
+
+    Never more than the prediction itself: a `started_at` after `now` (the
+    clock stepped back) counts as no time elapsed, not as negative time.
+    """
     if job.started_at is None:
         return prediction.p50_s, prediction.p90_s
     started = job.started_at
     if started.tzinfo is None:
         started = started.replace(tzinfo=UTC)
-    elapsed = (now - started).total_seconds()
+    elapsed = max(0.0, (now - started).total_seconds())
     return max(0.0, prediction.p50_s - elapsed), max(0.0, prediction.p90_s - elapsed)
 
 
@@ -194,8 +229,13 @@ def queue_start_eta(
     for the same pool, sum max(0, p50 - elapsed). For each queued job ahead
     of `target` in the same pool with priority >= target's, sum p50.
 
-    Returns None when no prediction is available for the target itself
-    (no point reporting a start ETA without a wall ETA to add to it).
+    Returns None for a target that is not QUEUED. It does not look up the
+    target's own prediction: the caller (`_populate_eta`) asks for a start ETA
+    only once the target has a wall prediction, since there is no point
+    reporting a start ETA without a wall ETA to add to it.
+
+    A competitor whose stored `cmd_json` is not an argv has no prediction and
+    is passed over like any other unpredictable one.
     """
     if target.state != JobState.QUEUED.value:
         return None
@@ -213,7 +253,10 @@ def queue_start_eta(
     for r in running_jobs:
         if not shares_pool(r):
             continue
-        pred = cache.get(r.project, cmd_head(json.loads(r.cmd_json)))
+        r_head = _stored_head(r.cmd_json)
+        if r_head is None:
+            continue
+        pred = cache.get(r.project, r_head)
         if not isinstance(pred, WallPrediction):
             continue
         rem_p50, _ = remaining_for_running(r, pred, now)
@@ -230,7 +273,10 @@ def queue_start_eta(
             continue
         if q.priority == target_priority and q.id > target.id:
             continue
-        pred = cache.get(q.project, cmd_head(json.loads(q.cmd_json)))
+        q_head = _stored_head(q.cmd_json)
+        if q_head is None:
+            continue
+        pred = cache.get(q.project, q_head)
         if not isinstance(pred, WallPrediction):
             continue
         total += pred.p50_s
