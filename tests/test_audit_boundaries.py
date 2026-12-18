@@ -185,7 +185,7 @@ def test_a_string_field_with_a_lone_surrogate_is_not_a_server_error(api, field):
 
 
 # --------------------------------------------------------------------------
-# cuda-Ngb tier tags: the number inside the tag is unbounded
+# cuda-Ngb tier tags: a number past float range is not a server error (fixed on main 2026-12-15)
 # --------------------------------------------------------------------------
 
 
