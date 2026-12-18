@@ -217,12 +217,6 @@ def test_job_log_path_refuses_a_non_integer_id_instead_of_naming_another_job(tmp
         job_log_path(tmp_path, 7.9)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=_ASSERTION,
-    reason="events.read_events(limit=0) returns one row: the limit is checked after "
-    "the first row is appended",
-)
 def test_read_events_returns_no_more_rows_than_limit_even_for_zero(tmp_path):
     for n in range(3):
         jobd_events.append_event(tmp_path, {"ts": "2026-01-01T00:00:00+00:00", "n": n})

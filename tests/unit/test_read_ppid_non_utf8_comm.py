@@ -78,7 +78,13 @@ def _named_child(name: bytes) -> Iterator[int]:
             "import sys\n"
             f"open('/proc/self/comm', 'wb').write({name!r})\n"
             "print('ready', flush=True)\n"
-            "sys.stdin.read()\n",
+            "sys.stdin.read()\n"
+            # Exit only a moment after closing stdout, so the parent's wait
+            # finds this process still running and has to poll for it.
+            "import os, time\n"
+            "sys.stdout.flush()\n"
+            "os.close(1)\n"
+            "time.sleep(0.2)\n",
         ],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
@@ -160,10 +166,14 @@ def test_a_bystander_with_such_a_name_does_not_stop_an_orphan_being_killed_and_r
             slept.append(seconds)
             _wait_for_state(orphan, b"Z")
 
-        monkeypatch.setattr(subreaper.time, "sleep", sleep)
-        assert subreaper.sweep_and_kill_reparented_orphans(known_now, escalate_after_s=0.25) == [
-            orphan
-        ]
+        # `subreaper.time` is the time module itself, so the stub replaces
+        # `time.sleep` for every caller. It stays in place for the sweep and
+        # no longer: `subprocess` polls a child that has not exited yet with
+        # `time.sleep`, and the bystander's own wait below must not land here.
+        with monkeypatch.context() as mp:
+            mp.setattr(subreaper.time, "sleep", sleep)
+            swept = subreaper.sweep_and_kill_reparented_orphans(known_now, escalate_after_s=0.25)
+        assert swept == [orphan]
         assert slept == [0.25]
         assert _state(orphan) is None  # killed and reaped
         # The bystander was not signalled: it is still running, still ours.

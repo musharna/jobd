@@ -105,11 +105,17 @@ def _nvidia_dev_nodes() -> list[str]:
 # word and the PIDs around it read; the merged row holds no PID and matches
 # nothing. Each alternative in the stdout pattern is one character or starts with
 # a letter no other one starts with, so a line that fails is not backtracked over.
+#
+# psmisc ends a line with `\n` and pads a cell with ASCII spaces, and a PID is
+# ASCII digits. A user name is printed as it is and may hold any character but
+# `:` and a newline, so the patterns are ASCII-only (`re.ASCII`): with Unicode
+# `\s` and `\d`, a name such as `a\u00a07` filled an empty PID cell with 7.
 _FUSER_PID_RE = re.compile(
     r"\s*(?:\S+:\s+)?[^\s:]+\s+(\d+)\s+[A-Za-z.]{5}(?:\s|$)"  # a row's PID cell
-    r"|((?:\d|\s|kernel)+)$"  # a line of nothing but PIDs and `kernel`
+    r"|((?:\d|\s|kernel)+)$",  # a line of nothing but PIDs and `kernel`
+    re.ASCII,
 )
-_DIGITS_RE = re.compile(r"\d+")
+_DIGITS_RE = re.compile(r"\d+", re.ASCII)
 
 
 def _proc_mounted() -> bool:
@@ -153,7 +159,10 @@ def _fuser_nvidia_pids() -> set[int]:
     # are using the file, but we still want to parse stderr defensively.
     pids: set[int] = set()
     text = (r.stderr or "") + "\n" + (r.stdout or "")
-    for line in text.splitlines():
+    # Lines end where psmisc ends them, at `\n`: `str.splitlines()` also breaks
+    # at U+001C-U+001E, U+0085 and U+2028/9, so a user name such as `1\x1c`
+    # left a line holding only `1`, read as PID 1.
+    for line in text.split("\n"):
         m = _FUSER_PID_RE.match(line)
         if m is None:
             continue

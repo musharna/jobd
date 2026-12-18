@@ -221,42 +221,21 @@ def test_events_survive_rotation_and_a_garbage_line_for_a_later_reader(
         pytest.param(
             "5",
             {},
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=TypeError,
-                reason="a line of a JSON number in events.jsonl makes every GET /events a 500",
-            ),
             id="number",
         ),
         pytest.param(
             "null",
             {},
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=TypeError,
-                reason="a line of JSON null in events.jsonl makes every GET /events a 500",
-            ),
             id="null",
         ),
         pytest.param(
             '["source"]',
             {},
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=AssertionError,
-                reason="a JSON array line holding 'source' is served by GET /events as an "
-                "event row, which every client then indexes by key",
-            ),
             id="array",
         ),
         pytest.param(
             "[1]",
             {"since": "24h"},
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=AttributeError,
-                reason="any non-object line in events.jsonl makes every GET /events?since= a 500",
-            ),
             id="array-since",
         ),
     ],
@@ -281,12 +260,6 @@ def test_a_line_that_is_json_but_not_an_object_is_skipped_like_a_malformed_one(
     ]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="append_event writes after a torn last line without a newline, so the event "
-    "after a partial write is glued to it and lost",
-)
 def test_the_event_after_a_torn_write_is_not_lost(tmp_path):
     first = {"ts": "2026-12-15T00:00:00+00:00", "source": "broker", "event": "first"}
     jevents.append_event(tmp_path, first)
