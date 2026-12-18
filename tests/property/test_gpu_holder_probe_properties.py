@@ -23,7 +23,7 @@ import re
 import string
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from jobd import gpu_holder_probe
@@ -168,6 +168,8 @@ name_bytes = st.binary(min_size=1, max_size=12).filter(
 
 @settings(max_examples=300, deadline=None)
 @given(layout=nodes, names=st.lists(name_bytes, min_size=1, max_size=4))
+# Found on CI: `str.splitlines()` broke the row at U+001C and read the `1` as a PID.
+@example(layout=[("/dev/nvidia0", False, [])], names=[b"1\x1c"])
 def test_a_user_name_of_any_bytes_costs_no_pid(layout, names):
     """The table, with a row per name, is encoded as fuser writes it and decoded
     as the probe reads it (`errors="replace"`); the PIDs on stdout all come back.
