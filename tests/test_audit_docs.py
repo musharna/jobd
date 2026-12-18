@@ -1494,13 +1494,6 @@ _LINE_BOUNDARIES = ["\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"]
 _INLINE_WHITESPACE = ["\x1f", "\xa0", "\u3000"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="gpu_holder_probe.py:156 splits fuser's output with str.splitlines(), which also "
-    "breaks at \\x1c-\\x1e, \\x85, \\u2028/9; a user name like '1\\x1c' leaves '1' on a line "
-    "of its own, read as PID 1, against the docstring at :123 (CI's falsifying example for "
-    "main's test_a_user_name_of_any_bytes_costs_no_pid)",
-)
 @pytest.mark.parametrize("sep", _LINE_BOUNDARIES)
 def test_gpu_probe_user_name_ending_in_a_line_boundary_costs_no_pid(sep):
     # Positive control: the same name without the separator costs nothing, and
@@ -1511,12 +1504,6 @@ def test_gpu_probe_user_name_ending_in_a_line_boundary_costs_no_pid(sep):
     assert _fuser_pids_for_user("1" + sep, live={1}) == set()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="gpu_holder_probe.py:108 _FUSER_PID_RE uses Unicode `\\s`, so a user name like "
-    "'u\\x1f1' or 'u\\xa01' reads as user 'u', PID 1, against the docstring at :123 (seed 9 "
-    "of main's test_a_user_name_of_any_bytes_costs_no_pid: b'\\x00\\x1f1')",
-)
 @pytest.mark.parametrize("sep", _INLINE_WHITESPACE)
 def test_gpu_probe_user_name_with_unicode_whitespace_costs_no_pid(sep):
     assert _fuser_pids_for_user("u1") == set()  # positive control
@@ -1526,28 +1513,30 @@ def test_gpu_probe_user_name_with_unicode_whitespace_costs_no_pid(sep):
 
 @pytest.mark.parametrize("sep", _LINE_BOUNDARIES)
 def test_gpu_probe_user_name_with_digits_after_a_line_boundary_costs_no_pid(sep):
-    """Holds on main only because splitlines() cuts 'u<sep>1' before the regex
-    sees it. Splitting on '\\n' alone (the obvious fix for the first xfail)
-    hands the whole line to the Unicode `\\s` of the second, and this fails:
-    the two causes have to be fixed together (e.g. re.ASCII on the pattern)."""
+    """Held before the fix only because splitlines() cut 'u<sep>1' before the
+    regex saw it. Splitting on '\\n' alone hands the whole line to a Unicode
+    `\\s`, and this fails: the two causes are fixed together (a '\\n' split
+    and re.ASCII on the patterns)."""
     assert _fuser_pids_for_user("u" + sep + "1", live={1}) == set()
     assert _fuser_pids_for_user("u" + sep + "1", holder=4242, live={1, 4242}) == {4242}
 
 
-def test_gpu_probe_unicode_line_and_space_seen_to_fail_for_the_stated_reasons():
-    """Pins the mechanisms behind both xfails."""
+def test_gpu_probe_is_proof_against_the_unicode_line_and_space_mechanisms():
+    """The mechanisms behind the two fixed defects still hold in Python, and the
+    probe no longer falls for either (they were strict xfails until it did)."""
     import re as _re
 
     from jobd.gpu_holder_probe import _FUSER_PID_RE
 
-    # Cause A: splitlines() breaks at \x1c; a '\n'-only split would not.
+    # Cause A: splitlines() breaks at \x1c; the probe ends lines at '\n' only.
     assert "a\x1cb".splitlines() == ["a", "b"]
-    assert "a\x1cb\nc".partition("\n")[0] == "a\x1cb"
-    assert _fuser_pids_for_user("1\x1c") == {1}
-    # Cause B: \x1f is no line boundary, but the pattern's `\s` takes it, and
-    # the digits after it become the PID cell.
-    assert "u\x1f1".splitlines() == ["u\x1f1"]
-    assert not _FUSER_PID_RE.flags & _re.ASCII
-    m = _FUSER_PID_RE.match(" " * 21 + "u\x1f77      f.... python3")
+    assert _fuser_pids_for_user("1\x1c", live={1}) == set()
+    # Cause B: a str pattern's `\s` takes \x1f; the probe's patterns are ASCII,
+    # so digits after it are no PID cell.
+    assert _re.match(r"u\s77", "u\x1f77")
+    assert _FUSER_PID_RE.flags & _re.ASCII
+    assert _FUSER_PID_RE.match(" " * 21 + "u\x1f77      f.... python3") is None
+    assert _fuser_pids_for_user("u\x1f77", holder=4242, live={77, 4242}) == {4242}
+    # Positive control: an ASCII row still gives its PID cell.
+    m = _FUSER_PID_RE.match(" " * 21 + "u       77 f.... python3")
     assert m is not None and m.group(1) == "77"
-    assert _fuser_pids_for_user("u\x1f77", holder=4242) == {77, 4242}
