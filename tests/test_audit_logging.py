@@ -100,6 +100,9 @@ class _Broker:
     def __init__(self, on_get: Callable[[str], dict] | None = None) -> None:
         self.requests: list[tuple[str, str, bytes]] = []
         self.fail_on: dict[str, Exception] = {}
+        # A path here fails only this many times, then answers: for a caller
+        # that retries until the broker answers, a standing failure never ends.
+        self.fail_times: dict[str, int] = {}
         self.on_get = on_get
         self.lock = threading.Lock()
         self.client = httpx.Client(
@@ -110,7 +113,11 @@ class _Broker:
         path = request.url.path
         with self.lock:
             self.requests.append((request.method, path, request.content))
-        exc = self.fail_on.get(path)
+            exc = self.fail_on.get(path)
+            if exc is not None and path in self.fail_times:
+                self.fail_times[path] -= 1
+                if self.fail_times[path] <= 0:
+                    del self.fail_on[path], self.fail_times[path]
         if exc is not None:
             raise exc
         if request.method == "GET" and self.on_get is not None:
@@ -196,33 +203,34 @@ def test_a_spawn_failure_is_logged_and_settled_without_any_env_value(capture, br
     assert SECRET.encode() not in broker.all_bytes()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="_spawn_workload logs a failed terminal POST as 'complete POST error: <e>' with no job id",
-)
-def test_a_failed_terminal_post_after_a_spawn_failure_names_the_job(capture, broker, tmp_path):
+def test_a_failed_terminal_post_after_a_spawn_failure_names_the_job(
+    capture, broker, tmp_path, monkeypatch
+):
+    # The terminal POST is retried until the broker answers (#307), as a finished
+    # job's is: fail it once, without the real backoff sleeps. A standing failure
+    # would retry for good, and only pytest-timeout would end the test.
+    monkeypatch.setattr(jw, "_COMPLETE_RETRY_BACKOFF_S", (0, 0, 0, 0))
     rec = capture(WORKER)
     _spawn_ok_with_secret(broker, 33, tmp_path)
     missing = tmp_path / "gone"
     broker.fail_on["/jobs/7300033/complete"] = httpx.ReadTimeout("no answer")
+    broker.fail_times["/jobs/7300033/complete"] = 1
 
     assert jw._spawn_workload(broker.client, 7300033, _child("pass"), str(missing), {}) is None
 
-    errors = [m for lvl, m in _lines(rec) if lvl == logging.ERROR]
-    assert (
-        errors[0]
-        == f"failed to start job 7300033: [Errno 2] No such file or directory: '{missing}'"
-    )
-    assert len(broker.posts("/jobs/7300033/complete")) == 1
-    assert len(errors) == 2 and "no answer" in errors[1]
-    # The defect: with several jobs in flight, this line belongs to none of them.
-    assert "7300033" in errors[1], errors[1]
+    assert [m for lvl, m in _lines(rec) if lvl == logging.ERROR] == [
+        f"failed to start job 7300033: [Errno 2] No such file or directory: '{missing}'"
+    ]
+    # The defect: with several jobs in flight, this line belonged to none of them.
+    assert [m for lvl, m in _lines(rec) if lvl == logging.WARNING] == [
+        "complete POST error for job 7300033 (attempt 1): no answer"
+    ]
+    # The failed POST did not drop the verdict: the retry delivered it.
+    assert [json.loads(b) for b in broker.posts("/jobs/7300033/complete")] == [
+        {"exit_code": 127, "final_state": "failed"}
+    ] * 2
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="_spawn_workload logs a failed /log POST as 'complete POST error', naming a request never sent",
-)
 def test_a_failed_setup_error_log_post_is_reported_as_that_post(capture, broker, tmp_path):
     rec = capture(WORKER)
     _spawn_ok_with_secret(broker, 34, tmp_path)
@@ -237,10 +245,13 @@ def test_a_failed_setup_error_log_post_is_reported_as_that_post(capture, broker,
         == f"failed to start job 7300034: [Errno 2] No such file or directory: '{missing}'"
     )
     assert len(broker.posts("/jobs/7300034/log")) == 1
-    assert len(errors) == 2 and "broker unreachable" in errors[1]
-    # The defect: /complete was never attempted, yet the line blames it.
-    assert broker.posts("/jobs/7300034/complete") == []
-    assert not errors[1].startswith("complete POST error"), errors[1]
+    # The defect: the line blamed /complete, a request this failure used to
+    # skip. It names the /log POST that failed; the verdict is still sent (#307;
+    # test_a_failed_setup_error_log_post_still_settles_the_job pins that).
+    assert errors[1:] == ["job 7300034: setup-error log POST failed: broker unreachable"]
+    assert [json.loads(b) for b in broker.posts("/jobs/7300034/complete")] == [
+        {"exit_code": 127, "final_state": "failed"}
+    ]
 
 
 def test_a_failed_setup_error_log_post_still_settles_the_job(capture, broker, tmp_path):
