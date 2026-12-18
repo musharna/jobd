@@ -438,11 +438,6 @@ def test_a_sweep_knob_that_boot_accepts_does_not_fail_the_sweep(
     client.app.state.sweep_once()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=OverflowError,
-    reason="JOBD_WORKER_DRAIN_GRACE_S=inf (or > threading.TIMEOUT_MAX, ~9.2e9) passes the start-up check, then Thread.join on a live job thread overflows at shutdown",
-)
 @pytest.mark.parametrize("value", ["inf", "1e10"])
 def test_drain_grace_that_start_up_accepts_does_not_fail_the_drain(monkeypatch, value):
     # A drain joins job threads that are still running: that is its job. Before

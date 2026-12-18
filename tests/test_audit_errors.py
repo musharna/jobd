@@ -249,13 +249,6 @@ def test_broker_refuses_to_boot_on_a_non_finite_float_knob_naming_it(
     assert repr(bad) in str(refused.value)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "JOBD_WORKER_DRAIN_GRACE_S=nan passes the worker's start-up check and "
-        "_drain_grace_s (job_worker.py:284) silently reads it as the 60 s default"
-    ),
-)
 def test_worker_startup_refuses_a_nan_drain_grace_naming_it(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))  # no ~/.config/jobd/worker.yaml
     monkeypatch.delenv("JOBD_WORKER_CONFIG", raising=False)

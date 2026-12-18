@@ -741,11 +741,6 @@ SIGNAL_REPLIES = (
 )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="_watch_adopted_job's signal poll calls r.json().get() unguarded, so one 200 "
-    "reply that is not a JSON object ends the watch and reports the live job failed",
-)
 @FUZZ
 @given(reply=SIGNAL_REPLIES)
 @example(reply=(httpx.Response(200, text="<html>bad gateway</html>"), None))

@@ -53,7 +53,8 @@ JOB_ID = 4711
 # contract, so they are not rebuilt from the code under test.
 START_MSG = "starting job %s: %s"
 SPAWN_FAILED_MSG = "failed to start job %s: %s"
-POST_FAILED_MSG = "complete POST error: %s"
+POST_FAILED_MSG = "job %s: setup-error log POST failed: %s"
+RETRY_MSG = "complete POST error for job %s (attempt %s): %s"
 
 # Both POSTs name timeout=10.0, which httpx spreads over its four phases. The
 # client below has another default, so a POST that dropped the argument would
@@ -151,11 +152,13 @@ def _started(cmd: list[str]) -> tuple:
 class Broker:
     """An `httpx.Client` on a transport that records every request whole:
     (method, path, body, content-type, timeout). `fail_on` maps a path to the
-    exception its POST raises, as a broker that cannot be reached would."""
+    exception its POST raises, as a broker that cannot be reached would;
+    `fail_once` raises it for the path's first POST only, as a blip would."""
 
     def __init__(self) -> None:
         self.requests: list[tuple] = []
         self.fail_on: dict[str, Exception] = {}
+        self.fail_once: dict[str, Exception] = {}
         self.client = httpx.Client(
             base_url="http://broker.test",
             transport=httpx.MockTransport(self._answer),
@@ -174,6 +177,8 @@ class Broker:
         )
         if request.url.path in self.fail_on:
             raise self.fail_on[request.url.path]
+        if request.url.path in self.fail_once:
+            raise self.fail_once.pop(request.url.path)
         return httpx.Response(200, json={})
 
 
@@ -343,7 +348,10 @@ def test_a_workload_that_cannot_start_settles_the_job_as_127_failed(
 # --- the failure path: the broker cannot be told ---------------------------
 
 
-def test_a_log_post_that_fails_is_logged_and_no_complete_is_sent(broker, records, tmp_path):
+def test_a_log_post_that_fails_is_logged_and_the_complete_is_still_sent(broker, records, tmp_path):
+    # The log line is best effort; the terminal report is not. It used to share
+    # one try with the log POST, so this failure skipped it and the job sat
+    # `assigned` until the broker's reconcile requeued or orphaned it.
     _start_a_workload(broker, tmp_path)
     records.clear()
     cmd, cwd, env, text = _missing_executable(tmp_path)
@@ -351,28 +359,38 @@ def test_a_log_post_that_fails_is_logged_and_no_complete_is_sent(broker, records
 
     assert jw._spawn_workload(broker.client, JOB_ID, cmd, cwd, env) is None
 
-    assert broker.requests == [_log_post(text)]
-    assert _whole(records) == [
-        _started(cmd),
-        (LOGGER, logging.ERROR, SPAWN_FAILED_MSG, (JOB_ID, (FileNotFoundError, text))),
-        (LOGGER, logging.ERROR, POST_FAILED_MSG, ((httpx.ConnectError, "broker unreachable"),)),
-    ]
-    assert records[2].getMessage() == "complete POST error: broker unreachable"
-
-
-def test_a_complete_post_that_fails_is_logged_not_raised(broker, records, tmp_path):
-    _start_a_workload(broker, tmp_path)
-    records.clear()
-    cmd, cwd, env, text = _missing_executable(tmp_path)
-    broker.fail_on[f"/jobs/{JOB_ID}/complete"] = httpx.ReadTimeout("no answer")
-
-    assert jw._spawn_workload(broker.client, JOB_ID, cmd, cwd, env) is None
-
     assert broker.requests == [_log_post(text), _complete_post()]
     assert _whole(records) == [
         _started(cmd),
         (LOGGER, logging.ERROR, SPAWN_FAILED_MSG, (JOB_ID, (FileNotFoundError, text))),
-        (LOGGER, logging.ERROR, POST_FAILED_MSG, ((httpx.ReadTimeout, "no answer"),)),
+        (
+            LOGGER,
+            logging.ERROR,
+            POST_FAILED_MSG,
+            (JOB_ID, (httpx.ConnectError, "broker unreachable")),
+        ),
+    ]
+    assert (
+        records[2].getMessage() == f"job {JOB_ID}: setup-error log POST failed: broker unreachable"
+    )
+
+
+def test_a_complete_post_that_fails_is_retried_until_it_lands(
+    broker, records, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(jw, "_COMPLETE_RETRY_BACKOFF_S", (0, 0, 0, 0))
+    _start_a_workload(broker, tmp_path)
+    records.clear()
+    cmd, cwd, env, text = _missing_executable(tmp_path)
+    broker.fail_once[f"/jobs/{JOB_ID}/complete"] = httpx.ReadTimeout("no answer")
+
+    assert jw._spawn_workload(broker.client, JOB_ID, cmd, cwd, env) is None
+
+    assert broker.requests == [_log_post(text), _complete_post(), _complete_post()]
+    assert _whole(records) == [
+        _started(cmd),
+        (LOGGER, logging.ERROR, SPAWN_FAILED_MSG, (JOB_ID, (FileNotFoundError, text))),
+        (LOGGER, logging.WARNING, RETRY_MSG, (JOB_ID, 1, (httpx.ReadTimeout, "no answer"))),
     ]
 
 
