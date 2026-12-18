@@ -366,34 +366,30 @@ _LIST_READ_ROUNDS = 3
 
 def _read_states(
     client: JobdClient, states: list[str], project: str | None, limit: int
-) -> tuple[dict[Any, dict], dict[str, int], int, dict[str, int | None]]:
-    """One round of bounded reads, one per state -> (rows by id, counts,
-    matched, floor).
+) -> tuple[dict[Any, dict], dict[str, int], int]:
+    """One round of bounded reads, one per state -> (rows by id, counts, matched).
 
     A job read under two states is one row, the later read's, and `matched`
-    (how many distinct jobs the filter covers) counts it once. `floor[s]` says
-    which jobs in `s` the page had to hold: None when the page held every job
-    in `s`, else its oldest id, since a cut page is the newest ids in its
-    state. A state whose cut page came back empty has no entry.
+    (how many distinct jobs the filter covers) counts it once.
     """
     rows: dict[Any, dict] = {}
     counts: dict[str, int] = {}
-    floor: dict[str, int | None] = {}
     fetched = 0
     for s in states:
         page, total = client.list_jobs_with_total(state=s, project=project, limit=limit)
         fetched += len(page)
-        if (total or 0) <= len(page):
-            floor[s] = None
-        elif page:
-            floor[s] = min(r.get("id") or 0 for r in page)
         for r in page:
             rows[r.get("id")] = r
         # Record zeroes too (audit 2026-07-24): omitting them left an agent
         # unable to tell "nothing is queued" from "queued was never asked
         # about" — and `counts` is the field agents reason over.
         counts[s] = total or 0
-    return rows, counts, sum(counts.values()) - (fetched - len(rows)), floor
+    return rows, counts, sum(counts.values()) - (fetched - len(rows))
+
+
+def _newest_first(row: dict) -> int:
+    # Job ids grow with submission; a row the broker sent without one is oldest.
+    return -(row.get("id") or 0)
 
 
 def _round_signature(rows: dict[Any, dict], counts: dict[str, int]) -> tuple:
@@ -553,41 +549,39 @@ def jobd_list(client: JobdClient, args: dict) -> dict:
     # the rows stay capped.
     project = args.get("project")
     if states:
-        rows_by_id, counts, matched, floor = _read_states(client, states, project, limit)
+        rows_by_id, counts, matched = _read_states(client, states, project, limit)
+        carried: dict[Any, dict] = {}
         # One read is one snapshot; several are not. A job that moves between
         # two requested states between their reads is on both pages when it
         # moves the way the reads go, and on NEITHER page when it moves against
         # them (review of #300: states listed in reverse, or a retry sending a
         # running job back to queued). So the round is read again until two
-        # rounds in a row agree. If the broker never holds still that long,
-        # the last two rounds are joined, later read winning: a job that moved
-        # once is then on at least one of them.
+        # rounds in a row agree, and the reply is that round. If the broker
+        # never holds still that long, the reply is the last round plus the
+        # rows only the round before saw (`carried`): a job that moved once is
+        # on at least one of the two.
         if len(states) > 1:
             for _ in range(_LIST_READ_ROUNDS - 1):
                 prev, prev_sig = rows_by_id, _round_signature(rows_by_id, counts)
-                rows_by_id, counts, matched, floor = _read_states(client, states, project, limit)
+                rows_by_id, counts, matched = _read_states(client, states, project, limit)
                 if _round_signature(rows_by_id, counts) == prev_sig:
                     break
-            # A row only the round before saw (none once two rounds agree) is
-            # counted under the state it is listed in when the last read of
-            # that state had to hold it and did not: so it had left, and that
-            # total does not count it. The last round's totals alone said
-            # queued=0 beside a row listed as queued (review of #300, round 2).
-            # A cut page holds the newest ids in its state, so a row newer than
-            # its oldest is one it had to hold (round 3). An older one may sit
-            # past the page, already counted; it is never shown, since the
-            # page's own rows outrank it, so nothing is added.
-            for i, r in prev.items():
-                s = r.get("state")
-                if i in rows_by_id or s not in floor:
-                    continue
-                oldest = floor[s]
-                if oldest is None or (i or 0) > oldest:
-                    counts[s] += 1
-                    matched += 1
-            rows_by_id = {**prev, **rows_by_id}
-        rows = sorted(rows_by_id.values(), key=lambda j: j.get("id") or 0, reverse=True)
-        matched = max(matched, len(rows))
+            carried = {i: r for i, r in prev.items() if i not in rows_by_id}
+        by_age = sorted([*rows_by_id.values(), *carried.values()], key=_newest_first)
+        rows = by_age[:limit]
+        # `counts` is the last round's totals, and `matched` the jobs they
+        # cover. A carried row that is SHOWN is not among them, and is added:
+        # the last read of its state `s` returned the newest jobs in `s`, all of
+        # them in the reply's candidates, so had it still been in `s` it was
+        # either on that page (so not carried) or outranked by a full page of
+        # newer jobs (so not shown). A carried row that is not shown adds
+        # nothing to either. So every shown row is counted, and `truncated`
+        # (matched - shown) and `counts` describe the same jobs; reviews of
+        # #300, rounds 2-4, each found one of the two out of step with the other.
+        for r in rows:
+            if r.get("id") in carried:
+                counts[r["state"]] += 1
+                matched += 1
     else:
         # Explicit [] = all states: one bounded request for the rows, then one
         # limit=1 request per state for its X-Total-Count. Tallying the returned
