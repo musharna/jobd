@@ -43,7 +43,12 @@ def authed_app(
 
 
 def test_readyz_never_publishes_the_exception_text(
-    tmp_path, sample_projects_yaml, sample_profiles_yaml, sample_classifier_yaml, monkeypatch
+    tmp_path,
+    sample_projects_yaml,
+    sample_profiles_yaml,
+    sample_classifier_yaml,
+    monkeypatch,
+    caplog,
 ):
     """Audit 2026-07-25 S-1. /readyz is the one endpoint exempt from BOTH walls
     that does real work, so its body is readable by anyone who can reach the
@@ -70,15 +75,29 @@ def test_readyz_never_publishes_the_exception_text(
         'FATAL: password authentication failed for user "jobd_prod"'
     )
 
-    def _boom(_sql):
-        raise RuntimeError(secretish)
+    raised: list[RuntimeError] = []
 
-    # Drive the failure branch by making the probe's own `SELECT 1` raise —
+    def _boom(*_columns, **_kw):
+        # Any call shape: `select(*cols)` passes one argument per mapped column.
+        # A narrower signature raises TypeError here instead of the secret, and
+        # the leak assertions below then pass without the secret ever in play.
+        raised.append(RuntimeError(secretish))
+        raise raised[-1]
+
+    # Drive the failure branch by making the probe's own query raise —
     # cheaper and more deterministic than standing up an unreachable database.
-    monkeypatch.setattr(probes_mod, "text", _boom)
+    monkeypatch.setattr(probes_mod, "select", _boom)
 
-    with TestClient(app) as client:
+    with TestClient(app) as client, caplog.at_level("WARNING", logger="jobd"):
         r = client.get("/readyz")
+
+    # The secret WAS the exception the probe handled: it was raised, and it reached
+    # the broker log (where a diagnosis belongs). Without this, the assertions below
+    # cannot tell a probe that hides the secret from one that never saw it.
+    assert len(raised) == 1
+    assert any(rec.name == "jobd" and secretish in rec.getMessage() for rec in caplog.records), (
+        caplog.text
+    )
 
     assert r.status_code == 503, r.text
     body = r.json()
