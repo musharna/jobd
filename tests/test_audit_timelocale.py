@@ -397,11 +397,6 @@ def test_api_timestamps_round_trip_through_sqlite_as_utc(client, app, local_zone
     assert body["started_at"] is None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="GET /jobs/{id}/output serves pruned_at as a naive isoformat with no "
-    "UTC offset, unlike every other API timestamp (routes/jobs.py:819)",
-)
 def test_output_pruned_at_carries_a_utc_offset(client, app, monkeypatch, local_zone):
     from jobd.broker.sweeper import prune_old_logs
 

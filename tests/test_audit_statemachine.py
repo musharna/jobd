@@ -325,11 +325,6 @@ def test_cancel_on_a_settled_terminal_is_a_noop(client_logs, final):
     assert client.post(f"/jobs/{live}/cancel").json()["signal"] == "cancel"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="a repeated cancel on a running job re-arms the pending signal and emits a "
-    "second job_cancelled event (routes/jobs.py:534)",
-)
 def test_a_repeated_cancel_on_a_running_job_emits_one_event(client_logs):
     client, logs = client_logs
     jid = _submit(client)
@@ -462,11 +457,6 @@ def test_a_failed_parent_cancels_its_default_descendants_transitively(client_log
     assert _next(client)["id"] == anyx
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="a transitive cascade's job_cancelled event names the root as parent_job/"
-    "parent_state, not the grandchild's real parent (broker/state.py:404, routes/jobs.py:493)",
-)
 def test_a_cascade_event_names_the_parent_the_child_actually_depends_on(client_logs):
     client, logs = client_logs
     a = _submit(client)
