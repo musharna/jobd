@@ -112,7 +112,11 @@ def test_submit_refuses_any_text_that_is_not_utf8_before_sending(monkeypatch, ar
     r = CliRunner().invoke(cli_mod.app, ["submit", "-p", "p", "--no-eta", *args])
     assert r.exception is None or isinstance(r.exception, SystemExit), repr(r.exception)
     assert r.exit_code == 2
-    assert f"{bad!r} is not UTF-8 text" in r.stderr, r.stderr
+    # The whole message: the text need not name a file (a --sweep value, a
+    # command line), so it says what is wrong and no more (review of #384).
+    assert r.stderr == (
+        f"{bad!r} is not UTF-8 text, which the broker's API cannot carry; nothing was submitted\n"
+    )
     assert len(broker.requests) == 1, "nothing is sent"
 
 
@@ -146,11 +150,14 @@ _STDIN_DRIVER = textwrap.dedent(
 
 
 @pytest.mark.parametrize(
-    "decoding",
-    ["utf-8:surrogateescape", "utf-8:strict"],
+    ("decoding", "refusal"),
+    [
+        ("utf-8:surrogateescape", "'echo \\udcff' is not UTF-8 text"),
+        ("utf-8:strict", "--stdin: the input is not UTF-8 text"),
+    ],
     ids=["surrogates-reach-the-body", "the-read-itself-fails"],
 )
-def test_a_stdin_batch_with_a_line_that_is_not_utf8_sends_nothing(tmp_path, decoding):
+def test_a_stdin_batch_with_a_line_that_is_not_utf8_sends_nothing(tmp_path, decoding, refusal):
     driver = tmp_path / "driver.py"
     driver.write_text(_STDIN_DRIVER)
     env = {**os.environ, "PYTHONIOENCODING": decoding}
@@ -178,4 +185,6 @@ def test_a_stdin_batch_with_a_line_that_is_not_utf8_sends_nothing(tmp_path, deco
     done, sent = submit(b"echo a\necho \xff\n")
     assert b"Traceback" not in done.stderr, done.stderr.decode(errors="replace")
     assert (done.returncode, sent, done.stdout) == (2, [], b"")
-    assert b"is not UTF-8 text" in done.stderr, done.stderr
+    assert done.stderr.decode() == (
+        f"{refusal}, which the broker's API cannot carry; nothing was submitted\n"
+    )

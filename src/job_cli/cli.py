@@ -167,14 +167,16 @@ def _refuse_non_utf8(body: dict) -> None:
 
     Python hands argv and getcwd() bytes that are not UTF-8 over as lone
     surrogates (os.fsdecode), and the JSON encoder of the request raised
-    UnicodeEncodeError on one as a raw traceback. The API carries text only,
-    so a file name that is not UTF-8 cannot name a job's command or cwd.
+    UnicodeEncodeError on one as a raw traceback. The API carries text only.
+    The text may be a path, an option, a --sweep value or a --stdin line, so
+    the message names the text and not where it came from: a hint to rename a
+    file misdirected the reader of a refused --sweep value (review of #384).
     """
     bad = _non_utf8_text(body)
     if bad is not None:
         typer.secho(
             f"{bad!r} is not UTF-8 text, which the broker's API cannot carry; "
-            "rename the file or directory it names",
+            "nothing was submitted",
             fg="red",
             err=True,
         )
