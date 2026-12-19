@@ -423,11 +423,6 @@ def test_time_remaining_never_negative(monkeypatch, sigterm_restored):
     assert jobd_client.time_remaining() == 0.0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="GET /jobs/{id}/output writes pruned_at with a bare naive isoformat() "
-    "(no offset) while every other broker timestamp carries +00:00",
-)
 def test_output_pruned_at_carries_a_utc_offset(client, app, monkeypatch):
     monkeypatch.setenv("JOBD_LOG_RETENTION_DAYS", "1")
     jid = _submit(client)["id"]
