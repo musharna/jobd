@@ -172,15 +172,6 @@ def test_sweep_member_count_is_the_product_and_one_past_the_cap_is_refused(clien
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    sys.version_info >= (3, 12),
-    strict=True,
-    raises=RecursionError,
-    reason=(
-        "POST /events stores a payload nested ~1000+ deep (Python >= 3.12 parses it), then "
-        "every GET /events that reaches the row raises RecursionError in FastAPI's encoder: a 500"
-    ),
-)
 def test_a_deeply_nested_event_payload_cannot_break_later_event_reads(client):
     # Positive control: an ordinary hook event is stored and read back.
     ok = client.post("/events", json={"source": "hook", "event": "control", "payload": {"a": 1}})

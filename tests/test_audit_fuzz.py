@@ -258,11 +258,6 @@ def test_read_events_returns_the_newest_matching_rows_and_skips_malformed_lines(
     assert got == wanted[-limit:]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="POST /events stores a payload nested ~1000 deep that the strict reader "
-    "cannot decode (RecursionError), and every later GET /events answers 500",
-)
 def test_an_event_the_broker_accepted_never_makes_reading_events_a_server_error(tmp_path):
     client, _ = _broker(tmp_path)
     shallow = {"source": "hook", "event": "shallow", "payload": {"a": [[[1]]]}}
