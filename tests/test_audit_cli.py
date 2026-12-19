@@ -393,11 +393,6 @@ def test_graph_draws_scheduling_timeout_as_a_failure(monkeypatch):
     assert colors["2"] in {"red", "magenta"}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="`job fleet status` against a broker whose /health has no version exits 2 as a "
-    "usage error telling the user to 'pass --version', an option fleet status does not have",
-)
 def test_fleet_status_advice_names_only_options_fleet_status_accepts(monkeypatch):
     worker = {
         "host": "h1",
@@ -445,11 +440,6 @@ def fake_ssh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return bindir / "argv"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="`job fleet add` prints 'bootstrap on <target> failed (ssh exit N)' on stdout, "
-    "not stderr, so `job fleet add h > log` hides the failure",
-)
 def test_fleet_add_reports_an_ssh_failure_on_stderr(monkeypatch, fake_ssh):
     routes = {("GET", "/health"): [ok({"version": "0.5.70"}), ok({"version": "0.5.70"})]}
     use(monkeypatch, Broker(routes=routes))
