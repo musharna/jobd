@@ -522,6 +522,30 @@ def test_jobd_list_array_id_lists_only_that_arrays_members(rig):
     assert out["jobs"] == []
 
 
+def test_jobd_list_array_id_reads_past_one_broker_page(rig, monkeypatch):
+    # An array fit one broker page only while JobSubmit's 1000-member cap and
+    # the broker's page cap stayed equal; a page smaller than the array stands
+    # in for either moving. The listing must page on, or refuse, never come
+    # back short with counts that look whole (review of #390).
+    from jobd.mcp import tools
+
+    _, _, dispatch = rig
+    sub = {"command": "echo {i}", "project": "project-a", "cwd": "/tmp"}
+    arr = dispatch("jobd_submit", {**sub, "extra": {"count": 5}})
+    members = sorted(arr["job_ids"], reverse=True)
+    # Positive control: at the real page size the whole array is listed.
+    whole = dispatch("jobd_list", {"array_id": arr["array_id"]})
+    assert [j["job_id"] for j in whole["jobs"]] == members
+    monkeypatch.setattr(tools, "_WINDOW_PAGE", 2)
+    out = dispatch("jobd_list", {"array_id": arr["array_id"]})
+    assert [j["job_id"] for j in out["jobs"]] == members
+    assert out["counts"] == {"queued": 5, "assigned": 0, "running": 0}
+    # Past the page bound it refuses rather than answering with part of it.
+    monkeypatch.setattr(tools, "_WINDOW_MAX_PAGES", 2)
+    with pytest.raises(ArgumentError, match="array scan passed 4 jobs"):
+        dispatch("jobd_list", {"array_id": arr["array_id"]})
+
+
 # --- the `job` CLI ----------------------------------------------------------
 
 

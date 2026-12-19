@@ -520,12 +520,16 @@ def _list_array(
 ) -> dict:
     """jobd_list restricted to one job array's members.
 
-    An array has at most 1000 members (JobSubmit's count and sweep caps), which
-    is the broker's page cap, so ONE read holds all of it: one snapshot, so
-    `counts` and the rows describe the same jobs without the re-read rounds the
-    per-state path needs. State and any finished_at window are filtered here,
-    with the same defaults as the other paths, and rows come back newest first
-    like every other listing (the broker orders an array by index).
+    The array is read whole, page by page. Its membership is fixed at submit
+    and the broker orders it by index, so each member is on exactly one page
+    and `counts`, tallied from those rows, never needs the re-read rounds the
+    per-state path takes. It pages rather than trusting one page to hold an
+    array: that held only while JobSubmit's 1000-member cap equalled the
+    broker's page cap, and a short read gave counts that looked whole (review
+    of #390). Past _WINDOW_MAX_PAGES it refuses, as the window scan does.
+    State and any finished_at window are filtered here, with the same defaults
+    as the other paths, and rows come back newest first like every other
+    listing.
     """
     windowed = after is not None or before is not None
     if states:
@@ -536,18 +540,32 @@ def _list_array(
         wanted = list(_LIST_DEFAULT_STATES)
     else:
         wanted = [s.value for s in JobState]
-    page, _ = client.list_jobs_with_total(project=project, limit=_WINDOW_PAGE, array_id=array_id)
     rows: list[dict] = []
-    for r in page:
-        if r.get("state") not in wanted:
-            continue
-        if windowed:
-            fin = _finished(r)
-            if fin is None or (after is not None and fin < after):
+    seen: set[Any] = set()
+    offset = 0
+    for _ in range(_WINDOW_MAX_PAGES):
+        page, total = client.list_jobs_with_total(
+            project=project, limit=_WINDOW_PAGE, offset=offset, array_id=array_id
+        )
+        for r in page:
+            if r.get("id") in seen or r.get("state") not in wanted:
                 continue
-            if before is not None and fin >= before:
-                continue
-        rows.append(r)
+            seen.add(r.get("id"))
+            if windowed:
+                fin = _finished(r)
+                if fin is None or (after is not None and fin < after):
+                    continue
+                if before is not None and fin >= before:
+                    continue
+            rows.append(r)
+        offset += _WINDOW_PAGE
+        if not page or offset >= total:
+            break
+    else:
+        raise ArgumentError(
+            f"the array scan passed {_WINDOW_MAX_PAGES * _WINDOW_PAGE} jobs",
+            "The CLI's `job list --array A<id>` reads a whole array of any size.",
+        )
     counts = {s: 0 for s in wanted}
     for r in rows:
         counts[r["state"]] += 1
