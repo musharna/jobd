@@ -31,7 +31,7 @@ from jobd.broker.state import (
     _reconcile_worker_in_flight,
 )
 from jobd.db import Job, Worker
-from jobd.matcher import WorkerSnapshot
+from jobd.matcher import WorkerSnapshot, cwd_under_mount_roots
 from jobd.models import (
     JobInfo,
     JobState,
@@ -388,7 +388,7 @@ def build_router(deps: BrokerDeps) -> APIRouter:
                 # workers that don't advertise roots get the old behavior (all
                 # jobs eligible).
                 if mount_roots:
-                    queued = [j for j in queued if any(j.cwd.startswith(r) for r in mount_roots)]
+                    queued = [j for j in queued if cwd_under_mount_roots(j.cwd, mount_roots)]
                 # Drop jobs this host already refused for a missing cwd (B): the
                 # per-job exclusion set guarantees a refused job re-routes to a
                 # host that has the path and never hot-loops back here.

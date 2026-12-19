@@ -792,11 +792,6 @@ def _heartbeat(c: TestClient, host: str, roots: list[str]) -> None:
     assert r.status_code == 200, r.text
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="matcher._covers and /next-job test mount_roots with a bare startswith, so "
-    "root /data 'covers' cwd /database/x; the submit-time hard deny never fires",
-)
 def test_a_mount_root_covers_only_paths_under_it(broker):
     """The worker builds its roots with a path-boundary rule
     (`home.startswith(r.rstrip('/') + '/')` in _detect_mount_roots). The

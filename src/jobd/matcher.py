@@ -5,8 +5,10 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from decimal import Decimal
 from typing import Protocol, TypeVar
 
+from jobd.config import _path_is_within
 from jobd.models import JobRequires
 
 SAFETY_MARGIN_VRAM_GB = 1.0
@@ -37,6 +39,20 @@ class WorkerSnapshot:
     mount_roots: list[str] = field(default_factory=list)
 
 
+def _headroom_gb(free_gb: float, margin_gb: float) -> float:
+    """`free_gb - margin_gb`, subtracted on the decimal readings of the two.
+
+    Workers report free memory as decimal GB (rounded to 2 dp) and jobs ask in
+    decimal GB, so the floor's boundary is a decimal one. In binary floats
+    4.35 - 1.0 is 3.3499999999999996, below the double nearest 3.35, so a
+    3.35 GB request was refused on 4.35 GB free while 3.5 on 4.5 fitted.
+    `repr` gives each float's shortest decimal reading; their exact difference,
+    rounded back to a float, is the double a request of that size reads as.
+    NaN and infinities pass through as the float subtraction would give them.
+    """
+    return float(Decimal(repr(free_gb)) - Decimal(repr(margin_gb)))
+
+
 def _effective_vram_gb(w: WorkerSnapshot) -> float:
     """VRAM a new job can use on `w`. free_vram_gb is NVML's device-wide free,
     so a foreign process's VRAM is already out of it; unregistered_vram_gb is
@@ -44,7 +60,12 @@ def _effective_vram_gb(w: WorkerSnapshot) -> float:
     closed a card to all GPU work whenever a resident model held more than
     about half of it. A card the foreign process has filled still drops out:
     its free VRAM is ~0, below GPU_IMPLICIT_FLOOR_GB."""
-    return w.free_vram_gb - SAFETY_MARGIN_VRAM_GB
+    return _headroom_gb(w.free_vram_gb, SAFETY_MARGIN_VRAM_GB)
+
+
+def _effective_ram_gb(w: WorkerSnapshot) -> float:
+    """RAM a new job can use on `w`: free RAM minus the safety margin."""
+    return _headroom_gb(w.free_ram_gb, SAFETY_MARGIN_RAM_GB)
 
 
 class QueuedJob(Protocol):
@@ -177,7 +198,7 @@ def fits_on_worker(job: QueuedJob, w: WorkerSnapshot) -> bool:
         effective_vram = _effective_vram_gb(w)
         if effective_request > effective_vram:
             return False
-    if job.ram_gb > w.free_ram_gb - SAFETY_MARGIN_RAM_GB:
+    if job.ram_gb > _effective_ram_gb(w):
         return False
     if job.cpus > w.idle_cpus + OVERSUBSCRIBE_CPU_ALLOWANCE:  # noqa: SIM103 — parallel guard-clause check
         return False
@@ -235,7 +256,7 @@ def _first_failing_predicate(j: QueuedJob, w: WorkerSnapshot) -> str | None:
         effective_vram = _effective_vram_gb(w)
         if effective_request > effective_vram:
             return "vram"
-    if j.ram_gb > w.free_ram_gb - SAFETY_MARGIN_RAM_GB:
+    if j.ram_gb > _effective_ram_gb(w):
         return "ram"
     if j.cpus > w.idle_cpus + OVERSUBSCRIBE_CPU_ALLOWANCE:
         return "cpus"
@@ -357,13 +378,26 @@ def submit_preflight(
     return f"unsatisfiable: no known worker for {scope} matches requires"
 
 
+def cwd_under_mount_roots(cwd: str, mount_roots: Sequence[str]) -> bool:
+    """True iff `cwd` is one of `mount_roots` or lies below one, compared by
+    path component (`config._path_is_within`), not as text.
+
+    The ONE reading of a worker's advertised roots, for submit routing
+    (`_covers`), /next-job's offer filter, and the admission and
+    preempt-blockers views of who /next-job would offer a job to. As text,
+    root /data "covered" /data2/run and /database/x: submit queued a cwd no
+    worker has, and /next-job handed it to a worker that then refused it.
+    """
+    return any(_path_is_within(cwd, r) for r in mount_roots)
+
+
 def _covers(w: WorkerSnapshot, cwd: str) -> bool:
-    """True iff the worker advertises a mount_root that prefixes cwd.
+    """True iff the worker advertises a mount_root that cwd is under.
 
     Empty mount_roots = the worker doesn't advertise (old worker) = unknown;
     treated as 'can't assert', never as 'can't cover'.
     """
-    return bool(w.mount_roots) and any(cwd.startswith(r) for r in w.mount_roots)
+    return bool(w.mount_roots) and cwd_under_mount_roots(cwd, w.mount_roots)
 
 
 def cwd_routability(

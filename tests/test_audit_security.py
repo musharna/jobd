@@ -195,20 +195,8 @@ def _snap(host: str, roots: list[str]) -> WorkerSnapshot:
 @pytest.mark.parametrize(
     "cwd",
     [
-        pytest.param(
-            "/mnt/cdrom/x",
-            marks=_xfail_known(
-                "matcher._covers uses cwd.startswith(root), so root /mnt/c "
-                "'covers' /mnt/cdrom/x and cwd_routability passes an unroutable cwd"
-            ),
-        ),
-        pytest.param(
-            "/mnt/c/../../opt/x",
-            marks=_xfail_known(
-                "matcher._covers does not collapse '..', so /mnt/c/../../opt/x "
-                "(which is /opt/x) is 'covered' by root /mnt/c"
-            ),
-        ),
+        pytest.param("/mnt/cdrom/x"),
+        pytest.param("/mnt/c/../../opt/x"),
     ],
 )
 def test_cwd_routability_compares_mount_roots_by_path_component(cwd):
@@ -254,10 +242,6 @@ def test_submit_refuses_unpinned_mnt_c_cwd_however_it_is_spelled(client):
     assert "Windows mount" in alias.json()["detail"]
 
 
-@_xfail_known(
-    "/submit's mount-root check (matcher._covers) is a string prefix: root /data "
-    "admits cwd /database/x, which no worker advertises, so it queues instead of a 400"
-)
 def test_submit_mount_root_check_is_by_path_component_end_to_end(client):
     assert _heartbeat(client, "lap", ["/data"]).status_code == 200
     # Positive controls: under the root queues; outside it is a hard 400.

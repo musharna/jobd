@@ -47,7 +47,7 @@ from jobd.broker.state import (
     _same_claim,
 )
 from jobd.db import Job, Worker
-from jobd.matcher import eligible_workers
+from jobd.matcher import cwd_under_mount_roots, eligible_workers
 from jobd.models import AdmissionRefusal, JobRequires, JobState
 
 log = logging.getLogger("jobd")
@@ -184,7 +184,7 @@ def refuse_admission(
                 w
                 for w in eligible_workers(req, job.host_pin, snapshots, vram_gb=job.vram_gb)
                 if w.host not in excluded
-                and (not w.mount_roots or any(job.cwd.startswith(r) for r in w.mount_roots))
+                and (not w.mount_roots or cwd_under_mount_roots(job.cwd, w.mount_roots))
             ]
 
             # cwd_refused is emitted AFTER the commit in each branch below,
