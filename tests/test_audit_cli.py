@@ -234,11 +234,6 @@ def test_ping_rejects_an_unusable_timeout_instead_of_blaming_the_broker(health_s
 
 
 @pytest.mark.timeout(30)
-@pytest.mark.xfail(
-    strict=True,
-    reason="`job status A<id> --watch` for an array the broker does not have polls "
-    "forever; without --watch the same call exits 1 'no such array'",
-)
 def test_status_watch_on_unknown_array_exits_1_like_without_watch(monkeypatch):
     # Positive control 1: without --watch, an unknown array is exit 1 on stderr.
     use(monkeypatch, Broker(routes={("GET", "/jobs"): ok([])}))

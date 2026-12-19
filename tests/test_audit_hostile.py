@@ -567,11 +567,6 @@ def test_cli_sweep_parser_refuses_malformed_axes(monkeypatch):
         assert f"invalid --sweep {spec!r}; expected KEY=v1,v2,v3" in stderr
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="`job submit` with an argument or cwd that is not UTF-8 (a lone "
-    "surrogate after os.fsdecode) dies with a raw UnicodeEncodeError traceback",
-)
 def test_cli_submit_with_a_non_utf8_argument_fails_cleanly(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     reply = {"id": 1, "state": "queued", "project": "p", "cmd": ["cat"], "warning": None}

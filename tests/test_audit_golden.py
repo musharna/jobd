@@ -718,13 +718,6 @@ def test_submit_stdin_summary_lists_or_ranges_the_ids(monkeypatch):
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=BrokerRefusal,
-    reason="job submit --stdin never reports a mid-batch refusal: JobdClient.post raises "
-    "BrokerRefusal on any 4xx, so cli.py:349's status check is dead and the summary, the "
-    "failing line and the unsent count are never printed",
-)
 def test_submit_stdin_reports_a_mid_batch_refusal(monkeypatch):
     # The scripted broker answers through a REAL JobdClient, as the broker does.
     # tests/test_cli_stdin_follow.py's fake client returns a 400 Response

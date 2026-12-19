@@ -9,7 +9,7 @@ import re
 import socket
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -142,6 +142,43 @@ def _report_stdin_batch(ids: list[int], total: int, *, stopped: bool) -> None:
             fg="red",
             err=True,
         )
+
+
+def _non_utf8_text(value: object) -> str | None:
+    """The first string in a request body that UTF-8 cannot encode, or None."""
+    if isinstance(value, str):
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            return value
+        return None
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, list | tuple):
+        for item in value:
+            found = _non_utf8_text(item)
+            if found is not None:
+                return found
+    return None
+
+
+def _refuse_non_utf8(body: dict) -> None:
+    """Refuse a request the broker's JSON API cannot carry.
+
+    Python hands argv and getcwd() bytes that are not UTF-8 over as lone
+    surrogates (os.fsdecode), and the JSON encoder of the request raised
+    UnicodeEncodeError on one as a raw traceback. The API carries text only,
+    so a file name that is not UTF-8 cannot name a job's command or cwd.
+    """
+    bad = _non_utf8_text(body)
+    if bad is not None:
+        typer.secho(
+            f"{bad!r} is not UTF-8 text, which the broker's API cannot carry; "
+            "rename the file or directory it names",
+            fg="red",
+            err=True,
+        )
+        raise typer.Exit(2)
 
 
 @app.command()
@@ -348,6 +385,7 @@ def submit(
         body["retry_delay_s"] = retry_delay
     if vram_required is not None:
         body["vram_gb"] = vram_required
+    _refuse_non_utf8(body)
     if stdin_mode:
         # Line-per-job batch: distinct commands don't fit the array machinery
         # (arrays share ONE template with {key} substitution), so each line is
@@ -385,10 +423,17 @@ def submit(
                 b["cmd"] = ["bash", "-c", line]
                 try:
                     r = c.post("/submit", json=b)
-                except (BrokerRefusal, BrokerServerError, BrokerUnreachable):
-                    # JobdClient RAISES on a 4xx, a 5xx and no answer; it never
-                    # returns one. Account for the batch, then let main() print
-                    # the broker's reason with its usual exit status (1 or 2).
+                except BrokerRefusal as e:
+                    # JobdClient RAISES on a 4xx; it never returns one. The
+                    # broker answered, so its reason belongs on the failing
+                    # line, as for a 2xx with no id below, and the batch ends
+                    # here with refusal's exit status.
+                    typer.secho(f"submit failed for {line!r}: {e.detail}", fg="red", err=True)
+                    _report_stdin_batch(ids, len(lines), stopped=True)
+                    raise typer.Exit(1) from None
+                except (BrokerServerError, BrokerUnreachable):
+                    # A 5xx or no answer: account for the batch, then let main()
+                    # print the outage with its hint and exit status 2.
                     typer.secho(f"submit failed for {line!r}", fg="red", err=True)
                     _report_stdin_batch(ids, len(lines), stopped=True)
                     raise
@@ -791,6 +836,32 @@ def _wait_for_exit(job_id: int) -> int:
             st.resumed = True
 
 
+# The SSE spec ends a line at CRLF, CR or LF and nowhere else.
+_SSE_EOL = re.compile(rb"\r\n|\r|\n")
+
+
+def _sse_lines(s: httpx.Response) -> Iterator[str]:
+    """The lines of an SSE body, split where the spec splits them.
+
+    httpx's iter_lines is str.splitlines, which also breaks at U+2028/U+2029,
+    FF, VT, NEL and FS/GS/RS: the text after one of those in a log line came
+    back as a line with no `data:` field and was dropped. The split is on bytes,
+    so a chunk boundary inside a character cannot matter (no UTF-8 sequence
+    holds a CR or LF byte); a CR at the end of a chunk waits for the next one,
+    which may hold the LF of its CRLF.
+    """
+    pending = b""
+    for chunk in s.iter_bytes():
+        pending += chunk
+        held = b"\r" if pending.endswith(b"\r") else b""
+        *lines, rest = _SSE_EOL.split(pending[: len(pending) - len(held)])
+        pending = rest + held
+        for line in lines:
+            yield line.decode("utf-8", "replace")
+    if pending.endswith(b"\r"):
+        yield pending[:-1].decode("utf-8", "replace")
+
+
 def _wait_once(c: JobdClient, job_id: int, st: _WaitState) -> int | None:
     """One /wait connection: the CLI exit status once the outcome is known, or
     None if the stream dropped first. Raises BrokerUnreachable if the connection
@@ -818,7 +889,7 @@ def _wait_once(c: JobdClient, job_id: int, st: _WaitState) -> int | None:
         # with output that was printed.
         event = ev_id = None
         data: list[str] = []
-        for line in s.iter_lines():
+        for line in _sse_lines(s):
             if st.resumed and not st.heard:
                 # Said only once the new connection delivers: a broker that
                 # accepts and closes at once has not come back.
@@ -869,8 +940,10 @@ def _show_log(job_id: int, st: _WaitState, ev_id: str | None, data: list[str]) -
                 err=True,
             )
         return
-    for d in data:
-        typer.echo(d)
+    # An event's data lines join with LF, as the spec says, and are printed as
+    # they are: the newlines are the log's own. Echoing each line with its own
+    # newline added one at every event boundary.
+    typer.echo("\n".join(data), nl=False)
     st.shown = True
     if ev_id is not None:
         st.offset = int(ev_id)
@@ -1064,27 +1137,32 @@ def _render_array_status(jobs: list[dict], array_id: int) -> str:
 
 def _status_array(c, array_id: int, watch: bool, interval: float) -> None:
     def fetch() -> list[dict]:
-        return c.get("/jobs", params={"array_id": array_id}).json()
-
-    def exit_code(jobs: list[dict]) -> int:
-        # 1 if any member did not succeed (see exit_for), else 0.
-        return 1 if any(exit_for(j["state"], j.get("exit_code")) for j in jobs) else 0
-
-    if not watch:
-        jobs = fetch()
+        # An array with no members is one the broker does not have, with or
+        # without --watch: the watch loop used to redraw "0 members" forever.
+        jobs = c.get("/jobs", params={"array_id": array_id}).json()
         if not jobs:
             typer.secho(f"no such array: A{array_id}", fg="red", err=True)
             raise typer.Exit(1)
+        return jobs
+
+    def exit_code(jobs: list[dict]) -> int:
+        # 1 once any member has ended without succeeding (see exit_for), even
+        # while others still run: that outcome is already decided. A member
+        # still running is not a failure, so a live array is 0 until then.
+        ended = (j for j in jobs if j["state"] in _ARRAY_TERMINAL)
+        return 1 if any(exit_for(j["state"], j.get("exit_code")) for j in ended) else 0
+
+    if not watch:
+        jobs = fetch()
         typer.echo(_render_array_status(jobs, array_id))
-        all_term = all(j["state"] in _ARRAY_TERMINAL for j in jobs)
-        sys.exit(exit_code(jobs) if all_term else 0)
+        sys.exit(exit_code(jobs))
     try:
         while True:
             jobs = fetch()
             sys.stdout.write("\x1b[2J\x1b[H")
             sys.stdout.write(_render_array_status(jobs, array_id) + "\n")
             sys.stdout.flush()
-            if jobs and all(j["state"] in _ARRAY_TERMINAL for j in jobs):
+            if all(j["state"] in _ARRAY_TERMINAL for j in jobs):
                 sys.exit(exit_code(jobs))
             time.sleep(interval)
     except KeyboardInterrupt:
