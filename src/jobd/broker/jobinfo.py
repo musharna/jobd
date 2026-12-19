@@ -14,10 +14,10 @@ from jobd.broker.constants import (
 from jobd.ctest_eta import predict_ctest
 from jobd.db import Job
 from jobd.estimator import (
+    QueueStartPricer,
     WallPrediction,
     cmd_head,
     make_predict_cache,
-    queue_start_eta,
     remaining_for_running,
 )
 from jobd.models import JobInfo, JobRequires, JobState
@@ -177,7 +177,9 @@ def _populate_eta(info: JobInfo, job: Job, eta_ctx: dict) -> None:
 
     eta_ctx keys: "cache" (PredictCache), "queued" (list[Job]), "running"
     (list[Job]), "now" (datetime). Built by callers once per request so
-    list endpoints don't re-query history per row.
+    list endpoints don't re-query history per row. The first queued row adds
+    "queue_start" (a `QueueStartPricer` over that snapshot), which the later
+    rows share, so start ETAs for a listing cost O(Q log Q), not O(Q^2).
     """
     cache = eta_ctx["cache"]
     cmd = json.loads(job.cmd_json)
@@ -201,13 +203,12 @@ def _populate_eta(info: JobInfo, job: Job, eta_ctx: dict) -> None:
         info.eta_remaining_p50_s = rem_p50
         info.eta_remaining_p90_s = rem_p90
     elif job.state == JobState.QUEUED.value:
-        start = queue_start_eta(
-            job,
-            eta_ctx["queued"],
-            eta_ctx["running"],
-            cache,
-            eta_ctx["now"],
-        )
+        pricer = eta_ctx.get("queue_start")
+        if pricer is None:
+            pricer = eta_ctx["queue_start"] = QueueStartPricer(
+                eta_ctx["queued"], eta_ctx["running"], cache, eta_ctx["now"]
+            )
+        start = pricer.start_eta(job)
         if start is not None:
             # A retry waiting out its delay is not offered by /next-job before
             # `not_before`, however empty the queue, so the hold is a floor.

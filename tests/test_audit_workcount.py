@@ -334,11 +334,6 @@ def test_list_statements_do_not_grow_with_rows_only_with_distinct_command_bucket
     assert len(five_buckets_50) == 4 + 5  # one history read per bucket, not per row
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="GET /jobs computes queue-start ETAs in O(Q^2): queue_start_eta re-parses "
-    "every earlier queued job's cmd for each queued row",
-)
 def test_list_eta_work_is_linear_in_the_queue(
     broker: Broker, monkeypatch: pytest.MonkeyPatch
 ) -> None:

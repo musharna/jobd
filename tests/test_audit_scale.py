@@ -519,14 +519,6 @@ def test_a_failed_root_cancels_a_3000_deep_chain_in_linear_statements(tmp_path):
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "estimator.queue_start_eta rescans and re-parses every queued job's cmd for each queued "
-        "row it prices, so GET /jobs over N queued jobs does O(N^2) work"
-    ),
-)
 def test_listing_a_deep_queue_prices_each_job_in_linear_work(client, monkeypatch):
     engine = client.app.state.engine
     n = 300

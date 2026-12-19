@@ -34,6 +34,7 @@ from jobd.estimator import (
     MIN_SAMPLES,
     WRAPPERS,
     ColdStart,
+    QueueStartPricer,
     WallPrediction,
     _quantile,
     cmd_head,
@@ -409,3 +410,45 @@ def test_every_permutation_of_a_small_queue_gives_one_answer(db) -> None:
         }
     # a.py any (1000) + b.py on h1 (64); the bad row and the h2 job do not count.
     assert answers == {1064.0}
+
+
+@PROPS
+@given(specs=st.lists(COMPETITOR, max_size=16), seed=st.integers(0, 2**32 - 1))
+def test_one_pricer_prices_every_queued_row_of_a_snapshot_as_alone(db, specs, seed) -> None:
+    """GET /jobs prices every queued row with one `QueueStartPricer` (its pool
+    prefix sums and per-job predictions are shared across rows). In any row
+    order, each answer is the per-competitor sum for that row alone, and each
+    job's prediction is looked up at most once for the whole snapshot."""
+    comps = [_competitor(i, c) for i, c in enumerate(specs, start=1)]
+    queued = [j for j in comps if j.state == JobState.QUEUED.value]
+    running = [j for j in comps if j.state == JobState.RUNNING.value]
+    with db() as s:
+        s.execute(delete(Job))
+        s.commit()
+        cache = make_predict_cache(s)
+        for script, p50 in P50.items():
+            cache.cache[("p1", f"python {script}")] = WallPrediction(
+                p50_s=p50, p90_s=p50 * 2, n_samples=5, clipped=False
+            )
+        lookups: list[tuple[str, str]] = []
+
+        class _Counting:
+            def get(self, project: str, head: str) -> WallPrediction | ColdStart:
+                lookups.append((project, head))
+                return cache.get(project, head)
+
+        pricer = QueueStartPricer(queued, running, _Counting(), NOW)
+        rows = list(queued)
+        random.Random(seed).shuffle(rows)
+        got = {t.id: pricer.start_eta(t) for t in rows}
+        want = {}
+        for t in rows:
+            others = [(j, c) for j, c in zip(comps, specs, strict=True) if j is not t]
+            want[t.id] = _expected(t, [j for j, _ in others], [c for _, c in others])
+        assert got == want
+        # Positive control: the one-target entry point agrees row by row.
+        assert got == {t.id: queue_start_eta(t, queued, running, cache, NOW) for t in rows}
+        # A running row is not a queued one, whatever the pricer has cached.
+        for r in running:
+            assert pricer.start_eta(r) is None
+        assert len(lookups) <= len(comps), lookups
