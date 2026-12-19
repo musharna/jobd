@@ -43,6 +43,8 @@ def test_a_new_run_starts_unsignalled_open_and_on_its_own_clock(monkeypatch):
         "job": job,
         "job_id": 7,
         "proc": proc,
+        # Not a child of this process: signalled by its pid, never as a group.
+        "own_group": False,
         "scope_unit": "jobd-x-7.scope",
         "checkpoint_grace_s": 30,
         "max_wall_s": 3600,
