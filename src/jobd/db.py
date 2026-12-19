@@ -23,6 +23,7 @@ from sqlalchemy import (
     text as _text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.schema import CreateIndex
 
 if TYPE_CHECKING:
     from jobd.models import JobRequires
@@ -271,13 +272,17 @@ _WORKER_ADDS = [
 ]
 
 
-# Indexes that `create_all` builds on a fresh database but an in-place upgrade
-# (which only ALTERs columns on) would otherwise never get. Names match
-# SQLAlchemy's `index=True` convention so the two paths converge on one index.
-_JOB_INDEXES = [
-    ("ix_jobs_project_label", "project_label"),
-    ("ix_jobs_project_finished_at", "project, finished_at"),
-]
+def _create_model_indexes(conn, table: str) -> None:
+    """Create every index the models declare on `table` that it lacks.
+
+    `create_all` skips a table that already exists, indexes included, so an
+    in-place upgrade (which only ALTERs columns on) would otherwise never get
+    the indexes a fresh database has. Reading them from the models, rather
+    than from a list kept beside `_JOB_ADDS`, keeps the two paths on one set
+    of indexes with one set of names.
+    """
+    for index in Base.metadata.tables[table].indexes:
+        conn.execute(CreateIndex(index, if_not_exists=True))
 
 
 def migrate(engine) -> None:
@@ -289,11 +294,11 @@ def migrate(engine) -> None:
             for col, ddl in _JOB_ADDS:
                 if col not in existing:
                     conn.execute(_text(f"ALTER TABLE jobs ADD COLUMN {col} {ddl}"))
-            for idx, col in _JOB_INDEXES:
-                conn.execute(_text(f"CREATE INDEX IF NOT EXISTS {idx} ON jobs ({col})"))
+            _create_model_indexes(conn, "jobs")
     if "workers" in insp.get_table_names():
         existing = {c["name"] for c in insp.get_columns("workers")}
         with engine.begin() as conn:
             for col, ddl in _WORKER_ADDS:
                 if col not in existing:
                     conn.execute(_text(f"ALTER TABLE workers ADD COLUMN {col} {ddl}"))
+            _create_model_indexes(conn, "workers")
