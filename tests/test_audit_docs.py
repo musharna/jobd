@@ -905,11 +905,6 @@ def _corpus_counts() -> tuple[int, int, int]:
     return len(rows), sum(int(r["n"]) for r in rows), len({(r["project"], r["cwd"]) for r in rows})
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="projects-yaml.md:779, config/projects.yaml:27 and test_corpus_replay.py:39 say "
-    "the corpus has 249 distinct (project, cwd) pairs; it has 249 rows but 246 distinct pairs",
-)
 def test_corpus_distinct_pair_count_matches_the_docs():
     text = PROJECTS_DOC.read_text()
     m = re.search(r"([\d,]+) real submits, (\d+) distinct\s+`\(project, cwd\)` pairs", text)
@@ -921,10 +916,23 @@ def test_corpus_distinct_pair_count_matches_the_docs():
     assert distinct == pairs
 
 
-def test_corpus_pair_count_seen_to_fail_for_the_stated_reason():
-    rows, _, distinct = _corpus_counts()
-    assert (rows, distinct) == (249, 246)
-    assert "249 distinct project/cwd pairs" in (REPO / "config" / "projects.yaml").read_text()
+def test_corpus_pair_count_in_the_config_and_replay_comments_matches_the_corpus():
+    """The two comments that repeat the docs' claim. They gave the row count
+    (249) as the distinct-pair count; the corpus repeats p001's and p002's
+    pairs on separate rows, so rows and pairs differ (they were a strict xfail
+    until the claim was corrected)."""
+    rows, jobs, distinct = _corpus_counts()
+    assert (rows, distinct) == (249, 246)  # the mechanism: rows are not pairs
+    config = (REPO / "config" / "projects.yaml").read_text()
+    m = re.search(r"\(([\d,]+) real submits, (\d+) distinct project/cwd pairs\)", config)
+    assert m, "config claim moved"
+    assert int(m.group(1).replace(",", "")) == jobs  # positive control
+    assert int(m.group(2)) == distinct
+    replay = (REPO / "tests" / "test_corpus_replay.py").read_text()
+    m = re.search(r"BREADTH \((\d+)\s+distinct pairs, ([\d,]+) jobs\)", replay)
+    assert m, "replay claim moved"
+    assert int(m.group(2).replace(",", "")) == jobs  # positive control
+    assert int(m.group(1)) == distinct
 
 
 def _projects_app(tmp_path: Path, projects_yaml: str):
