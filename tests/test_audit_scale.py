@@ -39,6 +39,7 @@ from typer.testing import CliRunner
 
 import jobd.estimator as estimator
 from jobd import events as events_mod
+from jobd import strict_json
 from jobd.arrays import render_cmd, sweep_member_subs
 from jobd.broker import sweeper
 from jobd.broker.state import _cascade_on_parent_terminal, _deps_satisfied_bulk
@@ -172,15 +173,6 @@ def test_sweep_member_count_is_the_product_and_one_past_the_cap_is_refused(clien
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    sys.version_info >= (3, 12),
-    strict=True,
-    raises=RecursionError,
-    reason=(
-        "POST /events stores a payload nested ~1000+ deep (Python >= 3.12 parses it), then "
-        "every GET /events that reaches the row raises RecursionError in FastAPI's encoder: a 500"
-    ),
-)
 def test_a_deeply_nested_event_payload_cannot_break_later_event_reads(client):
     # Positive control: an ordinary hook event is stored and read back.
     ok = client.post("/events", json={"source": "hook", "event": "control", "payload": {"a": 1}})
@@ -200,6 +192,20 @@ def test_a_deeply_nested_event_payload_cannot_break_later_event_reads(client):
     after = client.get("/events")
     assert after.status_code == 200
     assert ("control", {"a": 1}) in [(row["event"], row["payload"]) for row in after.json()]
+
+    # The deepest payload the broker accepts (strict_json.MAX_DEPTH levels with
+    # the body's object and `payload`) is stored and read back whole beside the
+    # control; one level more is refused at ingest, before anything is stored.
+    edge = strict_json.MAX_DEPTH - 2
+    for name, depth, status in (("edge", edge, 204), ("past", edge + 1, 422)):
+        body = f'{{"source":"hook","event":"{name}","payload":{{"k":' + "[" * depth
+        body += "]" * depth + "}}"
+        r = client.post("/events", content=body, headers={"content-type": "application/json"})
+        assert r.status_code == status, (name, r.status_code, r.text[:200])
+    after = client.get("/events")
+    assert after.status_code == 200
+    rows = [(row["event"], row["payload"]) for row in after.json()]
+    assert rows == [("control", {"a": 1}), ("edge", {"k": json.loads("[" * edge + "]" * edge)})]
 
 
 def test_reading_the_newest_events_of_a_large_file_is_memory_bounded(tmp_path):

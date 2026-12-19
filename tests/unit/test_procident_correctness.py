@@ -25,6 +25,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import httpx
@@ -70,6 +71,12 @@ class _Child:
         )
         self.pid = self.proc.pid
         self.tid = int(self.proc.stdout.readline())
+        # The line comes before the child blocks on stdin, so until the kernel
+        # says it is sleeping its state can still read R (CI, 3.11): wait for S.
+        deadline = time.monotonic() + 30
+        while _kernel_state(self.pid) != b"S":
+            assert time.monotonic() < deadline, "the child never blocked on stdin"
+            time.sleep(0.001)
 
     def close(self) -> None:
         if self.proc.poll() is None:
@@ -90,6 +97,12 @@ def child():
     yield make
     for c in made:
         c.close()
+
+
+def _kernel_state(pid: int) -> bytes:
+    """Field 3 read independently: bytes, the first after the last `)`."""
+    raw = Path(f"/proc/{pid}/stat").read_bytes()
+    return raw[raw.rindex(b")") + 1 :].split()[0]
 
 
 def _ticks_from_kernel_bytes(pid: int) -> int:
