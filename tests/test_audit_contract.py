@@ -377,11 +377,6 @@ def test_jobd_logs_negative_tail_bytes_is_refused(rig, app):
         dispatch("jobd_logs", {"job_id": jid, "tail_bytes": -1})
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="arrays.render_template substitutes keys in sequence, so a sweep "
-    "value holding another key's placeholder ('{b}', '{i}') is rewritten again",
-)
 def test_sweep_value_is_substituted_literally_and_order_does_not_matter(client):
     """render_template: 'a literal {key} -> value replacement ... Order across
     keys is irrelevant because replacements are literal and non-overlapping'."""

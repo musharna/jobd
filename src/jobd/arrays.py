@@ -19,6 +19,7 @@ machinery with no changes here.
 from __future__ import annotations
 
 import itertools
+import re
 from collections.abc import Mapping, Sequence
 
 
@@ -26,12 +27,19 @@ def render_template(value: str, subs: Mapping[str, str]) -> str:
     """Replace each literal `{key}` in `value` with its mapped string.
 
     Keys absent from `value` are no-ops; braces that don't match a key are left
-    as-is. Order across keys is irrelevant because replacements are literal and
-    non-overlapping by construction (callers pass disjoint placeholder names).
+    as-is. The template is scanned once, left to right, and each placeholder is
+    replaced where it stands in the ORIGINAL text: a substituted value is never
+    scanned again, so a value holding `{i}` or another key's `{key}` is copied
+    literally and the output is at most the template plus the values it names.
+    Order across keys is irrelevant: where two placeholders start at the same
+    position (keys may contain braces), the longer one wins, whatever the
+    mapping's order.
     """
-    for key, repl in subs.items():
-        value = value.replace("{" + key + "}", repl)
-    return value
+    if not subs:
+        return value
+    tokens = sorted(("{" + key + "}" for key in subs), key=len, reverse=True)
+    pattern = re.compile("|".join(map(re.escape, tokens)))
+    return pattern.sub(lambda m: subs[m.group()[1:-1]], value)
 
 
 def render_cmd(cmd: list[str], subs: Mapping[str, str]) -> list[str]:
