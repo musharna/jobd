@@ -1242,12 +1242,6 @@ def _time_remaining(grace: str | None) -> list[str]:
     return proc.stdout.split()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="client.py:476 says time_remaining() before SIGTERM returns the full grace value; "
-    "until install_preemption_handler runs it returns a hard-coded 60.0 whatever "
-    "JOBD_CHECKPOINT_GRACE_S is",
-)
 def test_time_remaining_before_sigterm_is_the_full_grace():
     from jobd import client
 
