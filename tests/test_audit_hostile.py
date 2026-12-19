@@ -296,11 +296,6 @@ def test_cuda_tier_tag_too_large_for_a_float_is_not_a_500(api):
     assert r.status_code in (200, 422), (r.status_code, r.text)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="arrays.render_template substitutes keys one after another, so a sweep "
-    "value holding {i} or another axis's {key} is expanded again",
-)
 def test_sweep_value_holding_a_placeholder_is_substituted_literally(api):
     plain = api.post(
         "/submit",
@@ -323,11 +318,6 @@ def test_sweep_value_holding_a_placeholder_is_substituted_literally(api):
     assert api.get(f"/jobs/{r.json()['job_ids'][0]}").json()["cmd"] == ["run", "--tpl=out_{i}"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="arrays.render_template: the result depends on key order when one value "
-    "holds another key's placeholder, though its docstring says order is irrelevant",
-)
 def test_render_template_is_independent_of_key_order():
     assert arrays.render_template("{a}-{b}-{c}", {"a": "1", "b": "2"}) == "1-2-{c}"
 

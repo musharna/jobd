@@ -244,14 +244,6 @@ def test_sweep_members_render_identically_in_every_process(probe_by_seed):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "arrays.render_template replaces keys one after another and rescans the "
-        "text it has already substituted, so two equal subs mappings in different "
-        "insertion order render different commands"
-    ),
-)
 def test_equal_substitutions_render_the_same_text_in_any_key_order():
     # Positive control: disjoint values render the same in either order.
     plain_a = {"lr": "0.1", "seed": "7"}
@@ -295,14 +287,6 @@ def _member_cmds(client: TestClient, body: dict) -> list[list[str]]:
     return [client.get(f"/jobs/{jid}").json()["cmd"] for jid in r.json()["job_ids"]]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "a sweep value holding another axis's `{key}` is substituted again, so the "
-        "same members get different commands when the sweep's axes are listed in "
-        "another order (arrays.render_template via submit's render_cmd)"
-    ),
-)
 def test_a_sweep_renders_the_same_members_whatever_order_its_axes_are_listed_in(make_broker):
     client = TestClient(make_broker("sweep"))
     base = {"cwd": "/tmp", "project": "project-a", "cmd": ["echo", "{x}", "{y}"]}

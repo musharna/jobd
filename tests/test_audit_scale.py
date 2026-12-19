@@ -104,14 +104,6 @@ class _StatementCounter:
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "arrays.render_template re-scans substituted text, so a sweep value naming "
-        "another key is expanded again: k chained axes of a few bytes grow one arg to 2^k copies"
-    ),
-)
 def test_sweep_values_are_substituted_once_so_a_chain_of_axes_cannot_amplify(client):
     # Positive control: ordinary named axes and {i} render exactly, through the
     # real /submit and back out of the stored row.
