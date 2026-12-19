@@ -242,6 +242,14 @@ def _read_config(path: Path | str) -> str:
     return Path(path).read_text(encoding="utf-8")
 
 
+# Every way `_read_config` can fail to produce text: the file cannot be opened
+# or read (OSError), or its bytes are not UTF-8 (UnicodeDecodeError, which is
+# a ValueError, not an OSError). A loader whose contract is "an unreadable file
+# must not stop the broker" catches both, or a legacy-encoded file, which a
+# locale-encoded read used to accept, stops the broker at boot and on reload.
+_UNREADABLE = (OSError, UnicodeDecodeError)
+
+
 def _priority(value: object, where: str) -> int:
     """A project's top-level `priority:` as an int, as `int()` reads it.
 
@@ -480,11 +488,12 @@ def load_profiles(path: Path | str) -> dict[str, ProfileSpec]:
     unreadable file or a directory in the file's place (PermissionError,
     IsADirectoryError) crashed the broker at startup just as absolutely, which
     is the very failure class this fallback exists to end. The reason is
-    logged, so an unreadable-but-present config is not silent.
+    logged, so an unreadable-but-present config is not silent. A file whose
+    bytes are not UTF-8 cannot be read either, and is skipped the same way.
     """
     try:
         text = _read_config(path)
-    except OSError as e:
+    except _UNREADABLE as e:
         log.info("no usable profiles.yaml at %s (%s); no profiles defined", path, e)
         return {}
     where = Path(path).name
@@ -507,12 +516,12 @@ def load_profiles(path: Path | str) -> dict[str, ProfileSpec]:
 def load_classifier_rules(path: Path | str) -> list[ClassifierRule]:
     """Load classifier.yaml into list of ClassifierRule.
 
-    Missing or unreadable file → [] — see load_profiles: the config files are
-    optional by documented contract, and one that cannot be read must not stop
-    the broker."""
+    Missing or unreadable (including not-UTF-8) file → [] — see load_profiles:
+    the config files are optional by documented contract, and one that cannot
+    be read must not stop the broker."""
     try:
         text = _read_config(path)
-    except OSError as e:
+    except _UNREADABLE as e:
         log.info("no usable classifier.yaml at %s (%s); no classifier rules", path, e)
         return []
     where = Path(path).name

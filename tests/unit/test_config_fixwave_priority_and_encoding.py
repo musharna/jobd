@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pytest
 
-from jobd.config import ProjectEntry, load_projects
+from jobd.config import ProjectEntry, load_classifier_rules, load_profiles, load_projects
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -132,3 +132,35 @@ def test_the_overlay_and_local_projects_read_utf8_under_an_ascii_locale(tmp_path
     assert run({"PYTHONUTF8": "1"}) == expected
     # The ASCII locale reads them the same.
     assert run({}) == expected
+
+
+@pytest.mark.parametrize(
+    ("loader", "filename", "good", "empty"),
+    [
+        (load_profiles, "profiles.yaml", "profiles:\n  gpu: {cpus: 2}\n", {}),
+        (
+            load_classifier_rules,
+            "classifier.yaml",
+            "rules:\n  - {id: r, match: [], suggest_profile: s, confidence: low}\n",
+            [],
+        ),
+    ],
+)
+def test_an_optional_config_that_is_not_utf8_is_skipped_like_an_unreadable_one(
+    tmp_path, caplog, loader, filename, good, empty
+):
+    """`load_profiles` / `load_classifier_rules` document that a file which
+    cannot be read must not stop the broker, and caught OSError for it. A file
+    that is not UTF-8 cannot be read either (UnicodeDecodeError, a ValueError),
+    and since reads became UTF-8 on every locale, a legacy-encoded file that
+    loaded under a matching locale reaches it."""
+    path = tmp_path / filename
+    # Positive control: the valid file loads.
+    path.write_text(good)
+    assert len(loader(path)) == 1
+
+    path.write_bytes(good.replace("s,", "caf\xe9,").encode("latin-1") + b"# \xe9\n")
+    with caplog.at_level(logging.INFO, logger="jobd.config"):
+        assert loader(path) == empty
+    assert str(path) in caplog.text
+    assert "can't decode" in caplog.text
