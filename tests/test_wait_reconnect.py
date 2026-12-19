@@ -173,8 +173,8 @@ def test_a_dropped_stream_resumes_at_the_last_id_and_reports_the_real_outcome(
     monkeypatch, clock, capsys, state, exit_code, rc
 ):
     broker = _Broker(
-        _sse(("log", "5", "hello")),  # then the broker restarts: no terminal event
-        _sse(("log", "11", "world"), _terminal(state, exit_code)),
+        _sse(("log", "5", "hello\n")),  # then the broker restarts: no terminal event
+        _sse(("log", "11", "world\n"), _terminal(state, exit_code)),
     )
     assert _wait(monkeypatch, broker) == rc, "a broker restart must not decide the exit status"
     out, err = capsys.readouterr()
@@ -185,12 +185,12 @@ def test_a_dropped_stream_resumes_at_the_last_id_and_reports_the_real_outcome(
 
 def test_a_wait_rides_out_a_broker_that_is_gone_for_minutes(monkeypatch, clock, capsys):
     broker = _Broker(
-        _sse(("log", "5", "hello")),
+        _sse(("log", "5", "hello\n")),
         DOWN,
         503,
         b"",  # accepted, then closed before saying anything
         DOWN,
-        _sse(("log", "11", "world"), _terminal()),
+        _sse(("log", "11", "world\n"), _terminal()),
     )
     assert _wait(monkeypatch, broker) == 0
     assert capsys.readouterr().out == "hello\nworld\n"
@@ -200,7 +200,7 @@ def test_a_wait_rides_out_a_broker_that_is_gone_for_minutes(monkeypatch, clock, 
 @pytest.mark.parametrize("outage", [DOWN, 503, b""], ids=["refused", "503", "empty-200"])
 def test_a_wait_gives_up_loudly_once_the_broker_stays_gone(monkeypatch, clock, capsys, outage):
     window = getattr(cli_mod, "WAIT_RECONNECT_S", 600.0)
-    gone = _Broker(_sse(("log", "5", "hello")), outage)
+    gone = _Broker(_sse(("log", "5", "hello\n")), outage)
     assert _wait(monkeypatch, gone) == 1
     err = capsys.readouterr().err
     assert len(gone.requests) > 2, "gave up without trying to reconnect"
@@ -212,7 +212,7 @@ def test_a_wait_gives_up_loudly_once_the_broker_stays_gone(monkeypatch, clock, c
 
     # Positive control, same harness: the broker comes back inside the window.
     clock[0] = 0.0
-    back = _Broker(_sse(("log", "5", "hello")), outage, outage, _sse(_terminal()))
+    back = _Broker(_sse(("log", "5", "hello\n")), outage, outage, _sse(_terminal()))
     assert _wait(monkeypatch, back) == 0
     assert clock[0] < window
 
@@ -222,12 +222,12 @@ def test_an_error_event_or_a_refusal_ends_the_wait_without_reconnecting(monkeypa
     assert _wait(monkeypatch, gone_job) == 1
     assert len(gone_job.requests) == 1
 
-    refused = _Broker(_sse(("log", "5", "hello")), 401, _sse(_terminal()))
+    refused = _Broker(_sse(("log", "5", "hello\n")), 401, _sse(_terminal()))
     assert _wait(monkeypatch, refused) == 1, "a 401 on reconnect is an answer, not an outage"
     assert len(refused.requests) == 2
 
     # Positive control: a plain drop does reconnect, in the same harness.
-    dropped = _Broker(_sse(("log", "5", "hello")), _sse(_terminal()))
+    dropped = _Broker(_sse(("log", "5", "hello\n")), _sse(_terminal()))
     assert _wait(monkeypatch, dropped) == 0
     assert len(dropped.requests) == 2
 
@@ -235,8 +235,8 @@ def test_an_error_event_or_a_refusal_ends_the_wait_without_reconnecting(monkeypa
 def test_an_old_broker_that_ignores_offset_is_not_printed_twice(monkeypatch, clock, capsys):
     # No ids: a broker from before ?offset= replays the whole log on reconnect.
     old = _Broker(
-        _sse(("log", None, "hello")),
-        _sse(("log", None, "hello"), ("log", None, "world"), _terminal()),
+        _sse(("log", None, "hello\n")),
+        _sse(("log", None, "hello\n"), ("log", None, "world\n"), _terminal()),
     )
     assert _wait(monkeypatch, old) == 0
     out, err = capsys.readouterr()
@@ -245,7 +245,7 @@ def test_an_old_broker_that_ignores_offset_is_not_printed_twice(monkeypatch, clo
 
     # Positive control: nothing was shown before the drop, so the replay is new
     # output and is printed.
-    quiet = _Broker(b": ping\r\n\r\n", _sse(("log", None, "hello"), _terminal()))
+    quiet = _Broker(b": ping\r\n\r\n", _sse(("log", None, "hello\n"), _terminal()))
     assert _wait(monkeypatch, quiet) == 0
     assert capsys.readouterr().out == "hello\n"
 
@@ -254,7 +254,7 @@ def test_a_transient_answer_to_the_first_request_is_ridden_out(monkeypatch, cloc
     """A 502/503/504 means something answered: a restarting broker or its proxy.
     That is the outage a reconnect rides out, even before any stream opened
     (PR #200 review: it used to end the wait with exit 1)."""
-    broker = _Broker(503, 502, _sse(("log", "5", "hello"), _terminal()))
+    broker = _Broker(503, 502, _sse(("log", "5", "hello\n"), _terminal()))
     assert _wait(monkeypatch, broker) == 0
     assert capsys.readouterr().out == "hello\n"
     assert len(broker.requests) == 3
@@ -277,7 +277,7 @@ def test_a_broker_never_reached_fails_at_once(monkeypatch, clock):
     assert exc.value.kind == "refused"
     assert len(never.requests) == 1
     assert clock[0] == 0.0
-    ok = _Broker(_sse(("log", "5", "hello"), _terminal()))  # positive control
+    ok = _Broker(_sse(("log", "5", "hello\n"), _terminal()))  # positive control
     assert _wait(monkeypatch, ok) == 0
 
 

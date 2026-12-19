@@ -310,26 +310,18 @@ def test_a_watch_ends_with_the_verdict_not_at_the_first_failed_member(monkeypatc
 
 def test_an_answer_with_no_members_is_not_a_finished_array(monkeypatch):
     # `all([])` is true. Read as "every member is terminal" it would end a watch
-    # of an array the broker has no members for with a success; the watch keeps
-    # polling instead. (Whether it should give up on an array that never
-    # appears is a product question; this holds only that it is not a success.)
+    # of an array the broker has no members for with a success. An empty answer
+    # is an array the broker does not have, so the watch ends at once with the
+    # one-shot form's exit 1 ("no such array", tests/test_audit_cli.py) and
+    # draws no frame; it used to poll forever.
     mine = [member(11, "completed", 0)]
-    rig = Rig(monkeypatch, [], [], mine)
-
+    rig = Rig(monkeypatch, [], mine)
+    assert rig.run(watch=True) == ("typer.Exit", 1)
+    assert rig.events == [POLL]
+    # Positive control: a watch of an array that has members ends with its verdict.
+    rig = Rig(monkeypatch, mine)
     assert rig.run(watch=True) == ("exit", 0)
-    assert rig.events == [
-        POLL,
-        ("out", CLEAR + drawn() + "\n"),
-        ("flush",),
-        ("sleep", INTERVAL),
-        POLL,
-        ("out", CLEAR + drawn() + "\n"),
-        ("flush",),
-        ("sleep", INTERVAL),
-        POLL,
-        ("out", CLEAR + drawn(*mine) + "\n"),
-        ("flush",),
-    ]
+    assert rig.events == [POLL, ("out", CLEAR + drawn(*mine) + "\n"), ("flush",)]
 
 
 def test_ctrl_c_ends_a_watch_with_130_wherever_it_lands(monkeypatch):

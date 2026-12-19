@@ -856,11 +856,6 @@ def test_job_graph_renders_a_scheduling_timeout_like_the_failure_it_is(rig, job)
     assert "color=white" not in dot_out
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="job status A<id> --watch on an array with no members redraws '0 members' "
-    "forever (`if jobs and all(...)`), where the non-watch form exits 1",
-)
 def test_status_watch_on_a_missing_array_exits_instead_of_polling_forever(rig, job, monkeypatch):
     rig.heartbeat()
     rig.submit(cmd=["echo", "{i}"], count=2)
@@ -883,12 +878,6 @@ def test_status_watch_on_a_missing_array_exits_instead_of_polling_forever(rig, j
     assert (code, err, sleeps) == (1, "no such array: A99\n", [])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="job wait / logs -f print each SSE data line with its own newline, so every "
-    "event boundary adds a newline: the log 'abcdefgh\\nij\\n' prints with a trailing "
-    "blank line, and split across reads as 'abcd\\nefgh\\n\\nij\\n\\n'",
-)
 def test_job_wait_prints_the_log_exactly_as_job_logs_does(rig, job, monkeypatch):
     rig.heartbeat()
     rig.submit(cmd=["x"])
