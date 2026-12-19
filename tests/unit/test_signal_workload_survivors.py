@@ -50,6 +50,7 @@ UNIT = "jobd-signalprobe-4242.scope"
 SYSTEMCTL_FAILED_MSG = "systemctl kill %s %s error: %s"
 SYSTEMCTL_REFUSED_MSG = "systemctl kill %s %s exited %s; signalling the workload directly"
 SEND_FAILED_MSG = "job %s: proc.send_signal %s error: %s"
+KILLPG_FAILED_MSG = "job %s: killpg %s error: %s"
 
 # How long a `systemctl` call may take before the function gives up on it and
 # signals the child itself. A hung user manager must not hang a cancel.
@@ -482,3 +483,99 @@ def test_the_hosts_own_systemctl_refusing_a_unit_that_cannot_exist(monkeypatch, 
     assert _whole(records) == [
         (LOGGER, logging.ERROR, SYSTEMCTL_REFUSED_MSG, (unit, "TERM", result.returncode))
     ]
+
+
+# --- a workload in its own process group ----------------------------------
+
+
+def test_a_group_is_signalled_while_its_leader_is_unreaped_and_never_after(monkeypatch, records):
+    """A workload started as run_job starts it (its own process group) is
+    signalled as a group, by the leader's pid. That number names the group
+    only while the leader is unreaped: then no other process can hold it.
+
+    Positive control: the leader has exited (a zombie nobody has waited for)
+    and a background child it left still runs; the signal reaches that child.
+    The check: once the leader is reaped the number is free for the kernel to
+    hand to an unrelated process, so the function must not `killpg` it at all,
+    as `Popen.send_signal` will not signal a reaped child."""
+    from jobd import procident
+
+    killpg_calls: list[tuple[int, int]] = []
+    real_killpg = os.killpg
+
+    def recording_killpg(pgid: int, sig: int) -> None:
+        killpg_calls.append((pgid, sig))
+        real_killpg(pgid, sig)
+
+    monkeypatch.setattr(jw.os, "killpg", recording_killpg)
+    leader = subprocess.Popen(
+        ["bash", "-c", "sleep 30 >/dev/null 2>&1 & echo $!"],
+        stdout=subprocess.PIPE,
+        process_group=0,
+    )
+    assert leader.stdout is not None
+    left_behind = int(leader.stdout.readline())
+    leader.stdout.close()
+
+    def state(pid: int) -> str | None:
+        st = procident.read_stat(pid)
+        return None if st is None else st.state
+
+    try:
+        run = _run(leader, None)
+        assert run.own_group is True
+
+        deadline = time.monotonic() + 30
+        while state(leader.pid) != "Z":  # exited, not yet waited for
+            assert time.monotonic() < deadline, "the leader never exited"
+            time.sleep(0.02)
+
+        run.signal_workload("TERM")
+        assert killpg_calls == [(leader.pid, signal.SIGTERM)]
+        deadline = time.monotonic() + 30
+        while state(left_behind) not in (None, "Z"):
+            assert time.monotonic() < deadline, "the group signal missed the child"
+            time.sleep(0.02)
+
+        assert leader.wait(timeout=30) == 0  # reaped: its pid is free now
+        run.signal_workload("TERM")
+        run.signal_workload("KILL")
+        assert killpg_calls == [(leader.pid, signal.SIGTERM)]
+        assert _whole(records) == []
+    finally:
+        if state(left_behind) not in (None, "Z"):
+            os.kill(left_behind, signal.SIGKILL)
+        if leader.poll() is None:
+            leader.kill()
+            leader.wait(timeout=30)
+
+
+def test_a_group_that_cannot_be_signalled_is_logged_as_killpg(monkeypatch, records):
+    """A group signal that fails is said as the `killpg` it was, not as a
+    `send_signal` that never ran. Positive control: the same run, with the
+    real `killpg`, ends the child and logs nothing."""
+    group = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], process_group=0)
+    try:
+        run = _run(group, None)
+        assert run.own_group is True
+        error = PermissionError(1, "Operation not permitted")
+
+        def refused(_pgid, _sig):
+            raise error
+
+        with monkeypatch.context() as during:
+            during.setattr(jw.os, "killpg", refused)
+            run.signal_workload("TERM")
+        assert _whole(records) == [
+            (LOGGER, logging.ERROR, KILLPG_FAILED_MSG, (JOB_ID, "TERM", error))
+        ]
+        assert group.poll() is None
+
+        records.clear()
+        run.signal_workload("TERM")
+        assert group.wait(timeout=30) == -signal.SIGTERM
+        assert _whole(records) == []
+    finally:
+        if group.poll() is None:
+            group.kill()
+        group.wait(timeout=30)

@@ -1742,13 +1742,34 @@ class _WorkloadRun:
                     done.returncode,
                 )
         sig = signal.SIGKILL if sig_name == "KILL" else signal.SIGTERM
-        try:
-            if self.own_group:
+        if self.own_group:
+            # The group id is the leader's pid, which names this workload only
+            # while the leader is unreaped (running, or a zombie): once reaped,
+            # the number is free for an unrelated process. So, as
+            # Popen.send_signal skips a reaped child, a reaped leader's group is
+            # not signalled; asked without reaping, so a leader that exited
+            # while a child it forked holds stdout still has its group reached.
+            if not self._leader_unreaped():
+                return
+            try:
                 os.killpg(self.proc.pid, sig)
-            else:
-                self.proc.send_signal(sig)
+            except Exception as e:
+                log.error("job %s: killpg %s error: %s", self.job_id, sig_name, e)
+            return
+        try:
+            self.proc.send_signal(sig)
         except Exception as e:
             log.error("job %s: proc.send_signal %s error: %s", self.job_id, sig_name, e)
+
+    def _leader_unreaped(self) -> bool:
+        """True while the workload's top process has not been reaped, by the
+        kernel's account rather than Popen's cached returncode (another thread
+        may be inside wait()). WNOWAIT: asking reaps nothing."""
+        try:
+            os.waitid(os.P_PID, self.proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        except ChildProcessError:
+            return False
+        return True
 
     def initiate_termination(self, kind: str, reason: str | None, grace_s: float) -> None:
         """Route the workload into the cancel/preempt kill path: record the
@@ -2234,11 +2255,13 @@ def run_job(client: httpx.Client, job: dict, tracked_pids: set[int]) -> None:
         if not _terminal_posted:
             with contextlib.suppress(Exception):
                 run.cancel_kill_timers()
+            killed = False
             if _REAPER_OK and scope_unit is not None:
                 with contextlib.suppress(Exception):
                     _sp = _cgroup_walk.resolve_user_scope_path(scope_unit)
                     if _sp is not None:
                         _cgroup_walk.kill_scope(_sp)
+                        killed = True
             elif scope_unit is None:
                 # F1 (audit 2026-07-12): a fast_path (or no-systemd-run) job has
                 # no scope cgroup to reap, so the scope-reap above is skipped and
@@ -2247,11 +2270,14 @@ def run_job(client: httpx.Client, job: dict, tracked_pids: set[int]) -> None:
                 with contextlib.suppress(Exception):
                     if proc.poll() is None:
                         proc.kill()
+                    killed = True
             # Reap the killed child and close its pipe, as wait_with_grace and
             # stream_output do on the normal path: un-waited, it stays a zombie,
-            # and the pipe an open fd, for the rest of the worker's life.
-            with contextlib.suppress(Exception):
-                _wait_after_kill(proc, job_id)
+            # and the pipe an open fd, for the rest of the worker's life. Only
+            # after a kill: a child nothing told to exit is not waited on.
+            if killed:
+                with contextlib.suppress(Exception):
+                    _wait_after_kill(proc, job_id)
             with contextlib.suppress(Exception):
                 if proc.stdout is not None:
                     proc.stdout.close()
