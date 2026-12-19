@@ -53,9 +53,11 @@ def _finite_float(literal: str) -> float:
 
 def _refuse_past_max_depth(value: Any) -> None:
     """Raise JSONDecodeError if `value` nests past MAX_DEPTH. Called only for a
-    source holding more than MAX_DEPTH of "[" and "{": each level opens with one
-    (a byte 0x5B or 0x7B in UTF-8, -16 or -32), so a source with no more of them
-    cannot nest past it, and the common case costs two C scans and no walk."""
+    source holding more than MAX_DEPTH of "[" and "{": each level opens with one,
+    so a source with no more of them cannot nest past it, and the common case
+    costs two C scans and no walk. A bytes source is counted as bytes: "[" and
+    "{" encode to one byte 0x5B or 0x7B in UTF-8, and include it in UTF-16 and
+    UTF-32, and any other byte that matches only raises the count."""
     # Iterative: the point is a value too deep to recurse over.
     todo: list[tuple[Any, int]] = [(value, 0)]
     while todo:
