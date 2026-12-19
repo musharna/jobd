@@ -264,6 +264,7 @@ class JobdClient:
         project: str | None = None,
         limit: int | None = None,
         offset: int = 0,
+        array_id: int | None = None,
     ) -> tuple[list, int]:
         """Like list_jobs, but also return the broker's X-Total-Count — the size
         of the FULL filtered set, independent of `limit`. Lets a bounded page
@@ -279,6 +280,8 @@ class JobdClient:
             params["limit"] = str(limit)
         if offset:
             params["offset"] = str(offset)
+        if array_id is not None:
+            params["array_id"] = str(array_id)
         resp = self._request("GET", "/jobs", params=params)
         rows = resp.json()
         rows = rows if isinstance(rows, list) else rows.get("jobs", [])

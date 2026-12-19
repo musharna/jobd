@@ -354,11 +354,6 @@ def test_jobd_list_repeated_state_does_not_duplicate_rows(rig):
     assert "truncated" not in twice
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LOGS_INPUT.tail_bytes has no minimum: tail_bytes=-1 is accepted and "
-    "returns an empty log_tail with truncated=true instead of invalid_arguments",
-)
 def test_jobd_logs_negative_tail_bytes_is_refused(rig, app):
     tc, _, dispatch = rig
     jid = _submit(tc)["id"]
@@ -470,11 +465,6 @@ def test_cookbook_status_fields_exist_on_the_jobd_status_reply(rig):
     assert [k for k in named if k not in reply] == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="docs/agent-cookbook.md says to watch a sweep with 'jobd_list filtered "
-    "to the array', but jobd_list has no array filter (array_id is refused)",
-)
 def test_cookbook_array_filter_exists_on_jobd_list(rig):
     tc, _, dispatch = rig
     doc = (REPO / "docs" / "agent-cookbook.md").read_text()
@@ -489,6 +479,47 @@ def test_cookbook_array_filter_exists_on_jobd_list(rig):
     assert sorted(j["job_id"] for j in rows) == sorted([*arr["job_ids"], other])
     if claims_filter:
         assert any("array" in k for k in LIST_INPUT["properties"]), sorted(LIST_INPUT["properties"])
+
+
+def test_jobd_list_array_id_lists_only_that_arrays_members(rig):
+    tc, _, dispatch = rig
+    sub = {"command": "echo {i}", "project": "project-a", "cwd": "/tmp"}
+    arr = dispatch("jobd_submit", {**sub, "extra": {"count": 3}})
+    sibling = dispatch("jobd_submit", {**sub, "extra": {"count": 2}})
+    loose = _submit(tc)["id"]
+    members = sorted(arr["job_ids"], reverse=True)
+    # Positive control: unfiltered, every job is listed.
+    every = dispatch("jobd_list", {})["jobs"]
+    assert sorted(j["job_id"] for j in every) == sorted(
+        [*arr["job_ids"], *sibling["job_ids"], loose]
+    )
+
+    out = dispatch("jobd_list", {"array_id": arr["array_id"]})
+    assert [j["job_id"] for j in out["jobs"]] == members
+    assert out["counts"] == {"queued": 3, "assigned": 0, "running": 0}
+    assert "truncated" not in out
+    # project still applies inside the array.
+    assert dispatch("jobd_list", {"array_id": arr["array_id"], "project": "nope"})["jobs"] == []
+    # limit cuts newest first and says how many it cut.
+    out = dispatch("jobd_list", {"array_id": arr["array_id"], "limit": 2})
+    assert [j["job_id"] for j in out["jobs"]] == members[:2]
+    assert out["truncated"] == 1
+    # state applies inside the array, and [] still means every state.
+    dispatch("jobd_cancel", {"job_id": members[0]})
+    out = dispatch("jobd_list", {"array_id": arr["array_id"], "state": ["cancelled"]})
+    assert [j["job_id"] for j in out["jobs"]] == [members[0]]
+    assert out["counts"] == {"cancelled": 1}
+    out = dispatch("jobd_list", {"array_id": arr["array_id"], "state": []})
+    assert [j["job_id"] for j in out["jobs"]] == members
+    assert {s: n for s, n in out["counts"].items() if n} == {"queued": 2, "cancelled": 1}
+    assert len(out["counts"]) == len(LIST_INPUT["properties"]["state"]["items"]["enum"])
+    # A finished_at window applies too: only the cancelled member has finished.
+    out = dispatch("jobd_list", {"array_id": arr["array_id"], "finished_after": "1h"})
+    assert [j["job_id"] for j in out["jobs"]] == [members[0]]
+    assert {s: n for s, n in out["counts"].items() if n} == {"cancelled": 1}
+    assert out["window"]["finished_before"] is None
+    out = dispatch("jobd_list", {"array_id": arr["array_id"], "finished_before": "1h"})
+    assert out["jobs"] == []
 
 
 # --- the `job` CLI ----------------------------------------------------------

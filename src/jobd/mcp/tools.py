@@ -509,6 +509,62 @@ def _list_finished_window(
     return result
 
 
+def _list_array(
+    client: JobdClient,
+    array_id: int,
+    states: list[str] | None,
+    project: str | None,
+    after: datetime | None,
+    before: datetime | None,
+    limit: int,
+) -> dict:
+    """jobd_list restricted to one job array's members.
+
+    An array has at most 1000 members (JobSubmit's count and sweep caps), which
+    is the broker's page cap, so ONE read holds all of it: one snapshot, so
+    `counts` and the rows describe the same jobs without the re-read rounds the
+    per-state path needs. State and any finished_at window are filtered here,
+    with the same defaults as the other paths, and rows come back newest first
+    like every other listing (the broker orders an array by index).
+    """
+    windowed = after is not None or before is not None
+    if states:
+        wanted = list(states)
+    elif windowed:
+        wanted = sorted(TERMINAL_STATES)
+    elif states is None:
+        wanted = list(_LIST_DEFAULT_STATES)
+    else:
+        wanted = [s.value for s in JobState]
+    page, _ = client.list_jobs_with_total(project=project, limit=_WINDOW_PAGE, array_id=array_id)
+    rows: list[dict] = []
+    for r in page:
+        if r.get("state") not in wanted:
+            continue
+        if windowed:
+            fin = _finished(r)
+            if fin is None or (after is not None and fin < after):
+                continue
+            if before is not None and fin >= before:
+                continue
+        rows.append(r)
+    counts = {s: 0 for s in wanted}
+    for r in rows:
+        counts[r["state"]] += 1
+    rows.sort(key=_newest_first)
+    wrapped = wrap_jobs(rows)
+    jobs = [{k: j.get(k) for k in _LIST_SUMMARY_FIELDS} for j in wrapped["jobs"]][:limit]
+    result: dict[str, Any] = {"jobs": jobs, "counts": counts}
+    if windowed:
+        result["window"] = {
+            "finished_after": after.isoformat() if after else None,
+            "finished_before": before.isoformat() if before else None,
+        }
+    if len(rows) > len(jobs):
+        result["truncated"] = len(rows) - len(jobs)
+    return result
+
+
 def jobd_list(client: JobdClient, args: dict) -> dict:
     # Schema defaults are documentation only — the model may omit the key, so
     # apply them here: absent `state` = the active set (a long-lived broker
@@ -533,13 +589,17 @@ def jobd_list(client: JobdClient, args: dict) -> dict:
         after = parse_when("finished_after", args["finished_after"], now)
     if args.get("finished_before") is not None:
         before = parse_when("finished_before", args["finished_before"], now)
+    if after is not None and before is not None and after >= before:
+        raise ArgumentError(
+            f"empty window: finished_after {after.isoformat()} is not before "
+            f"finished_before {before.isoformat()}",
+            "finished_after is the start (inclusive), finished_before the end (exclusive).",
+        )
+    if args.get("array_id") is not None:
+        return _list_array(
+            client, args["array_id"], requested, args.get("project"), after, before, limit
+        )
     if after is not None or before is not None:
-        if after is not None and before is not None and after >= before:
-            raise ArgumentError(
-                f"empty window: finished_after {after.isoformat()} is not before "
-                f"finished_before {before.isoformat()}",
-                "finished_after is the start (inclusive), finished_before the end (exclusive).",
-            )
         return _list_finished_window(client, requested, args.get("project"), after, before, limit)
 
     # One BOUNDED request per requested state (audit 2026-07-15 L-8): the old
