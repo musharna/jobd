@@ -536,11 +536,6 @@ def test_shipped_config_loads_the_same_under_a_non_utf8_locale(loader, name):
     assert ascii_["result"] == expected
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="worker.yaml is read with the locale's encoding (capabilities.py:226); "
-    "under a non-UTF-8 locale a valid UTF-8 file is refused with WorkerConfigError",
-)
 def test_worker_yaml_with_utf8_comment_loads_under_a_non_utf8_locale(tmp_path):
     cfg = tmp_path / "worker.yaml"
     cfg.write_text("# GPU off — shared desk machine\ngpu: false\ntags: [quiet]\n", "utf-8")

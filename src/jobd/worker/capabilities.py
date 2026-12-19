@@ -223,7 +223,7 @@ def _load_config_overrides() -> dict:
         return {}
     source = "JOBD_WORKER_CONFIG" if os.environ.get("JOBD_WORKER_CONFIG") else "default path"
     try:
-        data = yaml.safe_load(p.read_text())
+        data = yaml.safe_load(p.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError, ValueError) as e:
         raise WorkerConfigError(
             f"worker config {str(p)!r} ({source}) cannot be read: {type(e).__name__}: {e}"
