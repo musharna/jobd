@@ -32,17 +32,23 @@ app = typer.Typer(
     help="Submit and monitor jobs on jobd.",
     # Bare `job` printed a usage error instead of help (audit 2026-07-12).
     no_args_is_help=True,
-    epilog=(
-        "Environment:\n"
-        "  JOBD_URL        broker base URL (default: http://127.0.0.1:8765)\n"
-        "  JOBD_API_TOKEN  bearer token; required unless the broker allows no-auth\n"
-        "\n"
-        "Examples:\n"
-        "  job submit -- python train.py --epochs 10\n"
-        "  job submit --gpu --host laptop -- bash run.sh\n"
-        "  job list --state running\n"
-        "  job logs 123 --tail 200\n"
-        "  job status 123 --watch\n"
+    # Typer's rich help joins the lines of an epilog paragraph into one and
+    # breaks only at a blank line, so each line here is its own paragraph (an
+    # empty one prints the blank line). Single newlines printed all of this on
+    # one line.
+    epilog="\n\n".join(
+        [
+            "Environment:",
+            "JOBD_URL        broker base URL (default: http://127.0.0.1:8765)",
+            "JOBD_API_TOKEN  bearer token; required unless the broker allows no-auth",
+            "",
+            "Examples:",
+            "job submit --project demo -- python train.py --epochs 10",
+            "job submit --project demo --gpu --host laptop -- bash run.sh",
+            "job list --state running",
+            "job logs 123 --tail 200",
+            "job status 123 --watch",
+        ]
     ),
 )
 
@@ -985,7 +991,19 @@ def list_jobs(
             total = int(r.headers.get("X-Total-Count", len(jobs)))
         except (TypeError, ValueError):
             total = len(jobs)
-        state_by_id = {j["id"]: j["state"] for j in jobs}
+        state_by_id: dict[int, str | None] = {j["id"]: j["state"] for j in jobs}
+        # A parent off this page (filtered out by --state/--project, or past the
+        # limit) is read from the broker: marked from the page alone, every such
+        # parent showed ⧖, a completed one included. A parent the broker no longer
+        # has (retention) is marked ?: its state is unknown, not pending.
+        parents = dict.fromkeys(d for j in jobs for d in j.get("depends_on") or [])
+        for d in [p for p in parents if p not in state_by_id]:
+            try:
+                state_by_id[d] = c.get(f"/jobs/{d}").json()["state"]
+            except BrokerRefusal as e:
+                if e.status_code != 404:
+                    raise
+                state_by_id[d] = None
         for j in jobs:
             typer.echo(
                 f"{j['id']:>5}  {j['state']:>10}  {j['project']:>20}  {' '.join(j['cmd'])[:80]}"
@@ -996,10 +1014,13 @@ def list_jobs(
             if deps:
                 parts = []
                 for d in deps:
-                    st = state_by_id.get(d)
-                    mark = (
-                        "✓" if st == "completed" else ("✗" if st in TERMINAL_FAIL_STATES else "⧖")
-                    )
+                    st = state_by_id[d]
+                    if st is None:
+                        mark = "?"
+                    elif st == "completed":
+                        mark = "✓"
+                    else:
+                        mark = "✗" if st in TERMINAL_FAIL_STATES else "⧖"
                     parts.append(f"{d}{mark}")
                 typer.echo(f"  deps: {' '.join(parts)}")
             if j.get("warning"):
@@ -1460,7 +1481,9 @@ def classify(cmd: str):
         typer.echo(json.dumps(r.json(), indent=2))
 
 
-projects_app = typer.Typer(help="Manage project priorities.")
+# no_args_is_help, as on `app` and `fleet_app`: bare `job projects` exited 2
+# with "Missing command." instead of listing its subcommands.
+projects_app = typer.Typer(no_args_is_help=True, help="Manage project priorities.")
 app.add_typer(projects_app, name="projects")
 
 from job_cli.fleet import fleet_app  # noqa: E402  # circular-safe: fleet imports _client lazily
@@ -1586,6 +1609,8 @@ _GRAPH_GLYPHS: dict[str, str] = {
     "cancelled": "⊘",
     "preempted": "⊘",
     "orphaned": "⊘",
+    # Never dispatched and given up on: a failed-side terminal like orphaned.
+    "scheduling_timeout": "⊘",
 }
 _GRAPH_DOT_COLORS: dict[str, str] = {
     "completed": "green",
@@ -1597,6 +1622,7 @@ _GRAPH_DOT_COLORS: dict[str, str] = {
     "cancelled": "magenta",
     "preempted": "magenta",
     "orphaned": "red",
+    "scheduling_timeout": "red",
 }
 
 
@@ -1629,10 +1655,16 @@ def _filter_recent(jobs: list[dict], since: timedelta) -> list[dict]:
 
 
 def _orphan_ids(jobs: list[dict]) -> set[int]:
-    """Children of any failed/cancelled/preempted parent visible in `jobs`."""
+    """Children of any failed/cancelled/preempted parent visible in `jobs`.
+
+    A depends_on_any_exit child is never one: the broker runs it on any terminal
+    parent state and never cascade-cancels it (`_cascade_on_parent_terminal`).
+    """
     by_id = {j["id"]: j for j in jobs}
     orphans: set[int] = set()
     for j in jobs:
+        if j.get("depends_on_any_exit"):
+            continue
         for parent_id in j.get("depends_on") or []:
             parent = by_id.get(parent_id)
             if parent is None:

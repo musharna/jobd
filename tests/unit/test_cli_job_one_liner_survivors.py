@@ -30,8 +30,8 @@ def job(state: str = "completed", cmd: list[str] | None = None) -> dict:
         ("cancelled", "⊘"),
         ("preempted", "⊘"),
         ("orphaned", "⊘"),
+        ("scheduling_timeout", "⊘"),
         # A state this table does not know is marked, not dropped.
-        ("scheduling_timeout", "?"),
         ("something_new", "?"),
     ],
 )
