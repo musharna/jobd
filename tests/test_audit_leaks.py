@@ -451,13 +451,6 @@ def _submit(c: TestClient) -> int:
     return r.json()["id"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "the broker never disposes its SQLAlchemy engine: after lifespan shutdown "
-        "the pooled SQLite connections (db, -wal, -shm fds) stay open"
-    ),
-)
 def test_broker_shutdown_closes_its_sqlite_connections(broker, tmp_path):
     app = broker()
     db_dir = tmp_path / "db"
