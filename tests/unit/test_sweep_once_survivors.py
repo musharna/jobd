@@ -47,6 +47,11 @@ def _ago(seconds: float) -> datetime:
     return T - timedelta(seconds=seconds)
 
 
+def _ago_iso(seconds: float) -> str:
+    """`_ago` as an event payload carries it: stored naive UTC, written with its offset."""
+    return _ago(seconds).replace(tzinfo=UTC).isoformat()
+
+
 class _TickingClock(datetime):
     """`datetime.now` for the sweeper module: T on the first read, then one second
     later on every read after it. The sweep reads the clock once and passes that
@@ -296,7 +301,7 @@ def test_offline_spares_a_worker_that_heartbeats_mid_sweep(rig):
     assert rig.get_worker(other).state == "offline"
     silent = {"w1": 300, "w2": 200}[other]
     assert rig.events("worker_offline") == [
-        _event("worker_offline", host=other, last_heartbeat=_ago(silent).isoformat())
+        _event("worker_offline", host=other, last_heartbeat=_ago_iso(silent))
     ]
 
 
@@ -313,7 +318,7 @@ def test_stale_spares_a_worker_that_heartbeats_mid_sweep(rig):
     assert rig.get_worker(other).state == "stale"
     silent = {"w1": 90, "w2": 80}[other]
     assert rig.events("worker_stale", "worker_offline") == [
-        _event("worker_stale", host=other, last_heartbeat=_ago(silent).isoformat())
+        _event("worker_stale", host=other, last_heartbeat=_ago_iso(silent))
     ]
 
 
@@ -392,8 +397,8 @@ def test_offline_spares_a_heartbeat_that_lands_exactly_on_the_cutoff(rig):
     assert rig.get_worker(other).state == "offline"
     silent = {"w1": 300, "w2": 200}[other]
     assert rig.events("worker_offline", "worker_stale") == [
-        _event("worker_offline", host=other, last_heartbeat=_ago(silent).isoformat()),
-        _event("worker_stale", host=spared, last_heartbeat=_ago(120).isoformat()),
+        _event("worker_offline", host=other, last_heartbeat=_ago_iso(silent)),
+        _event("worker_stale", host=spared, last_heartbeat=_ago_iso(120)),
     ]
 
 
@@ -410,7 +415,7 @@ def test_offline_does_not_re_announce_a_worker_already_offline(rig):
     assert rig.get_worker(other).state == "offline"
     silent = {"w1": 300, "w2": 200}[other]
     assert rig.events("worker_offline", "worker_stale") == [
-        _event("worker_offline", host=other, last_heartbeat=_ago(silent).isoformat())
+        _event("worker_offline", host=other, last_heartbeat=_ago_iso(silent))
     ]
 
 
@@ -427,7 +432,7 @@ def test_stale_spares_a_heartbeat_that_lands_exactly_on_the_cutoff(rig):
     assert rig.get_worker(other).state == "stale"
     silent = {"w1": 90, "w2": 80}[other]
     assert rig.events("worker_stale", "worker_offline") == [
-        _event("worker_stale", host=other, last_heartbeat=_ago(silent).isoformat())
+        _event("worker_stale", host=other, last_heartbeat=_ago_iso(silent))
     ]
 
 
@@ -444,7 +449,7 @@ def test_stale_does_not_overwrite_a_worker_that_left_online_mid_sweep(rig):
     assert rig.get_worker(other).state == "stale"
     silent = {"w1": 90, "w2": 80}[other]
     assert rig.events("worker_stale", "worker_offline") == [
-        _event("worker_stale", host=other, last_heartbeat=_ago(silent).isoformat())
+        _event("worker_stale", host=other, last_heartbeat=_ago_iso(silent))
     ]
 
 
@@ -533,7 +538,7 @@ def test_assigned_reclaim_windows_and_orphan_record(rig):
             job_id=dead,
             project="p",
             worker="dead",
-            last_heartbeat=_ago(301).isoformat(),
+            last_heartbeat=_ago_iso(301),
             termination_reason="worker_died",
         ),
         _event(
@@ -664,7 +669,7 @@ def test_wall_clock_backstop_edges_grace_and_orphan_record(rig):
             job_id=over,
             project="p",
             worker="wk1",
-            last_heartbeat=_ago(5).isoformat(),
+            last_heartbeat=_ago_iso(5),
             termination_reason="wall_clock_exceeded",
         ),
         _event(
@@ -728,7 +733,7 @@ def test_running_reclaim_windows_requeue_and_orphan_record(rig):
             job_id=dead,
             project="p",
             worker="dead",
-            last_heartbeat=_ago(400).isoformat(),
+            last_heartbeat=_ago_iso(400),
             termination_reason="worker_died",
         ),
         _event(

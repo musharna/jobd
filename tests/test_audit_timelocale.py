@@ -428,11 +428,6 @@ def test_output_pruned_at_carries_a_utc_offset(client, app, monkeypatch, local_z
     assert body["pruned_at"] == "2026-03-08T07:30:00+00:00"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="sweeper's worker_offline/worker_stale/job_orphaned events write "
-    "last_heartbeat as naive isoformat with no UTC offset (sweeper.py:875,897,908)",
-)
 def test_worker_offline_event_last_heartbeat_carries_a_utc_offset(client, app, local_zone):
     from jobd.broker.sweeper import sweep_once
     from jobd.events import EVENTS_FILENAME
