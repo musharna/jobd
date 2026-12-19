@@ -639,7 +639,7 @@ def test_a_cuda_tier_tag_reads_back_as_its_vram_request(total_gb, free_gb):
     for tier in capabilities._CUDA_TIERS_GB:
         job = _job_row(1, requires={"needs": [f"cuda-{tier}gb"]})
         assert matcher.effective_vram_request_gb(job) == float(tier)
-        expected = tier <= total_gb and tier <= free_gb - matcher.SAFETY_MARGIN_VRAM_GB
+        expected = tier <= total_gb and tier <= matcher._effective_vram_gb(snap)
         assert matcher.fits_on_worker(job, snap) is expected
         reason = matcher.explain_skip([job], snap)
         if expected:

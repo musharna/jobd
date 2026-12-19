@@ -177,7 +177,7 @@ def refuse_admission(
             snapshots = _build_snapshots(list(online))
             # The same per-host filters /next-job applies before it offers this
             # job to a worker: the exclusion set, and the worker's mount_roots
-            # (one that advertises roots, none of which prefixes the cwd, is
+            # (one that advertises roots, none of which covers the cwd, is
             # never offered it; one that advertises none is). Counting a worker
             # /next-job would skip requeued the job to nobody: QUEUED for good.
             elig = [
