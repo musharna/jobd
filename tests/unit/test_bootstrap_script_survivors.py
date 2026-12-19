@@ -109,6 +109,7 @@ cat > ~/.config/jobd/worker.env <<'JOBD_FLEET_EOF_7f3a'
 JOBD_URL=http://127.0.0.1:9999
 JOBD_API_TOKEN=sekrit-fleet-token-123
 JOBD_WORKER_HOST=gpubox
+JOBD_WORKER_TAGS=gpu, big-vram
 JOBD_FLEET_EOF_7f3a
 chmod 600 ~/.config/jobd/worker.env
 cat > ~/.config/systemd/user/job-worker.service <<'JOBD_FLEET_EOF_7f3a'
@@ -327,6 +328,7 @@ def test_a_systemd_bootstrap_leaves_these_files_and_makes_these_calls_in_order(t
     assert (box.home / "jobd-worker/update-worker.sh").read_text() == assets.updater
     assert (box.home / ENV_FILE).read_text() == (
         f"JOBD_URL={BROKER}\nJOBD_API_TOKEN={TOKEN}\nJOBD_WORKER_HOST={HOST}\n"
+        "JOBD_WORKER_TAGS=gpu,cuda\n"
     )
     # The real unit text, written whole and byte for byte.
     written = {u: (box.home / u).read_text(encoding="utf-8") for u in UNIT_FILES}
@@ -459,11 +461,12 @@ def test_hostile_values_reach_the_installer_as_single_inert_arguments(tmp_path, 
         "--tags",
         hostile["tags"],
     ]
-    # The secret and the other two values arrive in the env file byte for byte.
+    # The secret and the other three values arrive in the env file byte for byte.
     assert (box.home / ENV_FILE).read_text() == (
         f"JOBD_URL={hostile['broker_url']}\n"
         f"JOBD_API_TOKEN={nasty_token}\n"
         f"JOBD_WORKER_HOST={hostile['host_name']}\n"
+        f"JOBD_WORKER_TAGS={hostile['tags']}\n"
     )
 
     benign_box = _box(tmp_path / "benign")

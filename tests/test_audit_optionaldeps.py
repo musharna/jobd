@@ -134,11 +134,6 @@ def _run_job_cli(monkeypatch, argv: list[str]) -> int | str | None:
     return done.value.code
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=FileNotFoundError,
-    reason="job fleet add: no ssh on PATH is a FileNotFoundError traceback, not a one-line error",
-)
 @respx.mock
 def test_fleet_add_without_ssh_says_ssh_is_missing(tmp_path, monkeypatch, capsys):
     """`fleet add` runs `subprocess.run(["ssh", ...])` bare; `job`'s main()

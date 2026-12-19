@@ -38,6 +38,9 @@ _ASSET_NAMES = ("install-worker.sh", "update-worker.sh")
 # ASCII [0-9] and fullmatch, as bash's `[[ =~ ^[0-9]+...$ ]]` reads it: in Python
 # `\d` is any Unicode digit and `$` also matches before a final newline.
 _VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+# The X.Y.Z release a version string starts with, for ordering drift in `fleet
+# status` (a pre-release or dev suffix after it is not ordered, only compared).
+_RELEASE_RE = re.compile(r"([0-9]+)\.([0-9]+)\.([0-9]+)")
 
 fleet_app = typer.Typer(no_args_is_help=True, help="Bootstrap and inspect fleet workers.")
 
@@ -57,8 +60,8 @@ def _asset(name: str) -> str:
 # --- generated systemd user units -------------------------------------------
 # These mirror scripts/job-worker.service / jobd-worker-update.{service,timer},
 # with the EDIT-me placeholders resolved: one shared EnvironmentFile carries
-# JOBD_URL / JOBD_API_TOKEN / JOBD_WORKER_HOST (a second copy of the token is a
-# second thing to rotate), and ExecStart points at the pushed updater copy —
+# JOBD_URL / JOBD_API_TOKEN / JOBD_WORKER_HOST, plus JOBD_WORKER_TAGS for
+# --tags (a second copy of the token is a second thing to rotate), and ExecStart points at the pushed updater copy —
 # NOT %h/jobd/scripts/... which only exists on hosts with a git clone.
 # tests/test_fleet_cli.py pins the load-bearing directives (KillMode,
 # TimeoutStopSec, Restart, drain rationale) to the committed template so the
@@ -142,6 +145,11 @@ def _bootstrap_script(
     """The single script piped to `ssh <target> bash -s`. Secrets appear only
     inside heredoc bodies on stdin — never on an argv on either side."""
     env_file = f"JOBD_URL={broker_url}\nJOBD_API_TOKEN={token}\nJOBD_WORKER_HOST={host_name}\n"
+    if tags:
+        # The worker reads extra tags only from JOBD_WORKER_TAGS (appended to
+        # auto-detection), and the units load only this file: install-worker.sh
+        # just prints an export hint for --tags.
+        env_file += f"JOBD_WORKER_TAGS={tags}\n"
     # shlex.quote every value spliced into the remote command line (audit
     # 2026-07-24 S1). `version` is the one that matters: it defaults to a
     # string the BROKER hands us over /health, so an unquoted splice let a
@@ -281,9 +289,19 @@ def fleet_add(
             systemd=not no_systemd,
         )
 
-    proc = subprocess.run(["ssh", target, "bash -s"], input=script, text=True)
+    try:
+        proc = subprocess.run(["ssh", target, "bash -s"], input=script, text=True)
+    except OSError as e:
+        typer.echo(
+            f"fleet add: cannot run ssh: {e.strerror or e}. "
+            "fleet add needs an OpenSSH client on PATH.",
+            err=True,
+        )
+        raise typer.Exit(1) from None
     if proc.returncode != 0:
-        typer.echo(f"fleet add: bootstrap on {target} failed (ssh exit {proc.returncode})")
+        typer.echo(
+            f"fleet add: bootstrap on {target} failed (ssh exit {proc.returncode})", err=True
+        )
         raise typer.Exit(1)
     if dry_run:
         return
@@ -317,14 +335,44 @@ def fleet_add(
     raise typer.Exit(1)
 
 
+def _release(version: str) -> tuple[int, ...] | None:
+    m = _RELEASE_RE.match(version)
+    return tuple(int(g) for g in m.groups()) if m else None
+
+
+def _drift_label(worker_version: str | None, broker_version: str) -> str:
+    """How a worker's version stands against the broker's: behind, ahead of, or
+    (when the X.Y.Z releases tie or will not parse) merely different."""
+    if worker_version == broker_version:
+        return ""
+    if not worker_version:
+        # Workers before 0.5.22 report no version: older than any broker that asks.
+        relation = "behind"
+    else:
+        worker, broker = _release(worker_version), _release(broker_version)
+        if worker is None or broker is None or worker == broker:
+            relation = "differs from"
+        elif worker < broker:
+            relation = "behind"
+        else:
+            relation = "ahead of"
+    return f"  ⚠ {relation} broker ({broker_version})"
+
+
 @fleet_app.command("status")
-def fleet_status():
+def fleet_status(
+    version: str = typer.Option(
+        "",
+        "--version",
+        help="Broker version to compare workers against (default: the broker's own, from /health)",
+    ),
+):
     """Fleet at a glance: every worker's version vs the broker's, state, and
     load — the drift the version_drift sweep event warns about, on demand."""
     from job_cli.cli import _client
 
     with _client() as c:
-        broker_version = _broker_version(c)
+        broker_version = version or _broker_version(c)
         r = c.get("/workers")
         r.raise_for_status()
         workers = r.json()
@@ -335,7 +383,7 @@ def fleet_status():
         return
     for w in sorted(workers, key=lambda x: x.get("host", "")):
         v = w.get("version") or "pre-0.5.22"
-        drift = "" if v == broker_version else f"  ⚠ behind broker ({broker_version})"
+        drift = _drift_label(w.get("version"), broker_version)
         typer.echo(
             f"{w.get('host')}: {v}  state={w.get('state')}  "
             f"running={w.get('running')}/{w.get('max_concurrent')}{drift}"
