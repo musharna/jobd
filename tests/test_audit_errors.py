@@ -218,17 +218,7 @@ def _app_kwargs(tmp_path: Path) -> dict:
             ),
         ),
         ("JOBD_VERSION_DRIFT_WARN_HOURS", "nan"),
-        pytest.param(
-            "JOBD_ORPHAN_SETTLE_S",
-            "nan",
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason=(
-                    "envnum.env_number(kind=float) accepts 'nan', so build_app passes "
-                    "JOBD_ORPHAN_SETTLE_S=nan and a worker-gone orphan never settles"
-                ),
-            ),
-        ),
+        ("JOBD_ORPHAN_SETTLE_S", "nan"),
     ],
 )
 def test_broker_refuses_to_boot_on_a_non_finite_float_knob_naming_it(
