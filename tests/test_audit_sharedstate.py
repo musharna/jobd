@@ -105,14 +105,6 @@ def _make_app(root: Path, projects_yaml: Path, profiles_yaml: Path, classifier_y
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "dispatch_skip dedup entries are evicted only by the same host's next idle "
-        "/next-job poll, so a deleted worker's entries (for jobs long cancelled) "
-        "stay in the broker's memory forever"
-    ),
-)
 def test_dispatch_skip_entries_of_a_deleted_worker_are_evicted(app):
     """routes/workers.py:409 says the eviction exists "so a job that ran or was
     cancelled doesn't leak memory". It runs only inside a poll from the SAME host
