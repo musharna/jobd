@@ -83,3 +83,14 @@ def test_split_relative_reads_a_window_with_or_without_whitespace(text, want):
 def test_split_relative_refuses_what_is_not_a_window(text):
     assert split_relative("2h") == ("2", "h")  # positive control
     assert split_relative(text) is None
+
+
+def test_the_relative_pattern_is_anchored_in_itself():
+    """#394's CodeQL run flagged `(\\d+)\\s*([hdw])` (py/polynomial-redos, high):
+    the query does not read fullmatch as an anchor, so request text reaching
+    it counted as an unanchored search. The anchors live in the pattern."""
+    from jobd.timewindow import _RELATIVE
+
+    assert split_relative(" 12 h ") == ("12", "h")  # positive control
+    assert _RELATIVE.pattern.startswith("^") and _RELATIVE.pattern.endswith("\\Z")
+    assert split_relative("0" * 10_000) is None

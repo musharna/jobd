@@ -10,8 +10,10 @@ from datetime import MINYEAR, UTC, date, datetime, timedelta
 _UNITS = {"h": "hours", "d": "days", "w": "weeks"}
 _DIGITS = re.compile(r"\d+")  # any Unicode decimal digit: what int() reads as one
 # The one spelling of a relative window: digits, then the unit, whitespace
-# allowed between ('2 h', as the MCP tools have always read it).
-_RELATIVE = re.compile(r"(\d+)\s*([hdw])")
+# allowed between ('2 h', as the MCP tools have always read it). Anchored in
+# the pattern, not only by the call: CodeQL's polynomial-ReDoS query does not
+# read fullmatch as an anchor, and flagged this unanchored (#394).
+_RELATIVE = re.compile(r"^(\d+)\s*([hdw])\Z")
 # A UTC offset that ends the value, in the spellings fromisoformat reads (+05,
 # +0500, +05:00, +05:00:00.5). It has no sign or Z after its first character,
 # so its leftmost match starts at the value's last sign.
@@ -25,7 +27,7 @@ def split_relative(s: str) -> tuple[str, str] | None:
     Every surface reads the form through this, then bounds it with
     relative_window, so `2 h` cannot be a window on one and an error on another.
     """
-    m = _RELATIVE.fullmatch(s.strip())
+    m = _RELATIVE.match(s.strip())
     return (m.group(1), m.group(2)) if m else None
 
 
