@@ -22,7 +22,8 @@ import httpx
 
 
 class BrokerUnreachable(Exception):
-    """Network failure — DNS, connect refused, TLS, connect timeout.
+    """Network failure — DNS, connect refused, TLS, connect timeout — or an HTTP
+    redirect from JOBD_URL (`kind="redirect"`): the broker is not at that address.
 
     Carries `kind` and `hint` because the operator's next move diverges sharply
     by cause, and the raw exception text does not say which happened. A refused
@@ -209,6 +210,26 @@ class JobdClient:
             raise BrokerRefusal(
                 f"broker {r.status_code}", status_code=r.status_code, detail=detail or ""
             )
+        # The client does not follow redirects (following one would resend the
+        # Bearer token to wherever the Location points, and turns a POST into a
+        # GET), so a 3xx is the final answer here. It is not the broker's answer:
+        # a jobd broker does not redirect the paths this client calls, so something at
+        # JOBD_URL (a proxy sending http to https) said the broker is elsewhere.
+        # Returned as a success, its HTML body reached r.json() and every
+        # caller tracebacked on JSONDecodeError.
+        if 300 <= r.status_code < 400:
+            location = r.headers.get("location", "")
+            raise BrokerUnreachable(
+                f"HTTP {r.status_code} redirect to {location or '(no Location)'} "
+                f"(JOBD_URL={self.base_url})",
+                kind="redirect",
+                hint=(
+                    "JOBD_URL answered with a redirect, so something there (typically a "
+                    "proxy sending http to https) says the broker is at another address. "
+                    "jobd does not follow redirects; set JOBD_URL to the scheme, host and "
+                    "port of the redirect target"
+                ),
+            )
         return r
 
     def _unreachable(self, e: httpx.TransportError) -> BrokerUnreachable:
@@ -378,6 +399,20 @@ CHECKPOINT_COMPLETE_TOKEN = "jobd-checkpoint-complete"
 _preempt_state: dict = {"sigterm_at": None, "grace_s": None, "fn": None}
 
 
+def _grace_from_env() -> float:
+    """The worker-set `JOBD_CHECKPOINT_GRACE_S`, or 60.0 when unset or unreadable."""
+    grace_raw = os.environ.get("JOBD_CHECKPOINT_GRACE_S")
+    try:
+        grace_s = float(grace_raw) if grace_raw else 60.0
+    except ValueError:
+        grace_s = 60.0
+    # float() reads "nan" as well; it is no more a number of seconds than
+    # "not-a-number" is, and every comparison a checkpoint makes with it is False.
+    if math.isnan(grace_s):
+        grace_s = 60.0
+    return grace_s
+
+
 def install_preemption_handler(checkpoint_fn: Callable[[float], None]) -> None:
     """Install a SIGTERM handler that calls `checkpoint_fn(time_remaining)`,
     prints the `jobd-checkpoint-complete` sentinel on success, and exits.
@@ -394,6 +429,9 @@ def install_preemption_handler(checkpoint_fn: Callable[[float], None]) -> None:
     text that is not valid UTF-8 is logged with backslash escapes. A further
     SIGTERM while `checkpoint_fn` runs is ignored: the checkpoint runs once, and
     `time_remaining()` counts from the first SIGTERM, as the worker's SIGKILL does.
+    Only the process that called this checkpoints: a process forked from it (a
+    DataLoader worker) inherits the handler, and on SIGTERM it ends as SIGTERM's
+    default action ends it, without running `checkpoint_fn` or writing the sentinel.
 
     `checkpoint_fn` runs inside the SIGTERM handler, so it must use only
     async-signal-safe operations: prefer writing state to the
@@ -405,23 +443,27 @@ def install_preemption_handler(checkpoint_fn: Callable[[float], None]) -> None:
     the handler still installs (so test scripts work) and reports a 60s
     grace.
     """
-    grace_raw = os.environ.get("JOBD_CHECKPOINT_GRACE_S")
-    try:
-        grace_s = float(grace_raw) if grace_raw else 60.0
-    except ValueError:
-        grace_s = 60.0
-    # float() reads "nan" as well; it is no more a number of seconds than
-    # "not-a-number" is, and every comparison a checkpoint makes with it is False.
-    if math.isnan(grace_s):
-        grace_s = 60.0
-    _preempt_state["grace_s"] = grace_s
+    _preempt_state["grace_s"] = _grace_from_env()
     _preempt_state["sigterm_at"] = None
     _preempt_state["fn"] = checkpoint_fn
     # One count per install. next() is a single C call, so no other signal
     # handler can run between taking a number and reading it.
     deliveries = itertools.count()
+    installer = os.getpid()
 
     def _handler(_signum, _frame):
+        # A forked child inherits this handler, and the worker's preempt
+        # (`systemctl kill` on the scope) signals every process in the job, a
+        # DataLoader's forked workers included. Each of those ran checkpoint_fn
+        # from its stale fork-time state into the same checkpoint dir and wrote
+        # the sentinel, which the worker takes as "the checkpoint is durable"
+        # from whichever process wrote it first. The checkpoint belongs to the
+        # process that installed the handler; any other ends as SIGTERM's
+        # default action ends it.
+        if os.getpid() != installer:
+            _signal.signal(_signal.SIGTERM, _signal.SIG_DFL)
+            _signal.raise_signal(_signal.SIGTERM)
+            return
         # A second SIGTERM while the checkpoint runs is ignored. It arrives
         # when the worker signals the whole scope (`systemctl kill`, every
         # process in the cgroup) and a launcher in it (torchrun, accelerate)
@@ -479,7 +521,8 @@ def time_remaining() -> float:
     """
     grace_s = _preempt_state.get("grace_s")
     if grace_s is None:
-        grace_s = 60.0
+        # Not installed yet: the grace is still the worker's, not a constant.
+        grace_s = _grace_from_env()
     sigterm_at = _preempt_state.get("sigterm_at")
     # Floored before SIGTERM too: a negative JOBD_CHECKPOINT_GRACE_S was
     # returned as it was, contradicting "never returns negative".

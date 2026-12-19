@@ -623,11 +623,6 @@ def test_ping_timeout_option_never_misreports_a_healthy_broker(healthy_broker_on
         assert r.exit_code == 2 and "--timeout" in r.stderr, (value, r.output)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="JobdClient translates only 4xx/5xx; a 3xx (proxy redirect to https) "
-    "reaches r.json() and main() lets JSONDecodeError out as a raw traceback",
-)
 def test_main_turns_a_redirecting_broker_into_a_diagnostic(monkeypatch):
     """main(): 'a down or erroring broker yields a one-line diagnostic + a
     clean exit code instead of a raw traceback'."""
