@@ -385,7 +385,9 @@ def submit(
         body["retry_delay_s"] = retry_delay
     if vram_required is not None:
         body["vram_gb"] = vram_required
-    _refuse_non_utf8(body)
+    # Each body is checked by _refuse_non_utf8 once it is complete, just before
+    # it is sent: checked here, a --stdin line or a --sweep value added later
+    # reached the encoder unchecked (review of #384).
     if stdin_mode:
         # Line-per-job batch: distinct commands don't fit the array machinery
         # (arrays share ONE template with {key} substitution), so each line is
@@ -401,14 +403,30 @@ def submit(
         if wait or explain:
             typer.secho("--stdin doesn't support --wait/--explain", fg="red", err=True)
             raise typer.Exit(2)
+        try:
+            text = sys.stdin.read()
+        except UnicodeDecodeError:
+            # A strict-UTF-8 stdin (the usual locale) fails on the read itself;
+            # one with surrogateescape (a C/POSIX locale) carries the bytes as
+            # surrogates, which the per-line check below refuses.
+            typer.secho(
+                "--stdin: the input is not UTF-8 text, which the broker's API cannot "
+                "carry; nothing was submitted",
+                fg="red",
+                err=True,
+            )
+            raise typer.Exit(2) from None
         lines = [
-            ln.strip()
-            for ln in sys.stdin.read().splitlines()
-            if ln.strip() and not ln.strip().startswith("#")
+            ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")
         ]
         if not lines:
             typer.secho("--stdin: no commands on stdin", fg="red", err=True)
             raise typer.Exit(2)
+        # Every line's body is checked before the first is sent, so a line the
+        # API cannot carry refuses the batch whole rather than part-way.
+        batch = [{**body, "cmd": ["bash", "-c", line]} for line in lines]
+        for b in batch:
+            _refuse_non_utf8(b)
         # A refusal mid-batch stops the batch and says so (audit 2026-07-24
         # Q2). The previous `r.json()["id"]` raised a bare KeyError on any 4xx
         # — an admission block, a bad project, a broker restart — killing the
@@ -418,9 +436,7 @@ def submit(
         # print the same error once per line.
         ids: list[int] = []
         with _client() as c:
-            for line in lines:
-                b = dict(body)
-                b["cmd"] = ["bash", "-c", line]
+            for line, b in zip(lines, batch, strict=True):
                 try:
                     r = c.post("/submit", json=b)
                 except BrokerRefusal as e:
@@ -467,6 +483,7 @@ def submit(
             raise typer.Exit(2)
         axes = _parse_sweep_axes(sweep)
         body["sweep"] = axes
+    _refuse_non_utf8(body)
     if explain:
         with _client() as c:
             r = c.post("/resolve", json=body)

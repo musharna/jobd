@@ -4,14 +4,20 @@ The audit tests (test_audit_serialization.py, test_audit_hostile.py) drive `job
 wait` over a body that arrives in one read, and refuse a non-UTF-8 command. A
 live stream arrives in pieces: a CRLF can be split between two reads, a
 character between two more, and a stream can end on the CR of its last blank
-line. And a command is not the only text in a submit: the cwd and the options
-are sent too. Each case sits beside a control that sends the same thing in the
-shape the audit tests already pass on.
+line. And a command is not the only text in a submit: the cwd, the options,
+the --sweep values and every --stdin line are sent too (review of #384: the
+check ran before the sweep and the stdin lines were added). Each case sits
+beside a control that sends the same thing in the shape the audit tests
+already pass on.
 """
 
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
+import textwrap
 
 import httpx
 import pytest
@@ -89,8 +95,9 @@ def test_bytes_that_are_not_utf8_are_shown_replaced_not_raised(capsys):
     [
         (["--cwd", "/tmp/\udcff", "--", "cat", "x"], "/tmp/\udcff"),
         (["--cwd", "/tmp", "--needs", "cuda-\udcff", "--", "cat", "x"], "cuda-\udcff"),
+        (["--cwd", "/tmp", "--sweep", "lr=1,\udcff", "--", "cat", "{lr}"], "\udcff"),
     ],
-    ids=["cwd", "nested-option"],
+    ids=["cwd", "nested-option", "sweep-value"],
 )
 def test_submit_refuses_any_text_that_is_not_utf8_before_sending(monkeypatch, args, bad):
     reply = {"id": 1, "state": "queued", "project": "p", "cmd": ["cat", "x"], "warning": None}
@@ -107,3 +114,68 @@ def test_submit_refuses_any_text_that_is_not_utf8_before_sending(monkeypatch, ar
     assert r.exit_code == 2
     assert f"{bad!r} is not UTF-8 text" in r.stderr, r.stderr
     assert len(broker.requests) == 1, "nothing is sent"
+
+
+# A real interpreter reading a real pipe: how stdin bytes become text is the
+# interpreter's (its locale, or PYTHONIOENCODING), not the test runner's.
+_STDIN_DRIVER = textwrap.dedent(
+    """
+    import atexit, json, sys
+    import httpx
+    import job_cli.cli as cli
+    from jobd.client import JobdClient
+
+    sent = []
+    record_to = sys.argv[1]  # read now: sys.argv is replaced below
+    atexit.register(lambda: open(record_to, "w").write(json.dumps(sent)))
+
+    def handler(request):
+        sent.append(json.loads(request.content)["cmd"][2])
+        return httpx.Response(200, json={"id": len(sent)})
+
+    def factory():
+        c = JobdClient(base_url="http://broker.test")
+        c._client = httpx.Client(transport=httpx.MockTransport(handler))
+        return c
+
+    cli._client = factory
+    sys.argv = ["job", *sys.argv[2:]]
+    cli.main()
+    """
+)
+
+
+@pytest.mark.parametrize(
+    "decoding",
+    ["utf-8:surrogateescape", "utf-8:strict"],
+    ids=["surrogates-reach-the-body", "the-read-itself-fails"],
+)
+def test_a_stdin_batch_with_a_line_that_is_not_utf8_sends_nothing(tmp_path, decoding):
+    driver = tmp_path / "driver.py"
+    driver.write_text(_STDIN_DRIVER)
+    env = {**os.environ, "PYTHONIOENCODING": decoding}
+    env.pop("PYTHONUTF8", None)
+
+    def submit(stdin: bytes) -> tuple[subprocess.CompletedProcess, list[str]]:
+        record = tmp_path / "sent.json"
+        argv = ["submit", "-p", "p", "--cwd", "/tmp", "--stdin"]
+        done = subprocess.run(
+            [sys.executable, str(driver), str(record), *argv],
+            input=stdin,
+            capture_output=True,
+            env=env,
+            timeout=120,
+        )
+        return done, json.loads(record.read_text())
+
+    # Control: the same interpreter and pipe take a UTF-8 batch whole.
+    done, sent = submit("echo a\necho é\n".encode())
+    assert (done.returncode, sent) == (0, ["echo a", "echo é"]), done.stderr
+    assert done.stdout.decode() == "1\techo a\n2\techo é\n"
+
+    # The second line holds a byte that is not UTF-8: the batch is refused
+    # before its first line is sent, so no part of it lands.
+    done, sent = submit(b"echo a\necho \xff\n")
+    assert b"Traceback" not in done.stderr, done.stderr.decode(errors="replace")
+    assert (done.returncode, sent, done.stdout) == (2, [], b"")
+    assert b"is not UTF-8 text" in done.stderr, done.stderr
