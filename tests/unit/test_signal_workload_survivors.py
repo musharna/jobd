@@ -48,7 +48,8 @@ UNIT = "jobd-signalprobe-4242.scope"
 # The format strings the function logs, written out in full: they are the
 # contract, so they are not rebuilt from the code under test.
 SYSTEMCTL_FAILED_MSG = "systemctl kill %s %s error: %s"
-SEND_FAILED_MSG = "proc.send_signal %s error: %s"
+SYSTEMCTL_REFUSED_MSG = "systemctl kill %s %s exited %s; signalling the workload directly"
+SEND_FAILED_MSG = "job %s: proc.send_signal %s error: %s"
 
 # How long a `systemctl` call may take before the function gives up on it and
 # signals the child itself. A hung user manager must not hang a cancel.
@@ -225,23 +226,31 @@ def test_a_scope_is_signalled_through_systemctl_and_nowhere_else(systemctl, reco
     assert _whole(records) == []
 
 
-def test_a_systemctl_that_exits_non_zero_is_not_followed_by_a_direct_signal(systemctl, records):
-    """What the function does today when `systemctl` runs and refuses (no user
-    bus, a unit not loaded): it returns, logging nothing and leaving the child
-    alone, exactly as on a success. `check=True` would turn the refusal into
-    CalledProcessError, an ERROR line and a direct signal. This pins the
-    current behaviour; whether a refusal should be logged is raised in the PR
-    that added this file, not decided here."""
+def test_a_systemctl_that_exits_non_zero_is_logged_and_followed_by_a_direct_signal(
+    systemctl, records
+):
+    """When `systemctl` runs and refuses (no user bus, the user manager
+    restarting) the signal went nowhere: the function says so at ERROR, with
+    the unit, the signal name and the exit status, and signals the child
+    directly so the cancel still lands. A success beside it: no line, and the
+    child is left alone. (It used to return on any exit status, as if every
+    refusal had been delivered.)"""
     child = Child()
     run = _run(child, UNIT)
 
-    for returncode in (0, 1, 5):  # 0 first: the success the refusals match
+    run.signal_workload("TERM")  # 0 first: the success the refusals differ from
+    assert (child.sent, _whole(records)) == ([], [])
+
+    for returncode in (1, 5):
         systemctl.returncode = returncode
         run.signal_workload("TERM")
 
     assert systemctl.calls == [systemctl.asked("TERM")] * 3
-    assert child.sent == []
-    assert _whole(records) == []
+    assert child.sent == [signal.SIGTERM, signal.SIGTERM]
+    assert _whole(records) == [
+        (LOGGER, logging.ERROR, SYSTEMCTL_REFUSED_MSG, (UNIT, "TERM", 1)),
+        (LOGGER, logging.ERROR, SYSTEMCTL_REFUSED_MSG, (UNIT, "TERM", 5)),
+    ]
 
 
 @pytest.mark.parametrize(("sig_name", "direct"), DIRECT)
@@ -311,9 +320,9 @@ def test_a_child_that_cannot_be_signalled_is_logged_whole(systemctl, records, si
     _run(child, None).signal_workload(sig_name)
 
     assert child.sent == [direct]
-    assert _whole(records) == [(LOGGER, logging.ERROR, SEND_FAILED_MSG, (sig_name, error))]
-    assert records[0].args[1] is error
-    assert records[0].getMessage() == f"proc.send_signal {sig_name} error: {error}"
+    assert _whole(records) == [(LOGGER, logging.ERROR, SEND_FAILED_MSG, (JOB_ID, sig_name, error))]
+    assert records[0].args[2] is error
+    assert records[0].getMessage() == f"job {JOB_ID}: proc.send_signal {sig_name} error: {error}"
     assert systemctl.calls == []
 
 
@@ -331,21 +340,20 @@ def test_a_scope_whose_systemctl_and_child_both_fail_logs_both_in_order(systemct
     assert child.sent == [signal.SIGKILL]
     assert _whole(records) == [
         (LOGGER, logging.ERROR, SYSTEMCTL_FAILED_MSG, (UNIT, "KILL", unreachable)),
-        (LOGGER, logging.ERROR, SEND_FAILED_MSG, ("KILL", gone)),
+        (LOGGER, logging.ERROR, SEND_FAILED_MSG, (JOB_ID, "KILL", gone)),
     ]
 
 
 # --- the real subprocess.run -----------------------------------------------
 
 
-def test_the_real_run_hands_a_stub_systemctl_the_argv_and_ignores_its_exit_status(
+def test_the_real_run_hands_a_stub_systemctl_the_argv_and_reads_its_exit_status(
     tmp_path, monkeypatch, records
 ):
     """The real `subprocess.run` against a `systemctl` stub on PATH that writes
     the argv it was given and exits with the status it is told: the argv the
     recorder above expects is the one a real exec receives, and a non-zero
-    exit is, as with the recorder, neither logged nor followed by a direct
-    signal."""
+    exit is, as with the recorder, logged and followed by a direct signal."""
     _stub_systemctl(
         tmp_path / "bin",
         'printf \'%s\\n\' "$@" > "$SIGNAL_PROBE_ARGV"\nexit "$SIGNAL_PROBE_RC"\n',
@@ -354,16 +362,24 @@ def test_the_real_run_hands_a_stub_systemctl_the_argv_and_ignores_its_exit_statu
     argv_file = tmp_path / "argv"
     monkeypatch.setenv("SIGNAL_PROBE_ARGV", str(argv_file))
 
-    for returncode in ("0", "3"):
+    for returncode, sent, logged in (
+        ("0", [], []),
+        (
+            "3",
+            [signal.SIGKILL],
+            [(LOGGER, logging.ERROR, SYSTEMCTL_REFUSED_MSG, (UNIT, "KILL", 3))],
+        ),
+    ):
         monkeypatch.setenv("SIGNAL_PROBE_RC", returncode)
         argv_file.unlink(missing_ok=True)
+        records.clear()
         child = Child()
 
         _run(child, UNIT).signal_workload("KILL")
 
         assert argv_file.read_text().splitlines() == _argv("KILL")[1:]
-        assert child.sent == []
-        assert _whole(records) == []
+        assert child.sent == sent
+        assert _whole(records) == logged
 
 
 def test_the_real_run_without_systemctl_or_with_a_hung_one_signals_the_real_child(
@@ -443,8 +459,8 @@ def test_the_real_run_without_systemctl_or_with_a_hung_one_signals_the_real_chil
 def test_the_hosts_own_systemctl_refusing_a_unit_that_cannot_exist(monkeypatch, records):
     """The host's real `systemctl`, asked to kill a unit no host can have: it
     refuses (no user bus here, "not loaded" where there is one), and the
-    function returns as it does on a success, with no line and no direct
-    signal. A spy around the real `subprocess.run` shows the refusal was the
+    function logs the refusal with its exit status and signals the child
+    directly. A spy around the real `subprocess.run` shows the refusal was the
     real tool's, not a call that never ran."""
     real_run = subprocess.run
     results: list[subprocess.CompletedProcess] = []
@@ -462,5 +478,7 @@ def test_the_hosts_own_systemctl_refusing_a_unit_that_cannot_exist(monkeypatch, 
     [result] = results
     assert result.args == _argv("TERM", unit)
     assert result.returncode != 0
-    assert child.sent == []
-    assert _whole(records) == []
+    assert child.sent == [signal.SIGTERM]
+    assert _whole(records) == [
+        (LOGGER, logging.ERROR, SYSTEMCTL_REFUSED_MSG, (unit, "TERM", result.returncode))
+    ]

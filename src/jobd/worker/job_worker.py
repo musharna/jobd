@@ -42,6 +42,7 @@ from . import adopt as _adopt
 from .capabilities import Capabilities
 from .capabilities import _load_config_overrides as _load_worker_config
 from .capabilities import detect as _detect_caps
+from .capabilities import with_current_power as _with_current_power
 
 # subreaper + cgroup_walk ship in the jobd package alongside this worker module,
 # so they import directly (no sys.path juggling). _REAPER_OK stays as the flag
@@ -72,7 +73,13 @@ def _nvml_ok() -> bool:
             try:
                 pynvml.nvmlInit()
                 _NVML_OK = True
-            except Exception:
+            except Exception as e:
+                # Logged once (the answer is kept): a GPU host whose driver and
+                # library disagree otherwise reports 0 free VRAM with no reason.
+                log.warning(
+                    "NVML did not start, so this worker reports no GPU memory: %s",
+                    "the pynvml binding is not installed" if pynvml is None else e,
+                )
                 _NVML_OK = False
         return _NVML_OK
 
@@ -130,12 +137,15 @@ _CAPS: Capabilities | None = None
 
 
 def _caps() -> Capabilities:
-    """This host's capabilities, detected once, on first use (detection probes NVML)."""
+    """This host's capabilities, detected once, on first use (detection probes
+    NVML), with the power-supply tag read again on each call: it follows the
+    plug, and the broker routes `needs: [always-on]` by every heartbeat's tags."""
     global _CAPS
     with _PROBE_LOCK:
         if _CAPS is None:
             _CAPS = _detect_caps()
-        return _CAPS
+        caps = _CAPS
+    return _with_current_power(caps)
 
 
 # `tracked_pids` is mutated by job threads (add at dispatch, discard at
@@ -237,7 +247,9 @@ def _post_event(client, event, *, job_id=None, project=None, **payload):
     try:
         client.post("/events", json=body, timeout=2.0)
     except Exception as e:
-        log.error("/events POST failed (%s): %s", event, e)
+        # The job whose history now has a hole, when the event has one.
+        what = event if job_id is None else f"{event}, job {job_id}"
+        log.error("/events POST failed (%s): %s", what, e)
 
 
 # #42 multi-tenant per-host co-routing. Default 1 preserves single-slot
@@ -259,6 +271,49 @@ def _max_concurrent_jobs() -> int:
 # add/remove.
 _in_flight: dict[int, dict[str, float]] = {}
 _in_flight_lock = threading.Lock()
+
+# A job id names a job, not one run of it: the broker can hand a requeued job
+# back to the host still running its first claim (an idempotent job reclaimed
+# from a worker that froze, then thawed), so two runs of one job can be live
+# here at once. Each per-job registry keeps the entry of the claim that
+# registered last, and a side table (`<registry>_claims`: job id -> (claim,
+# entry)) records which claim made it. A run's teardown releases an entry only
+# if its own claim made it, so the first run's `finally` cannot erase the live
+# second run from the heartbeat. A claim is the job dict `/next-job` returned;
+# `_reserve_and_dispatch` names it on the thread the run executes on.
+_claim_local = threading.local()
+_in_flight_claims: dict[int, tuple[object, object]] = {}
+
+
+def _current_claim() -> dict | None:
+    """The claim the calling thread runs, None on any other thread."""
+    return getattr(_claim_local, "claim", None)
+
+
+def _run_claim(job: dict, run_in_thread) -> None:
+    """Thread body for one claim: name it on this thread, then run it."""
+    _claim_local.claim = job
+    run_in_thread(job)
+
+
+def _release_claimed(registry: dict, claims: dict, job_id: int):
+    """Pop and return `registry[job_id]`, unless the entry there now was made by
+    a different claim than the calling thread's (it is then that run's to
+    release: None). A thread that runs no claim releases any entry. The caller
+    holds the registry's lock."""
+    claim = _current_claim()
+    made = claims.get(job_id)
+    if (
+        claim is not None
+        and made is not None
+        and made[0] is not None
+        and made[0] is not claim
+        and job_id in registry
+        and made[1] is registry[job_id]
+    ):
+        return None
+    claims.pop(job_id, None)
+    return registry.pop(job_id, None)
 
 
 def _allocations_total() -> tuple[float, float, int]:
@@ -282,12 +337,13 @@ def _in_flight_entry(job: dict) -> dict[str, float]:
 
 def _register_in_flight(job: dict) -> None:
     with _in_flight_lock:
-        _in_flight[int(job["id"])] = _in_flight_entry(job)
+        entry = _in_flight[int(job["id"])] = _in_flight_entry(job)
+        _in_flight_claims[int(job["id"])] = (job, entry)
 
 
 def _unregister_in_flight(job_id: int) -> None:
     with _in_flight_lock:
-        _in_flight.pop(job_id, None)
+        _release_claimed(_in_flight, _in_flight_claims, job_id)
 
 
 # SIGTERM drain (docs/runbook.md, "Drain / restart a worker"). `_drain_event` flips once when
@@ -301,6 +357,7 @@ def _unregister_in_flight(job_id: int) -> None:
 _drain_event = threading.Event()
 _drain_hooks: dict[int, Callable[[str, float], None]] = {}
 _drain_hooks_lock = threading.Lock()
+_drain_hook_claims: dict[int, tuple[object, object]] = {}
 
 DRAIN_GRACE_DEFAULT_S = 60.0
 DRAIN_JOIN_MARGIN_S = 15.0
@@ -320,11 +377,12 @@ def _drain_grace_s() -> float:
 def _register_drain_hook(job_id: int, hook: Callable[[str, float], None]) -> None:
     with _drain_hooks_lock:
         _drain_hooks[job_id] = hook
+        _drain_hook_claims[job_id] = (_current_claim(), hook)
 
 
 def _unregister_drain_hook(job_id: int) -> None:
     with _drain_hooks_lock:
-        _drain_hooks.pop(job_id, None)
+        _release_claimed(_drain_hooks, _drain_hook_claims, job_id)
 
 
 def drain_in_flight(
@@ -500,16 +558,18 @@ def _in_flight_ids() -> list[int]:
 # jobd-owned (`/gpu-holders` known/job_id/worker fields).
 _in_flight_pids: dict[int, int] = {}
 _in_flight_pids_lock = threading.Lock()
+_in_flight_pid_claims: dict[int, tuple[object, object]] = {}
 
 
 def _register_in_flight_pid(job_id: int, pid: int) -> None:
     with _in_flight_pids_lock:
         _in_flight_pids[job_id] = pid
+        _in_flight_pid_claims[job_id] = (_current_claim(), pid)
 
 
 def _unregister_in_flight_pid(job_id: int) -> None:
     with _in_flight_pids_lock:
-        _in_flight_pids.pop(job_id, None)
+        _release_claimed(_in_flight_pids, _in_flight_pid_claims, job_id)
 
 
 def _in_flight_pid_map() -> dict[str, list[int]]:
@@ -776,7 +836,7 @@ def _reserve_and_dispatch(
     when done.
     """
     _register_in_flight(job)
-    t = threading.Thread(target=run_in_thread, args=(job,), daemon=True)
+    t = threading.Thread(target=_run_claim, args=(job, run_in_thread), daemon=True)
     try:
         t.start()
     except BaseException:
@@ -906,17 +966,20 @@ class _VramPeak:
 
 _vram_peaks: dict[int, _VramPeak] = {}
 _vram_peaks_lock = threading.Lock()
+_vram_peak_claims: dict[int, tuple[object, object]] = {}
 
 
 def _vram_peak_begin(job_id: int) -> None:
     with _vram_peaks_lock:
-        _vram_peaks[job_id] = _VramPeak()
+        peak = _vram_peaks[job_id] = _VramPeak()
+        _vram_peak_claims[job_id] = (_current_claim(), peak)
 
 
 def _vram_peak_end(job_id: int) -> dict:
-    """Stop tracking `job_id`; return the /complete fields for its peak, or {}."""
+    """Stop tracking `job_id`; return the /complete fields for its peak, or {}
+    (also when the peak tracked now is another claim's run of the job)."""
     with _vram_peaks_lock:
-        peak = _vram_peaks.pop(job_id, None)
+        peak = _release_claimed(_vram_peaks, _vram_peak_claims, job_id)
     if peak is None:
         return {}
     if peak.void is not None:
@@ -1191,6 +1254,7 @@ def resource_snapshot(tracked_pids: set[int]) -> dict:
     free_vram = max(0.0, round(raw_free_vram - unallocated_vram, 2))
     free_ram = max(0.0, round(raw_free_ram - alloc_ram, 2))
     idle_cpus = max(0, idle_cpus - alloc_cpus)
+    caps = _caps()
     return {
         "host": hostname(),
         "free_vram_gb": free_vram,
@@ -1198,10 +1262,10 @@ def resource_snapshot(tracked_pids: set[int]) -> dict:
         "free_ram_gb": free_ram,
         "idle_cpus": idle_cpus,
         "host_aliases": _configured_aliases(),
-        "arch": _caps().arch,
-        "os": _caps().os,
-        "gpu": _caps().gpu,
-        "tags": [*_caps().tags, *_adopt_tags()],
+        "arch": caps.arch,
+        "os": caps.os,
+        "gpu": caps.gpu,
+        "tags": [*caps.tags, *_adopt_tags()],
         "mount_roots": _detect_mount_roots(),
         "max_concurrent": _max_concurrent_jobs(),
         "running": _running_count(),
@@ -1551,6 +1615,9 @@ def _spawn_workload(
             # streaming. 0 = prompt chunk reads.
             bufsize=0,
             text=False,
+            # Its own process group, so a signal reaches every process the
+            # workload forks, not only the top one (signal_workload).
+            process_group=0,
         )
     # ValueError too: Popen raises it, before any process exists, for an argument,
     # cwd or env value holding a NUL byte or an env name holding '='. The broker
@@ -1566,6 +1633,19 @@ def _spawn_workload(
             {"exit_code": 127, "final_state": "failed"},
         )
         return None
+
+
+def _leads_own_group(proc: subprocess.Popen) -> bool:
+    """True if `proc` is this worker's child and leads its own process group,
+    as `_spawn_workload` starts it: the group is then the workload and what it
+    forks, and nothing else, so signalling it cannot reach another process.
+    Anything else (a child left in the worker's group, a pid that is not ours)
+    is False and is signalled by its pid alone."""
+    try:
+        pid = proc.pid
+        return os.getpgid(pid) == pid and psutil.Process(pid).ppid() == os.getpid()
+    except Exception:
+        return False
 
 
 class _WorkloadRun:
@@ -1590,6 +1670,7 @@ class _WorkloadRun:
         self.job = job
         self.job_id: int = job["id"]
         self.proc = proc
+        self.own_group = _leads_own_group(proc)
         self.scope_unit = scope_unit
         self.checkpoint_grace_s = checkpoint_grace_s
         self.max_wall_s = max_wall_s
@@ -1634,23 +1715,40 @@ class _WorkloadRun:
         must target the scope unit (the cgroup), not proc.pid — that pid is
         the systemd-run client, which exits as soon as the scope is set up.
         Signaling a dead pid is a silent no-op (2026-04-26 cancel-latency).
+
+        Without a scope, or when systemctl cannot deliver, the workload's
+        process group is signalled: `_spawn_workload` makes the child lead its
+        own, so a descendant it forked (a subshell holding stdout) is reached
+        too, even once the top process has exited.
         """
         if self.scope_unit is not None:
             try:
-                subprocess.run(
+                done = subprocess.run(
                     ["systemctl", "--user", "kill", f"--signal={sig_name}", self.scope_unit],
                     check=False,
                     timeout=5,
                 )
-                return
             except Exception as e:
                 log.error("systemctl kill %s %s error: %s", self.scope_unit, sig_name, e)
-        # fast_path or systemd-run unavailable: signal the direct child.
+            else:
+                if done.returncode == 0:
+                    return
+                # No user bus, the user manager restarting: the signal went
+                # nowhere. systemctl's own stderr says why, in the same log.
+                log.error(
+                    "systemctl kill %s %s exited %s; signalling the workload directly",
+                    self.scope_unit,
+                    sig_name,
+                    done.returncode,
+                )
+        sig = signal.SIGKILL if sig_name == "KILL" else signal.SIGTERM
         try:
-            sig = signal.SIGKILL if sig_name == "KILL" else signal.SIGTERM
-            self.proc.send_signal(sig)
+            if self.own_group:
+                os.killpg(self.proc.pid, sig)
+            else:
+                self.proc.send_signal(sig)
         except Exception as e:
-            log.error("proc.send_signal %s error: %s", sig_name, e)
+            log.error("job %s: proc.send_signal %s error: %s", self.job_id, sig_name, e)
 
     def initiate_termination(self, kind: str, reason: str | None, grace_s: float) -> None:
         """Route the workload into the cancel/preempt kill path: record the
@@ -1871,7 +1969,7 @@ class _WorkloadRun:
                 try:
                     self.client.post(f"/jobs/{self.job_id}/log", content=chunk, timeout=10.0)
                 except Exception as e:
-                    log.error("log POST error: %s", e)
+                    log.error("job %s: log POST error: %s", self.job_id, e)
         finally:
             self.proc.stdout.close()
             # NOT stop_signal: the process may still be running (see stdout_closed).
@@ -2110,7 +2208,7 @@ def run_job(client: httpx.Client, job: dict, tracked_pids: set[int]) -> None:
             try:
                 client.post(f"/jobs/{job_id}/checkpoint-complete", timeout=10.0)
             except Exception as e:
-                log.error("/checkpoint-complete POST error: %s", e)
+                log.error("job %s: /checkpoint-complete POST error: %s", job_id, e)
 
         _unregister_drain_hook(job_id)
         _unregister_in_flight_pid(job_id)
@@ -2149,6 +2247,14 @@ def run_job(client: httpx.Client, job: dict, tracked_pids: set[int]) -> None:
                 with contextlib.suppress(Exception):
                     if proc.poll() is None:
                         proc.kill()
+            # Reap the killed child and close its pipe, as wait_with_grace and
+            # stream_output do on the normal path: un-waited, it stays a zombie,
+            # and the pipe an open fd, for the rest of the worker's life.
+            with contextlib.suppress(Exception):
+                _wait_after_kill(proc, job_id)
+            with contextlib.suppress(Exception):
+                if proc.stdout is not None:
+                    proc.stdout.close()
             _unregister_drain_hook(job_id)
             _unregister_in_flight_pid(job_id)
             _tracked_pids_discard(tracked_pids, proc.pid)

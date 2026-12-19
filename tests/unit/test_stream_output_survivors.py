@@ -116,6 +116,6 @@ def test_a_failed_post_is_logged_and_the_next_chunk_is_still_posted(monkeypatch,
 
     assert [p[1]["content"] for p in client.posts] == [b"a", b"b"]
     assert worker_records == [
-        (logging.ERROR, "log POST error: %s", (err,), "log POST error: refused")
+        (logging.ERROR, "job %s: log POST error: %s", (3, err), "job 3: log POST error: refused")
     ]
     assert stdout.closed is True

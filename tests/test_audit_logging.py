@@ -285,10 +285,6 @@ def _workload_run(b: _Broker, job_id: int, proc) -> jw._WorkloadRun:
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="stream_output logs a failed output POST as 'log POST error: <e>' with no job id",
-)
 def test_a_failed_output_post_names_the_job(capture, broker, tmp_path, monkeypatch):
     import subprocess
 
@@ -325,10 +321,6 @@ class _NoSignalProc:
         raise PermissionError(1, "Operation not permitted")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="signal_workload logs a failed direct signal as 'proc.send_signal <sig> error: <e>' with no job id",
-)
 def test_a_failed_direct_signal_names_the_job(capture, broker):
     import subprocess
 
@@ -366,10 +358,6 @@ CHECKPOINTING_CHILD = (
 
 
 @pytest.mark.timeout(120)
-@pytest.mark.xfail(
-    strict=True,
-    reason="run_job logs a failed /checkpoint-complete POST with no job id",
-)
 def test_a_failed_checkpoint_complete_post_names_the_job(capture, tmp_path, monkeypatch):
     job_id = 7300040
     ready = threading.Event()
@@ -421,10 +409,6 @@ def test_a_failed_checkpoint_complete_post_names_the_job(capture, tmp_path, monk
     assert str(job_id) in errors[0], errors[0]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="_post_event logs a failed audit-event POST by event name only, dropping the job_id it was given",
-)
 def test_a_lost_worker_audit_event_names_its_job(capture, broker):
     rec = capture(WORKER)
     # Positive control: the event is posted with the job id in its envelope.

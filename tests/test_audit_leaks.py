@@ -146,13 +146,6 @@ def test_run_job_success_path_reaps_child_and_closes_its_pipe(spawned, tmp_path)
     assert _completes(client) == [{"exit_code": 0, "final_state": "completed"}]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "run_job's error path SIGKILLs the fast-path child but never wait()s it "
-        "or closes its stdout pipe: a zombie and an open fd outlive run_job"
-    ),
-)
 def test_run_job_error_path_reaps_child_and_closes_its_pipe(spawned, monkeypatch, tmp_path):
     # Positive control first: the same rig, no fault, releases everything.
     ok_client = _worker_client()

@@ -310,13 +310,6 @@ def _py_tag() -> str:
     return f"python{major}.{minor}"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "job_worker._caps() caches the battery-derived always-on/low-power tag for the "
-        "worker's lifetime, so every heartbeat after an unplug still advertises always-on"
-    ),
-)
 def test_heartbeat_tags_follow_the_battery_state(battery_host):
     """capabilities._auto_tags derives `always-on` / `low-power` from the live
     power-supply status, and the broker rewrites a worker's tags from every
