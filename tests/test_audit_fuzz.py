@@ -442,11 +442,6 @@ def _ctest_job(client: TestClient, cwd: Path) -> httpx.Response:
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="ctest_eta._parse_cost_file reads 'inf'/'nan' costs as floats, so POST /submit "
-    "queues the job and then answers 500 rendering a non-finite ETA",
-)
 @pytest.mark.parametrize("cost", ["inf", "nan", "1e999"])
 def test_a_non_finite_ctest_cost_never_breaks_the_submit_answer(tmp_path, monkeypatch, cost):
     monkeypatch.setenv("JOBD_CTEST_PARSE", "1")
@@ -465,11 +460,6 @@ def test_a_non_finite_ctest_cost_never_breaks_the_submit_answer(tmp_path, monkey
     assert second.json()["eta_p50_s"] in (None, 2.5)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="ctest_eta._parse_cost_file catches only OSError, so a CTestCostData.txt that "
-    "is not UTF-8 raises UnicodeDecodeError and GET /jobs/{id} answers 500",
-)
 def test_a_cost_file_that_is_not_utf8_never_breaks_reading_the_job(tmp_path, monkeypatch):
     monkeypatch.setenv("JOBD_CTEST_PARSE", "1")
     client, _ = _broker(tmp_path / "b")

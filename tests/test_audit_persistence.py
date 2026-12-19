@@ -367,12 +367,6 @@ def _cost_file(cwd):
     return path
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=UnicodeDecodeError,
-    reason="ctest_eta._parse_cost_file reads CTestCostData.txt as strict UTF-8, so a "
-    "non-UTF-8 test name makes /submit a 500 after queueing and GET /jobs a 500",
-)
 def test_a_cost_file_with_a_non_utf8_test_name_does_not_break_the_job_reads(tmp_path, monkeypatch):
     monkeypatch.setenv("JOBD_CTEST_PARSE", "1")
     proj = tmp_path / "proj"
@@ -395,12 +389,6 @@ def test_a_cost_file_with_a_non_utf8_test_name_does_not_break_the_job_reads(tmp_
 
 @pytest.mark.skipif(shutil.which("ctest") is None or shutil.which("cmake") is None,
                     reason="needs CMake's ctest to write a real cost file")  # fmt: skip
-@pytest.mark.xfail(
-    strict=True,
-    raises=UnicodeDecodeError,
-    reason="predict_ctest raises on the CTestCostData.txt real ctest writes for a "
-    "Latin-1 test name in CMakeLists.txt",
-)
 def test_predict_ctest_reads_the_cost_file_real_ctest_writes(tmp_path, monkeypatch):
     monkeypatch.setenv("JOBD_CTEST_PARSE", "1")
 
