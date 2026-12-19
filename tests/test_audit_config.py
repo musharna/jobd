@@ -510,11 +510,6 @@ def test_null_project_priority_is_a_value_error_naming_the_project(tmp_path):
         C.load_projects(bad)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="docs/projects-yaml.md says defaults.priority applies when the top-level "
-    "priority is absent; load_projects instead drops the whole entry, defaults included",
-)
 def test_defaults_priority_stands_in_for_an_absent_top_level_priority(tmp_path):
     p = _write(
         tmp_path / "projects.yaml",
