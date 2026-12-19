@@ -125,5 +125,5 @@ def test_emit_event_names_the_event_when_the_append_fails(tmp_path, monkeypatch,
     with caplog.at_level(logging.WARNING, logger="jobd"):
         _emit_event(tmp_path, "job_cancelled", source="broker", job_id=4)
     assert _jobd_records(caplog) == [
-        ("jobd", logging.WARNING, "event emit failed (job_cancelled): disk full")
+        ("jobd", logging.WARNING, "event emit failed (job_cancelled): job_id=4: disk full")
     ]
