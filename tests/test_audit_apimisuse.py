@@ -197,12 +197,6 @@ def test_a_sweep_member_command_does_not_depend_on_axis_order(client):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=_ASSERTION,
-    reason="job_log_path(logs_dir, 7.9) truncates to 7.log, another job's log, "
-    "instead of raising ValueError as documented",
-)
 def test_job_log_path_refuses_a_non_integer_id_instead_of_naming_another_job(tmp_path):
     # Positive control: an int, and the str a path parameter arrives as, both
     # name the same file; a non-numeric string is refused with ValueError.
