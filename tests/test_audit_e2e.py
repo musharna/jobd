@@ -749,11 +749,6 @@ _NO_ROOT = (
 )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="submit treats a mount_root as a text prefix: root /data 'covers' cwd /data2/run "
-    "(matcher._covers), so an unrunnable cwd is queued instead of refused",
-)
 def test_submit_refuses_a_cwd_that_only_shares_a_text_prefix_with_a_mount_root(rig):
     rig.heartbeat(mount_roots=["/data"])
     # Positive control: a cwd under the root is accepted.
@@ -781,11 +776,6 @@ def test_submit_refuses_a_cwd_that_only_shares_a_text_prefix_with_a_mount_root(r
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="/next-job filters by mount_roots with str.startswith: a worker advertising /data "
-    "is handed a job whose cwd is /data2/run",
-)
 def test_next_job_does_not_offer_a_cwd_outside_the_workers_mount_roots(rig):
     # Queued before any worker advertised roots, so submit had nothing to check.
     rig.submit(cmd=["inside"], cwd="/data/run")

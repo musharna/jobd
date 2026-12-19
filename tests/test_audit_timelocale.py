@@ -666,11 +666,6 @@ def test_project_roots_use_a_path_boundary_not_a_string_prefix():
     assert _path_is_within("/mnt/cdrom/x", "/mnt/c") is False
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="matcher._covers tests mount_roots with str.startswith (matcher.py:351), "
-    "so root /data 'covers' /data2/run and /submit queues a cwd no worker has",
-)
 def test_submit_refuses_a_cwd_that_only_shares_a_string_prefix_with_a_mount_root(client):
     assert client.post("/heartbeat", json=_heartbeat("w1", ["/data"])).status_code == 200
     ok = client.post("/submit", json={"cmd": ["ls"], "cwd": "/data/run", "project": "project-a"})
@@ -680,11 +675,6 @@ def test_submit_refuses_a_cwd_that_only_shares_a_string_prefix_with_a_mount_root
     assert [j["cwd"] for j in client.get("/jobs").json()] == ["/data/run"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="/next-job filters queued jobs by mount_roots with str.startswith "
-    "(routes/workers.py:391): a worker with root /data is handed a /data2 job",
-)
 def test_next_job_does_not_offer_a_sibling_prefix_cwd(client):
     assert client.post("/heartbeat", json=_heartbeat("has-data", ["/data"])).status_code == 200
     assert client.post("/heartbeat", json=_heartbeat("has-data2", ["/data2"])).status_code == 200

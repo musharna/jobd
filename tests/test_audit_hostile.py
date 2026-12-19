@@ -337,11 +337,6 @@ def test_render_template_is_independent_of_key_order():
     assert forward == backward == "{b}", (forward, backward)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="matcher._covers compares mount roots as string prefixes: root /data "
-    "makes /data2/x look routable, so the unroutable-cwd 400 is skipped",
-)
 def test_mount_root_is_a_path_prefix_not_a_string_prefix(api):
     assert api.post("/heartbeat", json={**HEARTBEAT, "mount_roots": ["/data"]}).status_code == 200
     assert api.post("/submit", json={**GOOD, "cwd": "/data/x"}).status_code == 200

@@ -254,11 +254,6 @@ def test_submit_extra_bounds_match_the_broker_model(rig):
 # --- bugs, reproduced -------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="matcher._covers / /next-job test mount_roots with str.startswith, so "
-    "root /tmp 'covers' /tmpfoo/x and submit accepts an unroutable cwd",
-)
 def test_cwd_under_a_sibling_of_a_mount_root_is_not_covered(client):
     """cwd_routability's contract is 'under' a mount_root (its 400 says "is
     under no known worker's mount_roots"); config._path_is_within already

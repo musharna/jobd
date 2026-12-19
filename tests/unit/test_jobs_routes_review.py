@@ -194,6 +194,32 @@ def test_preempt_blockers_skips_a_host_whose_mount_roots_miss_the_cwd(client):
     assert r.json()["signaled"] == on_w1, r.text
 
 
+def test_preempt_blockers_reads_mount_roots_as_paths_not_text(client):
+    """w1 advertises /data; the queued job's cwd /data2/x shares only text with
+    it. /next-job never offers w1 that job, so preempting on w1 frees nothing."""
+    _hb(client, "w1", ["/data"])
+    on_w1 = _submit(client, cwd="/data/run")
+    assert _claim(client, "w1", ["/data"])["id"] == on_w1
+    _db_update(client, on_w1, preemptible=True, priority=10)
+    _hb(client, "w2", ["/data2"])
+    on_w2 = _submit(client, cwd="/data2/busy")
+    assert _claim(client, "w2", ["/data2"])["id"] == on_w2  # not preemptible
+    queued = _submit(client, cwd="/data2/x")
+    _db_update(client, queued, priority=90)
+
+    r = client.post(f"/jobs/{queued}/preempt-blockers", params={"force": True})
+
+    assert r.status_code == 200, r.text
+    assert r.json()["signaled"] is None
+    assert client.get(f"/jobs/{on_w1}/signal").json() == {"signal": None}
+
+    # Positive control: a queued job whose cwd is under /data preempts on w1.
+    covered = _submit(client, cwd="/data/other")
+    _db_update(client, covered, priority=90)
+    r = client.post(f"/jobs/{covered}/preempt-blockers", params={"force": True})
+    assert r.json()["signaled"] == on_w1, r.text
+
+
 def test_preempt_blockers_with_every_host_filtered_reports_no_eligible_worker(client):
     _running_preemptible(client, host="w1")
     queued = _submit(client)
