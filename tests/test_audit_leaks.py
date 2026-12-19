@@ -27,6 +27,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import job_cli.cli as cli_mod
+import jobd.app as app_module
 import jobd.worker.adopt as adopt
 import jobd.worker.job_worker as job_worker
 from jobd import procident
@@ -472,7 +473,22 @@ def test_broker_shutdown_closes_its_sqlite_connections(broker, tmp_path):
     assert _fds_under(db_dir) == []
 
 
-def test_broker_requests_return_every_session_to_the_pool(broker):
+def test_broker_requests_return_every_session_to_the_pool(broker, monkeypatch):
+    # The lifespan's sweep loop runs its first pass at once, in a worker
+    # thread, with a session of its own. On a slow runner that pass is still
+    # inside its session when the requests below are done, and the count
+    # raced it (CI on #396: 1 == 0, reproduced on main by a 1 s pass). Sweep
+    # passes take a lock, and the count holds it: a pass in flight is waited
+    # for, none starts during the count, and the pass's own session must be
+    # back in the pool by then too.
+    sweeping = threading.Lock()
+    real_sweep = app_module.sweep_once
+
+    def serialized_sweep(*args, **kwargs):
+        with sweeping:
+            return real_sweep(*args, **kwargs)
+
+    monkeypatch.setattr(app_module, "sweep_once", serialized_sweep)
     app = broker()
     engine = app.state.engine
     with TestClient(app) as c:
@@ -485,7 +501,8 @@ def test_broker_requests_return_every_session_to_the_pool(broker):
         assert c.post("/submit", json={"cmd": [], "cwd": "/tmp"}).status_code == 422
         assert c.post(f"/jobs/{job_id}/cancel").json()["state"] == "cancelled"
         assert c.post(f"/jobs/{job_id}/cancel").status_code in (200, 409)
-        assert engine.pool.checkedout() == 0
+        with sweeping:
+            assert engine.pool.checkedout() == 0
 
 
 def test_broker_log_routes_hold_no_log_fd_between_requests(broker, tmp_path):
