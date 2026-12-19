@@ -1169,12 +1169,6 @@ def test_events_doc_jobd_events_enum_is_derived_from_known_events():
     assert sorted(prop.get("enum", [])) == sorted(KNOWN_EVENTS)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="events.md:49 says the cwd_identity_applied payload carries `project`; "
-    "submit.py:367 puts project on the event row, the payload has only "
-    "project_label and matched_root",
-)
 def test_events_doc_cwd_identity_payload_fields(tmp_path):
     root = tmp_path / "rooted"
     (root / "sub").mkdir(parents=True)

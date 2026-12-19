@@ -39,7 +39,7 @@ from sqlalchemy import select
 from jobd.arrays import index_subs, render_cmd, render_env, sweep_member_subs
 from jobd.broker.constants import _FAILED_SIDE_TERMINAL
 from jobd.broker.context import BrokerState
-from jobd.broker.events import _emit_event
+from jobd.broker.events import _emit_event, _emit_payload
 from jobd.broker.jobinfo import _build_eta_ctx, _to_info
 from jobd.broker.scheduling import _build_snapshots, _serialization_warning
 from jobd.broker.state import _cascade_on_parent_terminal, _emit_cascade_cancellations
@@ -138,8 +138,15 @@ def submit_job(
         # Warnings are routing-derived (requires / host_pin / live capacity),
         # so a job array's members share one warning string — the per-member
         # `{i}` substitution only changes the command, not where it routes.
+        # Online workers are read in host order: the gpu-contention and
+        # vram-fit warnings list them in snapshot order and are stored on the
+        # job, so table row order (registration order) would make the same
+        # submit to the same fleet store different text. The all-workers read
+        # feeds only order-blind checks (preflight sorts its own host list).
         online = list(
-            session.execute(select(Worker).where(Worker.state == "online")).scalars().all()
+            session.execute(select(Worker).where(Worker.state == "online").order_by(Worker.host))
+            .scalars()
+            .all()
         )
         snapshots = _build_snapshots(online)
         all_workers = list(session.execute(select(Worker)).scalars().all())
@@ -361,15 +368,21 @@ def submit_job(
             # job_submitted rather than inside the `if warning_text:` block
             # below. Per member, like job_submitted: every member of an array
             # shares the identity, and a per-job count is what the metric means.
+            # The payload repeats `project` (events.md): it is the identity this
+            # event exists to record, beside the label it replaced, and a
+            # `project` keyword to `_emit_event` binds the row column only.
             if eff.matched_root is not None:
-                _emit_event(
+                _emit_payload(
                     logs_dir,
                     "cwd_identity_applied",
                     source="broker",
                     job_id=jid,
                     project=project,
-                    project_label=eff.project_label,
-                    matched_root=eff.matched_root,
+                    payload={
+                        "project": project,
+                        "project_label": eff.project_label,
+                        "matched_root": eff.matched_root,
+                    },
                 )
             if warning_text:
                 _emit_event(
