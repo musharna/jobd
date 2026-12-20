@@ -84,6 +84,7 @@ class _Os:
 
     def __init__(self):
         self.environ = os.environ
+        self.getpid = os.getpid
         self.calls: list[tuple] = []
         self.write_fails: dict[int, BaseException] = {}
 
@@ -535,3 +536,41 @@ def test_a_real_sigterm_logs_an_error_text_that_is_not_valid_utf8_with_escapes(t
         """,
     )
     assert plain == (1, b"", b"[jobd] checkpoint_fn raised: cannot read /data/ok.bin\n")
+
+
+def test_a_forked_child_ends_on_sigterm_without_checkpointing(
+    preempt_state, fake_os, fake_clock, monkeypatch
+):
+    """A process forked from the installer inherits the handler, and the worker's
+    preempt signals every process in the scope. The child used to run its own
+    stale checkpoint and write the token; it now puts SIGTERM back to the default
+    action and raises it again, as if no handler had been installed."""
+    monkeypatch.setenv("JOBD_CHECKPOINT_GRACE_S", "30")
+    ran: list[float] = []
+    install_preemption_handler(ran.append)
+    handler = signal.getsignal(signal.SIGTERM)
+
+    acted: list[tuple] = []
+    fake_signal = SimpleNamespace(
+        SIGTERM=signal.SIGTERM,
+        SIG_DFL=signal.SIG_DFL,
+        signal=lambda signum, action: acted.append(("signal", signum, action)),
+        raise_signal=lambda signum: acted.append(("raise_signal", signum)),
+    )
+    monkeypatch.setattr(client, "_signal", fake_signal)
+    installer = os.getpid()
+    fake_os.getpid = lambda: installer + 1  # the handler now runs in a forked child
+    handler(signal.SIGTERM, None)
+    assert acted == [
+        ("signal", signal.SIGTERM, signal.SIG_DFL),
+        ("raise_signal", signal.SIGTERM),
+    ]
+    assert (ran, fake_os.calls, preempt_state["sigterm_at"]) == ([], [], None)
+
+    # Positive control: the same handler in the installing process checkpoints.
+    fake_os.getpid = lambda: installer
+    with pytest.raises(_Exit) as ended:
+        handler(signal.SIGTERM, None)
+    assert (ended.value.code, ran) == (0, [27.5])
+    assert fake_os.calls == [("write", 1, TOKEN_LINE), ("_exit", 0)]
+    assert len(acted) == 2  # the installer touched no disposition
