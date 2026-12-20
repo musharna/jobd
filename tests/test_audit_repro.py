@@ -523,14 +523,6 @@ def _dry_run_warnings(client: TestClient, **body) -> list[str]:
     return r.json()["validation"]["warnings"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "submit's vram_fit_warning (and gpu_contention_warning) list eligible "
-        "workers in workers-table row order, so the same submit to the same fleet "
-        "stores a different warning on the job"
-    ),
-)
 def test_submit_warnings_do_not_depend_on_registration_order(make_broker):
     _, ab = _fleet(make_broker, "ab", ["alpha", "bravo"], gpu=True)
     _, ba = _fleet(make_broker, "ba", ["bravo", "alpha"], gpu=True)
