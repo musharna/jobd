@@ -1000,11 +1000,6 @@ def _mcp_readme_tools() -> tuple[int, list[str]]:
     return int(m.group(1)), re.findall(r"^\| `(jobd_\w+)`", table, re.M)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="src/jobd/mcp/README.md:22 says 'Tools (8)' and its table omits jobd_events; "
-    "the server registers 9 tools",
-)
 def test_mcp_readme_tool_table_matches_the_registered_tools():
     from jobd.mcp.server import _TOOLS
 
@@ -1015,14 +1010,6 @@ def test_mcp_readme_tool_table_matches_the_registered_tools():
     assert set(listed) <= set(registered)
     assert count == len(listed)
     assert sorted(listed) == sorted(registered)
-
-
-def test_mcp_readme_tool_table_seen_to_fail_for_the_stated_reason():
-    from jobd.mcp.server import _TOOLS
-
-    count, listed = _mcp_readme_tools()
-    assert (count, len(listed), len(_TOOLS)) == (8, 8, 9)
-    assert sorted({t[0] for t in _TOOLS} - set(listed)) == ["jobd_events"]
 
 
 def test_mcp_readme_tool_table_limits_match_the_code():
