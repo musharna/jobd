@@ -173,11 +173,6 @@ def test_ctest_cost_sum_is_exact_over_matching_rows_with_runs(monkeypatch, tmp_p
     assert predict_ctest(["ctest", "-R", "alpha_zero"], str(cwd)) is None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=NumericBug,
-    reason="ctest_eta._parse_cost_file reads nan/inf costs with float(), so the ETA sum is not finite",
-)
 @pytest.mark.parametrize("token", ["nan", "inf", "1e999"])
 def test_ctest_cost_file_with_a_non_finite_cost_gives_a_finite_eta_or_none(
     monkeypatch, tmp_path, token
@@ -192,11 +187,6 @@ def test_ctest_cost_file_with_a_non_finite_cost_gives_a_finite_eta_or_none(
         raise NumericBug(f"cost {token!r} gave sum_cost_s={pred.sum_cost_s!r}")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=NumericBug,
-    reason="a nan cost in CTestCostData.txt: /submit stores the job, then answers 500 serializing the ETA",
-)
 def test_a_nan_ctest_cost_does_not_turn_a_stored_submit_into_a_500(app, monkeypatch, tmp_path):
     monkeypatch.setenv("JOBD_CTEST_PARSE", "1")
     client = TestClient(app, raise_server_exceptions=False)

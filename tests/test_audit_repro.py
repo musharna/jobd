@@ -370,14 +370,6 @@ def _predict_with_glob_order(monkeypatch, cwd: Path, *, reverse: bool):
         return ctest_eta.predict_ctest(["ctest", "-R", "^unit_"], str(cwd))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "ctest_eta._find_cost_file breaks an mtime tie between build*/ cost files "
-        "by directory listing order, so the same build tree predicts different "
-        "ETAs on different filesystems"
-    ),
-)
 def test_ctest_eta_does_not_depend_on_directory_listing_order(tmp_path, monkeypatch):
     monkeypatch.setenv("JOBD_CTEST_PARSE", "1")
     t = 1_765_000_000 * 10**9

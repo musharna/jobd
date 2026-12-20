@@ -566,13 +566,6 @@ def _ctest_tree(root: Path, body: bytes) -> None:
     (d / "CTestCostData.txt").write_bytes(body)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=UnicodeDecodeError,
-    reason="ctest_eta._parse_cost_file decodes CTestCostData.txt strictly and "
-    "catches only OSError (ctest_eta.py:66): one non-UTF-8 test name raises "
-    "UnicodeDecodeError out of predict_ctest",
-)
 def test_ctest_cost_file_with_a_latin1_test_name_still_predicts(tmp_path, monkeypatch):
     from jobd.ctest_eta import CtestPrediction, predict_ctest
 
@@ -586,13 +579,6 @@ def test_ctest_cost_file_with_a_latin1_test_name_still_predicts(tmp_path, monkey
     assert predict_ctest(["ctest", "-R", "unit"], str(bad)) == CtestPrediction(3.5, 2)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="with JOBD_CTEST_PARSE=1, a `ctest -R` job whose cwd holds a "
-    "CTestCostData.txt with a non-UTF-8 byte is committed by /submit, which then "
-    "answers 500, and every GET /jobs answers 500 while it is queued "
-    "(jobinfo.py:185 -> ctest_eta.py:66)",
-)
 def test_job_list_survives_a_non_utf8_ctest_cost_file(app, tmp_path, monkeypatch):
     monkeypatch.setenv("JOBD_CTEST_PARSE", "1")
     client = TestClient(app, raise_server_exceptions=False)
