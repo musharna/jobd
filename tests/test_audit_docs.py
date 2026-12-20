@@ -1079,11 +1079,6 @@ def test_cookbook_worker_delete_drains_a_live_host(client):
     assert client.get("/workers").json() == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="agent-cookbook.md:75 says to watch an array with 'jobd_list filtered to the array'; "
-    "the jobd_list schema has no array filter and rejects one",
-)
 def test_cookbook_jobd_list_can_filter_to_an_array():
     from jobd.mcp import schemas
 

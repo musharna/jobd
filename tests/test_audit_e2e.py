@@ -885,11 +885,6 @@ def test_stdin_batch_accounts_for_a_mid_batch_refusal(rig, job):
     assert "Stopped at a failing line; 1 later line(s) not submitted." in err
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="jobd_logs accepts a negative tail_bytes (no schema minimum; the broker clamps it "
-    "to 0) and answers with an empty log_tail marked truncated instead of refusing",
-)
 def test_mcp_logs_refuses_a_negative_tail_instead_of_returning_nothing(rig, mcp):
     rig.heartbeat()
     rig.submit(cmd=["x"])
