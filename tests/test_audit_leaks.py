@@ -27,6 +27,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import job_cli.cli as cli_mod
+import jobd.app as jobd_app
 import jobd.worker.adopt as adopt
 import jobd.worker.job_worker as job_worker
 from jobd import procident
@@ -491,7 +492,22 @@ def test_broker_shutdown_closes_its_sqlite_connections(broker, tmp_path):
     assert _fds_under(db_dir) == []
 
 
-def test_broker_requests_return_every_session_to_the_pool(broker):
+def test_broker_requests_return_every_session_to_the_pool(broker, monkeypatch):
+    # The lifespan's sweep runs in a worker thread beside these requests and
+    # checks a connection out of the same pool, so a bare read of the counter
+    # races it (CI on a slow runner saw 1 mid-pass). Each pass holds `idle`,
+    # and the counter is read under it: no pass is in flight then, and one
+    # has finished, so the sweep's own session return is counted too.
+    idle = threading.Lock()
+    swept = threading.Event()
+    real_sweep = jobd_app.sweep_once
+
+    def _sweep(*args, **kwargs):
+        with idle:
+            real_sweep(*args, **kwargs)
+        swept.set()
+
+    monkeypatch.setattr(jobd_app, "sweep_once", _sweep)
     app = broker()
     engine = app.state.engine
     with TestClient(app) as c:
@@ -504,7 +520,9 @@ def test_broker_requests_return_every_session_to_the_pool(broker):
         assert c.post("/submit", json={"cmd": [], "cwd": "/tmp"}).status_code == 422
         assert c.post(f"/jobs/{job_id}/cancel").json()["state"] == "cancelled"
         assert c.post(f"/jobs/{job_id}/cancel").status_code in (200, 409)
-        assert engine.pool.checkedout() == 0
+        assert swept.wait(timeout=60), "the lifespan's first sweep pass never finished"
+        with idle:
+            assert engine.pool.checkedout() == 0
 
 
 def test_broker_log_routes_hold_no_log_fd_between_requests(broker, tmp_path):

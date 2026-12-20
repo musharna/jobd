@@ -2,7 +2,7 @@
 
 tests/test_db.py checks that a few of the added columns appear (a subset check)
 and that a second run does not raise. So which columns are added to which table,
-their declared types and defaults, the two indexes an in-place upgrade needs, and
+their declared types and defaults, the indexes an in-place upgrade needs, and
 what happens to a database holding only one of the two tables were never
 compared. Each test here reads the schema back through SQLite itself
 (`PRAGMA table_info` / `index_list`) on a real file database.
@@ -119,17 +119,18 @@ def test_an_old_row_reads_each_added_default(tmp_path):
 
 def test_an_old_database_gets_the_indexes_a_fresh_one_has(tmp_path):
     engine = _engine(tmp_path, OLD_JOBS, OLD_WORKERS)
+    assert _indexes(engine, "jobs") == _indexes(engine, "workers") == {}
     migrate(engine)
-    assert _indexes(engine, "jobs") == {
-        "ix_jobs_project_label": ["project_label"],
-        "ix_jobs_project_finished_at": ["project", "finished_at"],
-    }
-    # Positive control: a fresh database names and covers the same two the same way.
     fresh = create_engine(f"sqlite:///{tmp_path}/fresh.db")
     init_db(fresh)
-    fresh_ix = _indexes(fresh, "jobs")
-    for name, cols in _indexes(engine, "jobs").items():
-        assert fresh_ix[name] == cols
+    # Control: the fresh schema indexes added columns as well as original ones,
+    # so the equality below is not met by two empty sets.
+    assert _indexes(fresh, "jobs")["ix_jobs_array_id"] == ["array_id"]
+    assert _indexes(fresh, "jobs")["ix_jobs_project_finished_at"] == ["project", "finished_at"]
+    assert _indexes(fresh, "workers")["ix_workers_state"] == ["state"]
+    # Same names over the same columns, nothing missing and nothing extra.
+    assert _indexes(engine, "jobs") == _indexes(fresh, "jobs")
+    assert _indexes(engine, "workers") == _indexes(fresh, "workers")
 
 
 def test_a_second_run_changes_nothing(tmp_path):

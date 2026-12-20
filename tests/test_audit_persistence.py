@@ -154,12 +154,6 @@ def test_rows_an_old_broker_wrote_are_served_claimed_and_extended_after_upgrade(
     assert (new.status_code, new.json()["id"]) == (200, 3)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="migrate adds jobs.array_id and workers.state without the indexes create_all "
-    "gives them, so an upgraded database scans whole tables where a fresh one seeks",
-)
 def test_an_upgraded_database_indexes_every_added_column_a_fresh_one_indexes(tmp_path):
     fresh = create_engine(f"sqlite:///{tmp_path}/fresh.db")
     init_db(fresh)
