@@ -25,6 +25,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import httpx
@@ -40,7 +41,9 @@ linux_only = pytest.mark.skipif(
 )
 
 # A child that waits on stdin, optionally renaming itself first. It prints one
-# line once it is ready, so no test sleeps on a guess.
+# line once it is ready, so no test sleeps on a guess. The line comes just
+# before the child blocks on stdin, so `_Child` then waits for the kernel to
+# report it asleep, which it stays until its stdin is written or closed.
 _WAITER = """
 import sys, threading
 name = {name!r}
@@ -70,6 +73,14 @@ class _Child:
         )
         self.pid = self.proc.pid
         self.tid = int(self.proc.stdout.readline())
+        # On a loaded host the child can still be running ('R') between its
+        # print and its blocking read (CI on #396: state 'R' != 'S'). Wait for
+        # that state, read independently of procident; the deadline only
+        # bounds a child that never blocks, it is not the measurement.
+        deadline = time.monotonic() + 30
+        while _state_from_kernel_bytes(self.pid) != "S":
+            assert time.monotonic() < deadline, f"child {self.pid} never blocked on stdin"
+            time.sleep(0.001)
 
     def close(self) -> None:
         if self.proc.poll() is None:
@@ -90,6 +101,12 @@ def child():
     yield make
     for c in made:
         c.close()
+
+
+def _state_from_kernel_bytes(pid: int) -> str:
+    """Field 3 read independently: bytes, split after the last `)`."""
+    raw = Path(f"/proc/{pid}/stat").read_bytes()
+    return raw[raw.rindex(b")") + 1 :].split()[0].decode()
 
 
 def _ticks_from_kernel_bytes(pid: int) -> int:
