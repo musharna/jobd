@@ -268,11 +268,6 @@ def _parse_ok(argv: list[str]) -> str | None:
     return None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="`job --help` Examples show `job submit` without the required --project; "
-    "both exit 2 'Missing option --project'",
-)
 def test_job_help_epilog_examples_parse():
     examples = _epilog_examples()
     assert len(examples) == 5
@@ -287,16 +282,17 @@ def test_job_help_epilog_examples_parse():
 
 
 def test_job_help_epilog_examples_seen_to_fail_for_the_stated_reason():
-    """Companion to the xfail above: the failure is exactly the missing -p."""
+    """Companion to the test above: the examples parse because they carry
+    --project, and without it each fails exactly as the printed ones once did."""
     submits = [a for a in _epilog_examples() if a[0] == "submit"]
     assert [" ".join(a) for a in submits] == [
-        "submit -- python train.py --epochs 10",
-        "submit --gpu --host laptop -- bash run.sh",
+        "submit --project demo -- python train.py --epochs 10",
+        "submit --project demo --gpu --host laptop -- bash run.sh",
     ]
     for argv in submits:
-        err = _parse_ok(argv)
+        assert _parse_ok(argv) is None
+        err = _parse_ok([argv[0], *argv[3:]])
         assert err is not None and "--project" in err, err
-        assert _parse_ok([argv[0], "-p", "demo", *argv[1:]]) is None
 
 
 # One shell env assignment (`JOBD_URL=http://x`). The name cannot contain `=`,

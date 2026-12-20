@@ -803,11 +803,6 @@ def test_mcp_list_with_a_repeated_state_lists_each_job_once(rig, mcp):
     assert is_error or [j["job_id"] for j in twice["jobs"]] == [1]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="job list marks a dependency ⧖ (pending) whenever the parent is not on the "
-    "printed page, so --state queued shows a completed parent as still pending",
-)
 def test_job_list_does_not_mark_an_off_page_completed_parent_pending(rig, job):
     rig.heartbeat()
     rig.submit(cmd=["parent"])
@@ -823,11 +818,6 @@ def test_job_list_does_not_mark_an_off_page_completed_parent_pending(rig, job):
     assert lines[1] == "  deps: 1✓"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="job graph has no glyph or colour for scheduling_timeout: the ascii view draws "
-    "'?' and the dot view a white node for a failed-side terminal job",
-)
 def test_job_graph_renders_a_scheduling_timeout_like_the_failure_it_is(rig, job):
     rig.heartbeat()
     rig.submit(cmd=["never"], scheduling_timeout_s=1, requires={"needs": ["no-such-tag"]})
