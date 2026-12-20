@@ -158,6 +158,7 @@ class _Exit(BaseException):
 class _Os:
     def __init__(self):
         self.environ = os.environ
+        self.getpid = os.getpid
         self.calls: list[tuple] = []
 
     def write(self, fd, data, /):

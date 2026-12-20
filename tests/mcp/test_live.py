@@ -85,8 +85,9 @@ def test_live_workers_returns_envelope_with_fleet_health():
 def test_live_submit_status_list_jobget_cancel_full_round_trip():
     """End-to-end: outbound translation + inbound translation + cancel.
 
-    Submits a `true` job (will sit in the queue if the worker is busy —
-    that's fine, we don't need it to run). Asserts every translated
+    Submits a `true` job (will sit in the queue if the worker is busy, and
+    may already have finished if it is idle — either is fine, we don't need
+    it to run). Asserts every translated
     field is present and shaped correctly, then cancels to clean up.
     """
     client = JobdClient(base_url=JOBD_URL)
@@ -117,8 +118,10 @@ def test_live_submit_status_list_jobget_cancel_full_round_trip():
         assert "duration_s" in st  # synthesized — None when not finished
         assert "signal" in st  # the broker's pending cancel/preempt, None here
 
-        # List — exercises wrap_jobs (bare list → {jobs, counts}).
-        lst = jobd_list(client, {"project": "jobd-mcp-live-test"})
+        # List — exercises wrap_jobs (bare list → {jobs, counts}). Every state
+        # (`[]`, one read): an idle worker runs `true` within a few requests, so
+        # the default active-only list can rightly come back without the job.
+        lst = jobd_list(client, {"project": "jobd-mcp-live-test", "state": []})
         assert "counts" in lst
         assert "jobs" in lst
         ids = {j["job_id"] for j in lst["jobs"]}

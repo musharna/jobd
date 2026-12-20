@@ -374,13 +374,6 @@ _PREEMPT_SCRIPT = textwrap.dedent(
 )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "install_preemption_handler (client.py:398) runs checkpoint_fn and prints "
-        "the sentinel in every forked child that gets SIGTERM, not only the installer"
-    ),
-)
 def test_only_the_installing_process_checkpoints_on_sigterm(tmp_path):
     """The worker preempts a scope-wrapped job with `systemctl --user kill
     --signal=TERM <scope>`, which signals every process in the scope (the

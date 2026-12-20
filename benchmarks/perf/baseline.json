@@ -654,7 +654,8 @@
      "jobd/mcp/translate.py:wrap_jobs.<locals>.<genexpr>": 1,
      "jobd/mcp/translate.py:xlate_job_info": 2,
      "jobd/models.py:JobInfo._ser_dt": 8,
-     "jobd/models.py:_as_utc_iso": 8
+     "jobd/models.py:_as_utc_iso": 8,
+     "jobd/timewindow.py:parse_instant": 4
     },
     "sql": {
      "SELECT jobs": 4
@@ -662,7 +663,7 @@
    },
    "http": 1,
    "matcher_calls": 0,
-   "py_calls": 73,
+   "py_calls": 77,
    "sql": 4,
    "witness": {
     "counts": {
@@ -768,7 +769,8 @@
      "jobd/mcp/translate.py:_parse_iso": 2,
      "jobd/mcp/translate.py:xlate_job_info": 1,
      "jobd/models.py:JobInfo._ser_dt": 4,
-     "jobd/models.py:_as_utc_iso": 4
+     "jobd/models.py:_as_utc_iso": 4,
+     "jobd/timewindow.py:parse_instant": 2
     },
     "sql": {
      "SELECT jobs": 3
@@ -776,7 +778,7 @@
    },
    "http": 1,
    "matcher_calls": 0,
-   "py_calls": 53,
+   "py_calls": 55,
    "sql": 3,
    "witness": {
     "host": "charlie",

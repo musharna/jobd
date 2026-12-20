@@ -264,13 +264,6 @@ def _via_mcp_translate(v):
     return REFUSED if got is None else got
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="a date-only ISO value with a positive offset (2026-04-26+05:00) is read "
-    "as naive 05:00 and then called UTC, ten hours after the instant it names: "
-    "fromisoformat takes '+' as the date/time separator (broker/events.py:37, "
-    "events.py:90, mcp/tools.py:385,404, mcp/translate.py:80)",
-)
 @pytest.mark.parametrize(
     "parse",
     [
@@ -294,12 +287,6 @@ def test_date_only_value_with_an_offset_is_read_at_that_offset_or_refused(parse,
     assert got in (REFUSED, MIDNIGHT_PLUS_5), got
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="job graph --since keeps a job submitted '2026-04-26+05:00' (read as "
-    "05:00Z) when its real instant, 2026-04-25T19:00Z, is outside the window "
-    "(job_cli/cli.py:1621 _filter_recent: fromisoformat reads '+' as the separator)",
-)
 def test_cli_recent_filter_reads_a_date_only_offset_at_that_offset(local_zone, monkeypatch):
     import job_cli.cli as cli
 
@@ -397,11 +384,6 @@ def test_api_timestamps_round_trip_through_sqlite_as_utc(client, app, local_zone
     assert body["started_at"] is None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="GET /jobs/{id}/output serves pruned_at as a naive isoformat with no "
-    "UTC offset, unlike every other API timestamp (routes/jobs.py:819)",
-)
 def test_output_pruned_at_carries_a_utc_offset(client, app, monkeypatch, local_zone):
     from jobd.broker.sweeper import prune_old_logs
 
@@ -428,11 +410,6 @@ def test_output_pruned_at_carries_a_utc_offset(client, app, monkeypatch, local_z
     assert body["pruned_at"] == "2026-03-08T07:30:00+00:00"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="sweeper's worker_offline/worker_stale/job_orphaned events write "
-    "last_heartbeat as naive isoformat with no UTC offset (sweeper.py:875,897,908)",
-)
 def test_worker_offline_event_last_heartbeat_carries_a_utc_offset(client, app, local_zone):
     from jobd.broker.sweeper import sweep_once
     from jobd.events import EVENTS_FILENAME
@@ -530,11 +507,6 @@ def test_shipped_config_loads_the_same_under_a_non_utf8_locale(loader, name):
     assert ascii_["result"] == expected
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="worker.yaml is read with the locale's encoding (capabilities.py:226); "
-    "under a non-UTF-8 locale a valid UTF-8 file is refused with WorkerConfigError",
-)
 def test_worker_yaml_with_utf8_comment_loads_under_a_non_utf8_locale(tmp_path):
     cfg = tmp_path / "worker.yaml"
     cfg.write_text("# GPU off — shared desk machine\ngpu: false\ntags: [quiet]\n", "utf-8")

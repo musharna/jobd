@@ -301,11 +301,6 @@ def test_cwd_under_a_sibling_of_a_mount_root_is_not_covered(client):
     assert r.json() is None, r.json()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="POST /heartbeat accepts any host string, but DELETE /workers/{host} "
-    "cannot address a host containing '/' or an empty host (404/405)",
-)
 def test_every_listed_worker_can_be_deleted_through_the_client(client):
     """jobd_worker_delete / `DELETE /workers/{host}`: 'Remove a worker from the
     broker registry'. Whatever GET /workers lists, once offline, must be
@@ -349,11 +344,6 @@ def test_jobd_list_repeated_state_does_not_duplicate_rows(rig):
     assert "truncated" not in twice
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LOGS_INPUT.tail_bytes has no minimum: tail_bytes=-1 is accepted and "
-    "returns an empty log_tail with truncated=true instead of invalid_arguments",
-)
 def test_jobd_logs_negative_tail_bytes_is_refused(rig, app):
     tc, _, dispatch = rig
     jid = _submit(tc)["id"]
@@ -413,11 +403,6 @@ def test_time_remaining_never_negative(monkeypatch, sigterm_restored):
     assert jobd_client.time_remaining() == 0.0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="GET /jobs/{id}/output writes pruned_at with a bare naive isoformat() "
-    "(no offset) while every other broker timestamp carries +00:00",
-)
 def test_output_pruned_at_carries_a_utc_offset(client, app, monkeypatch):
     monkeypatch.setenv("JOBD_LOG_RETENTION_DAYS", "1")
     jid = _submit(client)["id"]
@@ -460,11 +445,6 @@ def test_cookbook_status_fields_exist_on_the_jobd_status_reply(rig):
     assert [k for k in named if k not in reply] == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="docs/agent-cookbook.md says to watch a sweep with 'jobd_list filtered "
-    "to the array', but jobd_list has no array filter (array_id is refused)",
-)
 def test_cookbook_array_filter_exists_on_jobd_list(rig):
     tc, _, dispatch = rig
     doc = (REPO / "docs" / "agent-cookbook.md").read_text()
@@ -479,6 +459,71 @@ def test_cookbook_array_filter_exists_on_jobd_list(rig):
     assert sorted(j["job_id"] for j in rows) == sorted([*arr["job_ids"], other])
     if claims_filter:
         assert any("array" in k for k in LIST_INPUT["properties"]), sorted(LIST_INPUT["properties"])
+
+
+def test_jobd_list_array_id_lists_only_that_arrays_members(rig):
+    tc, _, dispatch = rig
+    sub = {"command": "echo {i}", "project": "project-a", "cwd": "/tmp"}
+    arr = dispatch("jobd_submit", {**sub, "extra": {"count": 3}})
+    sibling = dispatch("jobd_submit", {**sub, "extra": {"count": 2}})
+    loose = _submit(tc)["id"]
+    members = sorted(arr["job_ids"], reverse=True)
+    # Positive control: unfiltered, every job is listed.
+    every = dispatch("jobd_list", {})["jobs"]
+    assert sorted(j["job_id"] for j in every) == sorted(
+        [*arr["job_ids"], *sibling["job_ids"], loose]
+    )
+
+    out = dispatch("jobd_list", {"array_id": arr["array_id"]})
+    assert [j["job_id"] for j in out["jobs"]] == members
+    assert out["counts"] == {"queued": 3, "assigned": 0, "running": 0}
+    assert "truncated" not in out
+    # project still applies inside the array.
+    assert dispatch("jobd_list", {"array_id": arr["array_id"], "project": "nope"})["jobs"] == []
+    # limit cuts newest first and says how many it cut.
+    out = dispatch("jobd_list", {"array_id": arr["array_id"], "limit": 2})
+    assert [j["job_id"] for j in out["jobs"]] == members[:2]
+    assert out["truncated"] == 1
+    # state applies inside the array, and [] still means every state.
+    dispatch("jobd_cancel", {"job_id": members[0]})
+    out = dispatch("jobd_list", {"array_id": arr["array_id"], "state": ["cancelled"]})
+    assert [j["job_id"] for j in out["jobs"]] == [members[0]]
+    assert out["counts"] == {"cancelled": 1}
+    out = dispatch("jobd_list", {"array_id": arr["array_id"], "state": []})
+    assert [j["job_id"] for j in out["jobs"]] == members
+    assert {s: n for s, n in out["counts"].items() if n} == {"queued": 2, "cancelled": 1}
+    assert len(out["counts"]) == len(LIST_INPUT["properties"]["state"]["items"]["enum"])
+    # A finished_at window applies too: only the cancelled member has finished.
+    out = dispatch("jobd_list", {"array_id": arr["array_id"], "finished_after": "1h"})
+    assert [j["job_id"] for j in out["jobs"]] == [members[0]]
+    assert {s: n for s, n in out["counts"].items() if n} == {"cancelled": 1}
+    assert out["window"]["finished_before"] is None
+    out = dispatch("jobd_list", {"array_id": arr["array_id"], "finished_before": "1h"})
+    assert out["jobs"] == []
+
+
+def test_jobd_list_array_id_reads_past_one_broker_page(rig, monkeypatch):
+    # An array fit one broker page only while JobSubmit's 1000-member cap and
+    # the broker's page cap stayed equal; a page smaller than the array stands
+    # in for either moving. The listing must page on, or refuse, never come
+    # back short with counts that look whole (review of #390).
+    from jobd.mcp import tools
+
+    _, _, dispatch = rig
+    sub = {"command": "echo {i}", "project": "project-a", "cwd": "/tmp"}
+    arr = dispatch("jobd_submit", {**sub, "extra": {"count": 5}})
+    members = sorted(arr["job_ids"], reverse=True)
+    # Positive control: at the real page size the whole array is listed.
+    whole = dispatch("jobd_list", {"array_id": arr["array_id"]})
+    assert [j["job_id"] for j in whole["jobs"]] == members
+    monkeypatch.setattr(tools, "_WINDOW_PAGE", 2)
+    out = dispatch("jobd_list", {"array_id": arr["array_id"]})
+    assert [j["job_id"] for j in out["jobs"]] == members
+    assert out["counts"] == {"queued": 5, "assigned": 0, "running": 0}
+    # Past the page bound it refuses rather than answering with part of it.
+    monkeypatch.setattr(tools, "_WINDOW_MAX_PAGES", 2)
+    with pytest.raises(ArgumentError, match="array scan passed 4 jobs"):
+        dispatch("jobd_list", {"array_id": arr["array_id"]})
 
 
 # --- the `job` CLI ----------------------------------------------------------
@@ -613,11 +658,6 @@ def test_ping_timeout_option_never_misreports_a_healthy_broker(healthy_broker_on
         assert r.exit_code == 2 and "--timeout" in r.stderr, (value, r.output)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="JobdClient translates only 4xx/5xx; a 3xx (proxy redirect to https) "
-    "reaches r.json() and main() lets JSONDecodeError out as a raw traceback",
-)
 def test_main_turns_a_redirecting_broker_into_a_diagnostic(monkeypatch):
     """main(): 'a down or erroring broker yields a one-line diagnostic + a
     clean exit code instead of a raw traceback'."""

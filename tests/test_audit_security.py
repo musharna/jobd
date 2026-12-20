@@ -91,11 +91,6 @@ def _xfail_known(reason: str):
             "rack/1",
             404,
             "Not Found",
-            marks=_xfail_known(
-                "POST /heartbeat registers a host containing '/', but Starlette "
-                "decodes %2F before routing, so DELETE /workers/{host} never "
-                "matches it (404 Not Found): the worker is undeletable"
-            ),
         ),
     ],
 )

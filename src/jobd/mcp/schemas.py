@@ -161,8 +161,12 @@ LOGS_INPUT = {
         "tail_bytes": {
             "type": "integer",
             "default": 8192,
+            # A negative tail reached the broker, which clamps it to 0, so the
+            # reply was an empty log_tail marked truncated: a job's output
+            # looked like nothing (2026-12-19). 0 still asks for the size alone.
+            "minimum": 0,
             "maximum": 1048576,
-            "description": "How many bytes from the END of the log to return (server caps reads at 1 MiB). Raise for context, lower for a quick liveness peek.",
+            "description": "How many bytes from the END of the log to return, 0 to 1048576 (1 MiB). 0 returns only size_bytes. Raise for context, lower for a quick liveness peek.",
         },
     },
 }
@@ -205,6 +209,13 @@ LIST_INPUT = {
         "project": {
             "type": "string",
             "description": "Restrict to one project's jobs (the --project value used at submit).",
+        },
+        # The CLI's `job list --array` and the cookbook's "jobd_list filtered to
+        # the array" had no MCP equivalent: the closed schema refused the key,
+        # so an agent could not watch the sweep it had just submitted (2026-12-19).
+        "array_id": {
+            "type": "integer",
+            "description": "Restrict to one job array's members: the array_id jobd_submit returned for a count/sweep submit (the CLI's --array A<id>). state, project, the finished_at window and limit still apply; raise limit to see an array larger than it.",
         },
         "limit": {
             "type": "integer",

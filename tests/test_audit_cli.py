@@ -29,6 +29,7 @@ import pytest
 import typer
 
 import job_cli.cli as cli_mod
+from jobd.client import BrokerRefusal
 from tests.unit.cli_rig import Broker, Request, ok, run, use
 
 # --------------------------------------------------------------------------
@@ -118,12 +119,6 @@ def _now() -> str:
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="`job --help` examples `job submit -- python train.py ...` and "
-    "`job submit --gpu --host laptop -- bash run.sh` omit the required --project and "
-    "exit 2 'Missing option' as printed",
-)
 def test_every_submit_example_in_job_help_runs_as_printed(monkeypatch):
     examples = [ex for ex in _epilog_examples() if ex[:1] == ["submit"]]
     # The epilog really does carry submit examples (else this test checks nothing).
@@ -142,11 +137,6 @@ def test_every_submit_example_in_job_help_runs_as_printed(monkeypatch):
         assert [q.path for q in broker.requests] == ["/submit"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="`job --help` collapses the epilog's line breaks: all five examples (and both "
-    "env vars) print run together on one line",
-)
 def test_job_help_prints_each_epilog_example_on_its_own_line():
     examples = _epilog_examples()
     assert len(examples) == 5  # control: the epilog has the examples to look for
@@ -162,11 +152,6 @@ def test_job_help_prints_each_epilog_example_on_its_own_line():
         assert f"job {shlex.join(argv)}" in lines, f"example not on its own line: {argv}"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="bare `job projects` exits 2 with 'Missing command.' on stderr instead of "
-    "printing its help, unlike bare `job` and `job fleet`",
-)
 def test_bare_projects_prints_help_like_bare_fleet():
     # Positive control: bare `job fleet` prints its help listing its subcommands.
     fleet = run(["fleet"])
@@ -356,11 +341,6 @@ def test_unknown_format_is_a_usage_error_with_no_request(monkeypatch, argv, good
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="`job graph` draws a scheduling_timeout job with the unknown-state glyph '?' "
-    "(and color=white in --format dot): the state is missing from its glyph/colour tables",
-)
 def test_graph_draws_scheduling_timeout_as_a_failure(monkeypatch):
     jobs = [
         {"id": 1, "state": "failed", "project": "p", "cmd": ["a"], "submitted_at": _now()},
@@ -386,6 +366,61 @@ def test_graph_draws_scheduling_timeout_as_a_failure(monkeypatch):
     colors = dict(re.findall(r"^  (\d+) \[label=.*, color=(\w+)\];$", r.stdout, re.M))
     assert colors["1"] == "red"  # positive control
     assert colors["2"] in {"red", "magenta"}
+
+
+def test_list_marks_an_off_page_parent_from_its_own_state(monkeypatch):
+    child = {
+        "id": 5,
+        "state": "queued",
+        "project": "p",
+        "cmd": ["c"],
+        "depends_on": [4, 2, 3, 1],
+    }
+    on_page = {"id": 4, "state": "running", "project": "p", "cmd": ["r"], "depends_on": [2]}
+    broker = use(
+        monkeypatch,
+        Broker(
+            routes={
+                ("GET", "/workers"): ok([{"host": "laptop", "state": "online"}]),
+                ("GET", "/jobs"): ok([child, on_page]),
+                ("GET", "/jobs/2"): ok({"id": 2, "state": "completed"}),
+                ("GET", "/jobs/3"): ok({"id": 3, "state": "scheduling_timeout"}),
+                ("GET", "/jobs/1"): ok({"detail": "no such job: 1"}, status=404),
+            }
+        ),
+    )
+    r = run(["list", "--state", "queued"])
+    assert (r.exit_code, r.stderr) == (0, "")
+    # On-page parent 4 from the page; 2 (shared by both rows) and 3 read once
+    # each; 1 is gone (pruned).
+    assert r.stdout.splitlines()[1:4] == [
+        "  deps: 4⧖ 2✓ 3✗ 1?",
+        "    4     running                     p  r",
+        "  deps: 2✓",
+    ]
+    assert [q.path for q in broker.requests] == [
+        "/workers",
+        "/jobs",
+        "/jobs/2",
+        "/jobs/3",
+        "/jobs/1",
+    ]
+
+    # A refusal other than 404 is not swallowed into a '?': it reaches main()'s
+    # broker-error boundary like any other refused read.
+    use(
+        monkeypatch,
+        Broker(
+            routes={
+                ("GET", "/workers"): ok([{"host": "laptop", "state": "online"}]),
+                ("GET", "/jobs"): ok([{**child, "depends_on": [1]}]),
+                ("GET", "/jobs/1"): ok({"detail": "bad token"}, status=401),
+            }
+        ),
+    )
+    with pytest.raises(BrokerRefusal) as refused:
+        run(["list"])
+    assert (refused.value.status_code, refused.value.detail) == (401, "bad token")
 
 
 @pytest.mark.xfail(
