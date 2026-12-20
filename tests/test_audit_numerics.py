@@ -255,11 +255,6 @@ def test_matcher_floor_admits_a_request_equal_to_free_minus_margin_in_binary_exa
     assert explain_skip([_queued(ram=3.51)], w) == [(1, "ram")]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=NumericBug,
-    reason="matcher compares request > free - 1.0 in binary floats; 4.35 - 1.0 < 3.35 refuses the boundary",
-)
 @pytest.mark.parametrize("resource", ["vram", "ram"])
 def test_matcher_floor_admits_the_same_boundary_for_two_decimal_readings(resource):
     # Control: the exact-binary boundary fits.

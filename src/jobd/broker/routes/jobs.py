@@ -51,7 +51,7 @@ from jobd.broker.submit import submit_job
 from jobd.broker.vram_peaks import peak_fields
 from jobd.config import canonical_project_name
 from jobd.db import Job, Worker
-from jobd.matcher import eligible_workers
+from jobd.matcher import cwd_under_mount_roots, eligible_workers
 from jobd.models import (
     TERMINAL_STATES,
     AdmissionRefusal,
@@ -663,7 +663,7 @@ def build_router(deps: BrokerDeps) -> APIRouter:
                 ws
                 for ws in eligible_workers(req, job.host_pin, snapshots, vram_gb=job.vram_gb)
                 if ws.host not in excluded
-                and (not ws.mount_roots or any(job.cwd.startswith(r) for r in ws.mount_roots))
+                and (not ws.mount_roots or cwd_under_mount_roots(job.cwd, ws.mount_roots))
             ]
             if not elig:
                 return {"signaled": None, "reason": "no eligible workers online"}
