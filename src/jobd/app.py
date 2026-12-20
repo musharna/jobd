@@ -174,6 +174,8 @@ def build_app(
                 # returned its pooled connection after lifespan's dispose, and
                 # that connection stayed open: let the pass finish first.
                 await asyncio.wait([sweep_pass])
+                if not sweep_pass.cancelled() and (e := sweep_pass.exception()) is not None:
+                    log.warning("sweeper error: %s", e, exc_info=e)
                 raise
             except Exception as e:
                 # One failed pass must not end the sweep for the broker's
