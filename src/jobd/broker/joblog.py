@@ -25,4 +25,6 @@ def job_log_path(logs_dir: Path, job_id: int | str) -> Path:
     Raises ValueError if `job_id` is not an integer — a caller that has lost track of
     what it is holding should fail loudly rather than compose a path out of it.
     """
-    return logs_dir / f"{int(job_id)}.log"
+    # Parse the id's decimal spelling rather than `int(job_id)` directly: `int()` of a
+    # float truncates (7.9 -> 7), which would name another job's log instead of raising.
+    return logs_dir / f"{int(str(job_id))}.log"
