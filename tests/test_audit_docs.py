@@ -268,11 +268,6 @@ def _parse_ok(argv: list[str]) -> str | None:
     return None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="`job --help` Examples show `job submit` without the required --project; "
-    "both exit 2 'Missing option --project'",
-)
 def test_job_help_epilog_examples_parse():
     examples = _epilog_examples()
     assert len(examples) == 5
@@ -287,16 +282,17 @@ def test_job_help_epilog_examples_parse():
 
 
 def test_job_help_epilog_examples_seen_to_fail_for_the_stated_reason():
-    """Companion to the xfail above: the failure is exactly the missing -p."""
+    """Companion to the test above: the examples parse because they carry
+    --project, and without it each fails exactly as the printed ones once did."""
     submits = [a for a in _epilog_examples() if a[0] == "submit"]
     assert [" ".join(a) for a in submits] == [
-        "submit -- python train.py --epochs 10",
-        "submit --gpu --host laptop -- bash run.sh",
+        "submit --project demo -- python train.py --epochs 10",
+        "submit --project demo --gpu --host laptop -- bash run.sh",
     ]
     for argv in submits:
-        err = _parse_ok(argv)
+        assert _parse_ok(argv) is None
+        err = _parse_ok([argv[0], *argv[3:]])
         assert err is not None and "--project" in err, err
-        assert _parse_ok([argv[0], "-p", "demo", *argv[1:]]) is None
 
 
 # One shell env assignment (`JOBD_URL=http://x`). The name cannot contain `=`,
@@ -905,11 +901,6 @@ def _corpus_counts() -> tuple[int, int, int]:
     return len(rows), sum(int(r["n"]) for r in rows), len({(r["project"], r["cwd"]) for r in rows})
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="projects-yaml.md:779, config/projects.yaml:27 and test_corpus_replay.py:39 say "
-    "the corpus has 249 distinct (project, cwd) pairs; it has 249 rows but 246 distinct pairs",
-)
 def test_corpus_distinct_pair_count_matches_the_docs():
     text = PROJECTS_DOC.read_text()
     m = re.search(r"([\d,]+) real submits, (\d+) distinct\s+`\(project, cwd\)` pairs", text)
@@ -921,10 +912,23 @@ def test_corpus_distinct_pair_count_matches_the_docs():
     assert distinct == pairs
 
 
-def test_corpus_pair_count_seen_to_fail_for_the_stated_reason():
-    rows, _, distinct = _corpus_counts()
-    assert (rows, distinct) == (249, 246)
-    assert "249 distinct project/cwd pairs" in (REPO / "config" / "projects.yaml").read_text()
+def test_corpus_pair_count_in_the_config_and_replay_comments_matches_the_corpus():
+    """The two comments that repeat the docs' claim. They gave the row count
+    (249) as the distinct-pair count; the corpus repeats p001's and p002's
+    pairs on separate rows, so rows and pairs differ (they were a strict xfail
+    until the claim was corrected)."""
+    rows, jobs, distinct = _corpus_counts()
+    assert (rows, distinct) == (249, 246)  # the mechanism: rows are not pairs
+    config = (REPO / "config" / "projects.yaml").read_text()
+    m = re.search(r"\(([\d,]+) real submits, (\d+) distinct project/cwd pairs\)", config)
+    assert m, "config claim moved"
+    assert int(m.group(1).replace(",", "")) == jobs  # positive control
+    assert int(m.group(2)) == distinct
+    replay = (REPO / "tests" / "test_corpus_replay.py").read_text()
+    m = re.search(r"BREADTH \((\d+)\s+distinct pairs, ([\d,]+) jobs\)", replay)
+    assert m, "replay claim moved"
+    assert int(m.group(2).replace(",", "")) == jobs  # positive control
+    assert int(m.group(1)) == distinct
 
 
 def _projects_app(tmp_path: Path, projects_yaml: str):
@@ -944,11 +948,6 @@ def _resolve_body(client: TestClient, project: str) -> dict:
     return r.json()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="projects-yaml.md:618-621 says defaults.priority applies when top-level priority is "
-    "absent; config.py:251 drops such an entry silently, losing its whole defaults block",
-)
 def test_defaults_priority_applies_when_top_level_priority_is_absent(tmp_path):
     text = PROJECTS_DOC.read_text()
     assert "`defaults.priority` only applies\n  when the top-level is absent." in text
@@ -967,19 +966,6 @@ def test_defaults_priority_applies_when_top_level_priority_is_absent(tmp_path):
     bare = _resolve_body(client, "bare")
     assert bare["effective_priority"]["value"] == 90
     assert bare["effective_max_wall_s"]["value"] == 200
-
-
-def test_entry_without_top_level_priority_seen_dropped(tmp_path):
-    from jobd.config import load_projects
-
-    p = tmp_path / "projects.yaml"
-    p.write_text("projects:\n  bare: {defaults: {priority: 90, max_wall_s: 200}}\n")
-    loaded = load_projects(p)
-    assert sorted(loaded) == ["_default"]
-    client = TestClient(_projects_app(tmp_path, p.read_text()))
-    body = _resolve_body(client, "bare")
-    assert body["effective_priority"]["value"] == 40
-    assert body["effective_max_wall_s"]["value"] is None
 
 
 @pytest.mark.xfail(
@@ -1022,11 +1008,6 @@ def _mcp_readme_tools() -> tuple[int, list[str]]:
     return int(m.group(1)), re.findall(r"^\| `(jobd_\w+)`", table, re.M)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="src/jobd/mcp/README.md:22 says 'Tools (8)' and its table omits jobd_events; "
-    "the server registers 9 tools",
-)
 def test_mcp_readme_tool_table_matches_the_registered_tools():
     from jobd.mcp.server import _TOOLS
 
@@ -1037,14 +1018,6 @@ def test_mcp_readme_tool_table_matches_the_registered_tools():
     assert set(listed) <= set(registered)
     assert count == len(listed)
     assert sorted(listed) == sorted(registered)
-
-
-def test_mcp_readme_tool_table_seen_to_fail_for_the_stated_reason():
-    from jobd.mcp.server import _TOOLS
-
-    count, listed = _mcp_readme_tools()
-    assert (count, len(listed), len(_TOOLS)) == (8, 8, 9)
-    assert sorted({t[0] for t in _TOOLS} - set(listed)) == ["jobd_events"]
 
 
 def test_mcp_readme_tool_table_limits_match_the_code():
@@ -1101,11 +1074,6 @@ def test_cookbook_worker_delete_drains_a_live_host(client):
     assert client.get("/workers").json() == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="agent-cookbook.md:75 says to watch an array with 'jobd_list filtered to the array'; "
-    "the jobd_list schema has no array filter and rejects one",
-)
 def test_cookbook_jobd_list_can_filter_to_an_array():
     from jobd.mcp import schemas
 
@@ -1169,12 +1137,6 @@ def test_events_doc_jobd_events_enum_is_derived_from_known_events():
     assert sorted(prop.get("enum", [])) == sorted(KNOWN_EVENTS)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="events.md:49 says the cwd_identity_applied payload carries `project`; "
-    "submit.py:367 puts project on the event row, the payload has only "
-    "project_label and matched_root",
-)
 def test_events_doc_cwd_identity_payload_fields(tmp_path):
     root = tmp_path / "rooted"
     (root / "sub").mkdir(parents=True)
@@ -1242,12 +1204,6 @@ def _time_remaining(grace: str | None) -> list[str]:
     return proc.stdout.split()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="client.py:476 says time_remaining() before SIGTERM returns the full grace value; "
-    "until install_preemption_handler runs it returns a hard-coded 60.0 whatever "
-    "JOBD_CHECKPOINT_GRACE_S is",
-)
 def test_time_remaining_before_sigterm_is_the_full_grace():
     from jobd import client
 
@@ -1361,11 +1317,6 @@ def test_cli_doc_array_status_exit_codes_when_all_terminal(client, cli):
     assert cli("status", "A999").exit_code == 1  # "no such array"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="docs/cli.md:35: `job status A<id>` exits non-zero if any member ended non-completed; "
-    "cli.py:1080 exits 0 whenever any member is still running, even after another failed",
-)
 def test_cli_doc_array_status_nonzero_once_a_member_failed(client, cli):
     assert "`job status A42` exits non-zero if any member ended in a non-completed" in (
         CLI_DOC.read_text()

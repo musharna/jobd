@@ -72,8 +72,9 @@ is a plain conditional, not a distributed-systems puzzle.
 
 `jobd_submit` accepts `extra.count` (N members, `{i}` substituted) or `extra.sweep` axes
 (`[{"key": "lr", "values": ["0.1", "0.01"]}]`, cartesian product). Submit the
-array, then `jobd_list` filtered to the array to watch members complete;
-failed members carry their own logs. Dependencies (`depends_on`) let an agent
+array, then `jobd_list` filtered to the array (`array_id`, as returned by the
+submit) to watch members complete; failed members carry their own logs.
+Dependencies (`depends_on`) let an agent
 chain a collect/report job that only runs after the sweep finishes — with
 `depends_on_any_exit` if the report should run even over partial failures.
 

@@ -264,13 +264,6 @@ def _via_mcp_translate(v):
     return REFUSED if got is None else got
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="a date-only ISO value with a positive offset (2026-04-26+05:00) is read "
-    "as naive 05:00 and then called UTC, ten hours after the instant it names: "
-    "fromisoformat takes '+' as the date/time separator (broker/events.py:37, "
-    "events.py:90, mcp/tools.py:385,404, mcp/translate.py:80)",
-)
 @pytest.mark.parametrize(
     "parse",
     [
@@ -294,12 +287,6 @@ def test_date_only_value_with_an_offset_is_read_at_that_offset_or_refused(parse,
     assert got in (REFUSED, MIDNIGHT_PLUS_5), got
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="job graph --since keeps a job submitted '2026-04-26+05:00' (read as "
-    "05:00Z) when its real instant, 2026-04-25T19:00Z, is outside the window "
-    "(job_cli/cli.py:1621 _filter_recent: fromisoformat reads '+' as the separator)",
-)
 def test_cli_recent_filter_reads_a_date_only_offset_at_that_offset(local_zone, monkeypatch):
     import job_cli.cli as cli
 
@@ -397,11 +384,6 @@ def test_api_timestamps_round_trip_through_sqlite_as_utc(client, app, local_zone
     assert body["started_at"] is None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="GET /jobs/{id}/output serves pruned_at as a naive isoformat with no "
-    "UTC offset, unlike every other API timestamp (routes/jobs.py:819)",
-)
 def test_output_pruned_at_carries_a_utc_offset(client, app, monkeypatch, local_zone):
     from jobd.broker.sweeper import prune_old_logs
 
@@ -428,11 +410,6 @@ def test_output_pruned_at_carries_a_utc_offset(client, app, monkeypatch, local_z
     assert body["pruned_at"] == "2026-03-08T07:30:00+00:00"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="sweeper's worker_offline/worker_stale/job_orphaned events write "
-    "last_heartbeat as naive isoformat with no UTC offset (sweeper.py:875,897,908)",
-)
 def test_worker_offline_event_last_heartbeat_carries_a_utc_offset(client, app, local_zone):
     from jobd.broker.sweeper import sweep_once
     from jobd.events import EVENTS_FILENAME
@@ -507,12 +484,6 @@ def _shipped_expectation(name: str) -> list[str]:
     return sorted(data[name.removesuffix(".yaml")])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="config loaders read YAML with the locale's encoding (Path.read_text() "
-    "with no encoding, config.py:240,309,366,418,437); under a non-UTF-8 locale the "
-    "shipped config files (em-dash comments) raise UnicodeDecodeError at broker boot",
-)
 @pytest.mark.parametrize(
     ("loader", "name"),
     [
@@ -536,11 +507,6 @@ def test_shipped_config_loads_the_same_under_a_non_utf8_locale(loader, name):
     assert ascii_["result"] == expected
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="worker.yaml is read with the locale's encoding (capabilities.py:226); "
-    "under a non-UTF-8 locale a valid UTF-8 file is refused with WorkerConfigError",
-)
 def test_worker_yaml_with_utf8_comment_loads_under_a_non_utf8_locale(tmp_path):
     cfg = tmp_path / "worker.yaml"
     cfg.write_text("# GPU off — shared desk machine\ngpu: false\ntags: [quiet]\n", "utf-8")
@@ -566,13 +532,6 @@ def _ctest_tree(root: Path, body: bytes) -> None:
     (d / "CTestCostData.txt").write_bytes(body)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=UnicodeDecodeError,
-    reason="ctest_eta._parse_cost_file decodes CTestCostData.txt strictly and "
-    "catches only OSError (ctest_eta.py:66): one non-UTF-8 test name raises "
-    "UnicodeDecodeError out of predict_ctest",
-)
 def test_ctest_cost_file_with_a_latin1_test_name_still_predicts(tmp_path, monkeypatch):
     from jobd.ctest_eta import CtestPrediction, predict_ctest
 
@@ -586,13 +545,6 @@ def test_ctest_cost_file_with_a_latin1_test_name_still_predicts(tmp_path, monkey
     assert predict_ctest(["ctest", "-R", "unit"], str(bad)) == CtestPrediction(3.5, 2)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="with JOBD_CTEST_PARSE=1, a `ctest -R` job whose cwd holds a "
-    "CTestCostData.txt with a non-UTF-8 byte is committed by /submit, which then "
-    "answers 500, and every GET /jobs answers 500 while it is queued "
-    "(jobinfo.py:185 -> ctest_eta.py:66)",
-)
 def test_job_list_survives_a_non_utf8_ctest_cost_file(app, tmp_path, monkeypatch):
     monkeypatch.setenv("JOBD_CTEST_PARSE", "1")
     client = TestClient(app, raise_server_exceptions=False)
@@ -666,11 +618,6 @@ def test_project_roots_use_a_path_boundary_not_a_string_prefix():
     assert _path_is_within("/mnt/cdrom/x", "/mnt/c") is False
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="matcher._covers tests mount_roots with str.startswith (matcher.py:351), "
-    "so root /data 'covers' /data2/run and /submit queues a cwd no worker has",
-)
 def test_submit_refuses_a_cwd_that_only_shares_a_string_prefix_with_a_mount_root(client):
     assert client.post("/heartbeat", json=_heartbeat("w1", ["/data"])).status_code == 200
     ok = client.post("/submit", json={"cmd": ["ls"], "cwd": "/data/run", "project": "project-a"})
@@ -680,11 +627,6 @@ def test_submit_refuses_a_cwd_that_only_shares_a_string_prefix_with_a_mount_root
     assert [j["cwd"] for j in client.get("/jobs").json()] == ["/data/run"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="/next-job filters queued jobs by mount_roots with str.startswith "
-    "(routes/workers.py:391): a worker with root /data is handed a /data2 job",
-)
 def test_next_job_does_not_offer_a_sibling_prefix_cwd(client):
     assert client.post("/heartbeat", json=_heartbeat("has-data", ["/data"])).status_code == 200
     assert client.post("/heartbeat", json=_heartbeat("has-data2", ["/data2"])).status_code == 200

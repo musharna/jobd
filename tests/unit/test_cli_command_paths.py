@@ -41,7 +41,11 @@ HEALTHY = {("GET", "/workers"): ok([{"host": "a", "state": "online"}])}
 
 
 def sse(*events: tuple[str, str]) -> httpx.Response:
-    body = "".join(f"event: {name}\ndata: {data}\n\n" for name, data in events)
+    # One `data:` line per line of the data, as sse-starlette writes it.
+    body = "".join(
+        f"event: {name}\n" + "".join(f"data: {part}\n" for part in data.split("\n")) + "\n"
+        for name, data in events
+    )
     return httpx.Response(200, text=body, headers={"content-type": "text/event-stream"})
 
 
@@ -154,7 +158,7 @@ def test_submit_wait_streams_the_log_and_exits_with_the_jobs_status(
         Broker(
             {
                 ("POST", "/submit"): ok({"id": 5}),
-                ("GET", "/wait/5"): sse(("log", "hello"), ("terminal", json.dumps(terminal))),
+                ("GET", "/wait/5"): sse(("log", "hello\n"), ("terminal", json.dumps(terminal))),
             }
         ),
     )

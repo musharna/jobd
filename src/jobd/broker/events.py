@@ -13,10 +13,9 @@ from typing import Any
 from fastapi import HTTPException
 
 from jobd import events as _events
-from jobd.broker.constants import _SINCE_RELATIVE_RE
 from jobd.metrics import EVENTS_TOTAL
 from jobd.models import KNOWN_EVENTS
-from jobd.timewindow import relative_window
+from jobd.timewindow import parse_instant, relative_window, split_relative
 
 log = logging.getLogger("jobd")
 
@@ -31,22 +30,19 @@ def _parse_since(s: str) -> datetime:
     jobd.timewindow.relative_window, as in the CLI and the MCP tools.
     """
     s = s.strip()
-    m = _SINCE_RELATIVE_RE.match(s)
-    if m:
+    parts = split_relative(s)
+    if parts:
         now = datetime.now(UTC)
         try:
-            return now - relative_window(m.group(1), m.group(2), now)
+            return now - relative_window(*parts, now)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=f"invalid since={s!r}: {e}") from e
     # Python ≥3.11 fromisoformat accepts trailing Z, but be defensive on older
     # variants by normalising it explicitly.
     try:
-        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return parse_instant(s.replace("Z", "+00:00"))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=f"invalid since={s!r}: {e}") from e
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=UTC)
-    return dt
 
 
 # One UTF-16 code unit of a surrogate pair, standing alone once pairs are joined.
@@ -190,4 +186,6 @@ def _emit_payload(
             row = {"ts": datetime.now(UTC).isoformat(), **envelope}
             _events.append_event(logs_dir, row)
     except Exception as e:
-        log.warning("event emit failed (%s): %s", event, e)
+        # The row is lost, so the log line is the only record of whose history
+        # is missing it: name the job, not just the event.
+        log.warning("event emit failed (%s): job_id=%s: %s", event, job_id, e)

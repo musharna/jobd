@@ -100,13 +100,12 @@ def test_a_refusal_mid_batch_says_what_landed_and_what_was_skipped(monkeypatch) 
     assert got == (
         1,
         "101\techo a\n",
-        red("submit failed for 'echo b'")
+        # The broker's reason is on the line it refused; the batch is a 4xx's exit 1.
+        red("submit failed for 'echo b': project not registered")
         + "\n"
         + plain("Submitted 1 jobs from stdin (ids 101)")
         + "\n"
         + red("Stopped at a failing line; 1 later line(s) not submitted.")
-        + "\n"
-        + red("broker refused (400): project not registered")
         + "\n",
         # It stopped: the third line was never sent.
         ["echo a", "echo b"],
@@ -158,11 +157,9 @@ def test_a_refusal_of_the_first_line_says_nothing_landed(monkeypatch) -> None:
     assert got == (
         1,
         "",
-        red("submit failed for 'echo a'")
+        red("submit failed for 'echo a': admission blocked")
         + "\n"
         + red("Stopped at a failing line; 2 later line(s) not submitted.")
-        + "\n"
-        + red("broker refused (409): admission blocked")
         + "\n",
         ["echo a"],
     )
@@ -189,17 +186,14 @@ def test_a_real_broker_refusing_a_line_mid_batch_is_accounted_for(client, monkey
     assert landed["cmd"] == ["bash", "-c", "echo a"]
     assert code == 1
     assert out == f"{landed['id']}\techo a\n"
-    assert err.startswith(
-        red("submit failed for 'echo \\x00b'")
-        + "\n"
-        + plain(f"Submitted 1 jobs from stdin (ids {landed['id']})")
+    failed, reason = err.split("\n", 1)[0], RED + "submit failed for 'echo \\x00b': "
+    assert failed.startswith(reason) and "NUL" in failed, failed
+    assert err == failed + "\n" + (
+        plain(f"Submitted 1 jobs from stdin (ids {landed['id']})")
         + "\n"
         + red("Stopped at a failing line; 1 later line(s) not submitted.")
         + "\n"
-        + RED
-        + "broker refused (422): "
     )
-    assert "NUL" in err
     # Positive control: the same broker takes a clean batch whole.
     code, out, err = main_with_stdin(monkeypatch, argv, "echo d\necho e\n")
     assert code == 0, err

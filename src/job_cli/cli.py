@@ -9,7 +9,7 @@ import re
 import socket
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -22,7 +22,7 @@ from jobd import __version__, procident
 from jobd.client import BrokerRefusal, BrokerServerError, BrokerUnreachable, JobdClient
 from jobd.config import project_key
 from jobd.models import TERMINAL_FAIL_STATES, TERMINAL_STATES, JobState
-from jobd.timewindow import relative_window
+from jobd.timewindow import parse_instant, relative_window, split_relative
 
 # Default cap for `job list` (audit 2026-07-12): a long-lived broker with
 # retention off holds every job ever run, and `list` used to print all of them.
@@ -32,17 +32,23 @@ app = typer.Typer(
     help="Submit and monitor jobs on jobd.",
     # Bare `job` printed a usage error instead of help (audit 2026-07-12).
     no_args_is_help=True,
-    epilog=(
-        "Environment:\n"
-        "  JOBD_URL        broker base URL (default: http://127.0.0.1:8765)\n"
-        "  JOBD_API_TOKEN  bearer token; required unless the broker allows no-auth\n"
-        "\n"
-        "Examples:\n"
-        "  job submit -- python train.py --epochs 10\n"
-        "  job submit --gpu --host laptop -- bash run.sh\n"
-        "  job list --state running\n"
-        "  job logs 123 --tail 200\n"
-        "  job status 123 --watch\n"
+    # Typer's rich help joins the lines of an epilog paragraph into one and
+    # breaks only at a blank line, so each line here is its own paragraph (an
+    # empty one prints the blank line). Single newlines printed all of this on
+    # one line.
+    epilog="\n\n".join(
+        [
+            "Environment:",
+            "JOBD_URL        broker base URL (default: http://127.0.0.1:8765)",
+            "JOBD_API_TOKEN  bearer token; required unless the broker allows no-auth",
+            "",
+            "Examples:",
+            "job submit --project demo -- python train.py --epochs 10",
+            "job submit --project demo --gpu --host laptop -- bash run.sh",
+            "job list --state running",
+            "job logs 123 --tail 200",
+            "job status 123 --watch",
+        ]
     ),
 )
 
@@ -142,6 +148,45 @@ def _report_stdin_batch(ids: list[int], total: int, *, stopped: bool) -> None:
             fg="red",
             err=True,
         )
+
+
+def _non_utf8_text(value: object) -> str | None:
+    """The first string in a request body that UTF-8 cannot encode, or None."""
+    if isinstance(value, str):
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            return value
+        return None
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, list | tuple):
+        for item in value:
+            found = _non_utf8_text(item)
+            if found is not None:
+                return found
+    return None
+
+
+def _refuse_non_utf8(body: dict) -> None:
+    """Refuse a request the broker's JSON API cannot carry.
+
+    Python hands argv and getcwd() bytes that are not UTF-8 over as lone
+    surrogates (os.fsdecode), and the JSON encoder of the request raised
+    UnicodeEncodeError on one as a raw traceback. The API carries text only.
+    The text may be a path, an option, a --sweep value or a --stdin line, so
+    the message names the text and not where it came from: a hint to rename a
+    file misdirected the reader of a refused --sweep value (review of #384).
+    """
+    bad = _non_utf8_text(body)
+    if bad is not None:
+        typer.secho(
+            f"{bad!r} is not UTF-8 text, which the broker's API cannot carry; "
+            "nothing was submitted",
+            fg="red",
+            err=True,
+        )
+        raise typer.Exit(2)
 
 
 @app.command()
@@ -348,6 +393,9 @@ def submit(
         body["retry_delay_s"] = retry_delay
     if vram_required is not None:
         body["vram_gb"] = vram_required
+    # Each body is checked by _refuse_non_utf8 once it is complete, just before
+    # it is sent: checked here, a --stdin line or a --sweep value added later
+    # reached the encoder unchecked (review of #384).
     if stdin_mode:
         # Line-per-job batch: distinct commands don't fit the array machinery
         # (arrays share ONE template with {key} substitution), so each line is
@@ -363,14 +411,30 @@ def submit(
         if wait or explain:
             typer.secho("--stdin doesn't support --wait/--explain", fg="red", err=True)
             raise typer.Exit(2)
+        try:
+            text = sys.stdin.read()
+        except UnicodeDecodeError:
+            # A strict-UTF-8 stdin (the usual locale) fails on the read itself;
+            # one with surrogateescape (a C/POSIX locale) carries the bytes as
+            # surrogates, which the per-line check below refuses.
+            typer.secho(
+                "--stdin: the input is not UTF-8 text, which the broker's API cannot "
+                "carry; nothing was submitted",
+                fg="red",
+                err=True,
+            )
+            raise typer.Exit(2) from None
         lines = [
-            ln.strip()
-            for ln in sys.stdin.read().splitlines()
-            if ln.strip() and not ln.strip().startswith("#")
+            ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")
         ]
         if not lines:
             typer.secho("--stdin: no commands on stdin", fg="red", err=True)
             raise typer.Exit(2)
+        # Every line's body is checked before the first is sent, so a line the
+        # API cannot carry refuses the batch whole rather than part-way.
+        batch = [{**body, "cmd": ["bash", "-c", line]} for line in lines]
+        for b in batch:
+            _refuse_non_utf8(b)
         # A refusal mid-batch stops the batch and says so (audit 2026-07-24
         # Q2). The previous `r.json()["id"]` raised a bare KeyError on any 4xx
         # — an admission block, a bad project, a broker restart — killing the
@@ -380,15 +444,20 @@ def submit(
         # print the same error once per line.
         ids: list[int] = []
         with _client() as c:
-            for line in lines:
-                b = dict(body)
-                b["cmd"] = ["bash", "-c", line]
+            for line, b in zip(lines, batch, strict=True):
                 try:
                     r = c.post("/submit", json=b)
-                except (BrokerRefusal, BrokerServerError, BrokerUnreachable):
-                    # JobdClient RAISES on a 4xx, a 5xx and no answer; it never
-                    # returns one. Account for the batch, then let main() print
-                    # the broker's reason with its usual exit status (1 or 2).
+                except BrokerRefusal as e:
+                    # JobdClient RAISES on a 4xx; it never returns one. The
+                    # broker answered, so its reason belongs on the failing
+                    # line, as for a 2xx with no id below, and the batch ends
+                    # here with refusal's exit status.
+                    typer.secho(f"submit failed for {line!r}: {e.detail}", fg="red", err=True)
+                    _report_stdin_batch(ids, len(lines), stopped=True)
+                    raise typer.Exit(1) from None
+                except (BrokerServerError, BrokerUnreachable):
+                    # A 5xx or no answer: account for the batch, then let main()
+                    # print the outage with its hint and exit status 2.
                     typer.secho(f"submit failed for {line!r}", fg="red", err=True)
                     _report_stdin_batch(ids, len(lines), stopped=True)
                     raise
@@ -422,6 +491,7 @@ def submit(
             raise typer.Exit(2)
         axes = _parse_sweep_axes(sweep)
         body["sweep"] = axes
+    _refuse_non_utf8(body)
     if explain:
         with _client() as c:
             r = c.post("/resolve", json=body)
@@ -791,6 +861,32 @@ def _wait_for_exit(job_id: int) -> int:
             st.resumed = True
 
 
+# The SSE spec ends a line at CRLF, CR or LF and nowhere else.
+_SSE_EOL = re.compile(rb"\r\n|\r|\n")
+
+
+def _sse_lines(s: httpx.Response) -> Iterator[str]:
+    """The lines of an SSE body, split where the spec splits them.
+
+    httpx's iter_lines is str.splitlines, which also breaks at U+2028/U+2029,
+    FF, VT, NEL and FS/GS/RS: the text after one of those in a log line came
+    back as a line with no `data:` field and was dropped. The split is on bytes,
+    so a chunk boundary inside a character cannot matter (no UTF-8 sequence
+    holds a CR or LF byte); a CR at the end of a chunk waits for the next one,
+    which may hold the LF of its CRLF.
+    """
+    pending = b""
+    for chunk in s.iter_bytes():
+        pending += chunk
+        held = b"\r" if pending.endswith(b"\r") else b""
+        *lines, rest = _SSE_EOL.split(pending[: len(pending) - len(held)])
+        pending = rest + held
+        for line in lines:
+            yield line.decode("utf-8", "replace")
+    if pending.endswith(b"\r"):
+        yield pending[:-1].decode("utf-8", "replace")
+
+
 def _wait_once(c: JobdClient, job_id: int, st: _WaitState) -> int | None:
     """One /wait connection: the CLI exit status once the outcome is known, or
     None if the stream dropped first. Raises BrokerUnreachable if the connection
@@ -818,7 +914,7 @@ def _wait_once(c: JobdClient, job_id: int, st: _WaitState) -> int | None:
         # with output that was printed.
         event = ev_id = None
         data: list[str] = []
-        for line in s.iter_lines():
+        for line in _sse_lines(s):
             if st.resumed and not st.heard:
                 # Said only once the new connection delivers: a broker that
                 # accepts and closes at once has not come back.
@@ -869,8 +965,10 @@ def _show_log(job_id: int, st: _WaitState, ev_id: str | None, data: list[str]) -
                 err=True,
             )
         return
-    for d in data:
-        typer.echo(d)
+    # An event's data lines join with LF, as the spec says, and are printed as
+    # they are: the newlines are the log's own. Echoing each line with its own
+    # newline added one at every event boundary.
+    typer.echo("\n".join(data), nl=False)
     st.shown = True
     if ev_id is not None:
         st.offset = int(ev_id)
@@ -985,7 +1083,19 @@ def list_jobs(
             total = int(r.headers.get("X-Total-Count", len(jobs)))
         except (TypeError, ValueError):
             total = len(jobs)
-        state_by_id = {j["id"]: j["state"] for j in jobs}
+        state_by_id: dict[int, str | None] = {j["id"]: j["state"] for j in jobs}
+        # A parent off this page (filtered out by --state/--project, or past the
+        # limit) is read from the broker: marked from the page alone, every such
+        # parent showed ⧖, a completed one included. A parent the broker no longer
+        # has (retention) is marked ?: its state is unknown, not pending.
+        parents = dict.fromkeys(d for j in jobs for d in j.get("depends_on") or [])
+        for d in [p for p in parents if p not in state_by_id]:
+            try:
+                state_by_id[d] = c.get(f"/jobs/{d}").json()["state"]
+            except BrokerRefusal as e:
+                if e.status_code != 404:
+                    raise
+                state_by_id[d] = None
         for j in jobs:
             typer.echo(
                 f"{j['id']:>5}  {j['state']:>10}  {j['project']:>20}  {' '.join(j['cmd'])[:80]}"
@@ -996,10 +1106,13 @@ def list_jobs(
             if deps:
                 parts = []
                 for d in deps:
-                    st = state_by_id.get(d)
-                    mark = (
-                        "✓" if st == "completed" else ("✗" if st in TERMINAL_FAIL_STATES else "⧖")
-                    )
+                    st = state_by_id[d]
+                    if st is None:
+                        mark = "?"
+                    elif st == "completed":
+                        mark = "✓"
+                    else:
+                        mark = "✗" if st in TERMINAL_FAIL_STATES else "⧖"
                     parts.append(f"{d}{mark}")
                 typer.echo(f"  deps: {' '.join(parts)}")
             if j.get("warning"):
@@ -1064,27 +1177,32 @@ def _render_array_status(jobs: list[dict], array_id: int) -> str:
 
 def _status_array(c, array_id: int, watch: bool, interval: float) -> None:
     def fetch() -> list[dict]:
-        return c.get("/jobs", params={"array_id": array_id}).json()
-
-    def exit_code(jobs: list[dict]) -> int:
-        # 1 if any member did not succeed (see exit_for), else 0.
-        return 1 if any(exit_for(j["state"], j.get("exit_code")) for j in jobs) else 0
-
-    if not watch:
-        jobs = fetch()
+        # An array with no members is one the broker does not have, with or
+        # without --watch: the watch loop used to redraw "0 members" forever.
+        jobs = c.get("/jobs", params={"array_id": array_id}).json()
         if not jobs:
             typer.secho(f"no such array: A{array_id}", fg="red", err=True)
             raise typer.Exit(1)
+        return jobs
+
+    def exit_code(jobs: list[dict]) -> int:
+        # 1 once any member has ended without succeeding (see exit_for), even
+        # while others still run: that outcome is already decided. A member
+        # still running is not a failure, so a live array is 0 until then.
+        ended = (j for j in jobs if j["state"] in _ARRAY_TERMINAL)
+        return 1 if any(exit_for(j["state"], j.get("exit_code")) for j in ended) else 0
+
+    if not watch:
+        jobs = fetch()
         typer.echo(_render_array_status(jobs, array_id))
-        all_term = all(j["state"] in _ARRAY_TERMINAL for j in jobs)
-        sys.exit(exit_code(jobs) if all_term else 0)
+        sys.exit(exit_code(jobs))
     try:
         while True:
             jobs = fetch()
             sys.stdout.write("\x1b[2J\x1b[H")
             sys.stdout.write(_render_array_status(jobs, array_id) + "\n")
             sys.stdout.flush()
-            if jobs and all(j["state"] in _ARRAY_TERMINAL for j in jobs):
+            if all(j["state"] in _ARRAY_TERMINAL for j in jobs):
                 sys.exit(exit_code(jobs))
             time.sleep(interval)
     except KeyboardInterrupt:
@@ -1460,7 +1578,9 @@ def classify(cmd: str):
         typer.echo(json.dumps(r.json(), indent=2))
 
 
-projects_app = typer.Typer(help="Manage project priorities.")
+# no_args_is_help, as on `app` and `fleet_app`: bare `job projects` exited 2
+# with "Missing command." instead of listing its subcommands.
+projects_app = typer.Typer(no_args_is_help=True, help="Manage project priorities.")
 app.add_typer(projects_app, name="projects")
 
 from job_cli.fleet import fleet_app  # noqa: E402  # circular-safe: fleet imports _client lazily
@@ -1575,7 +1695,6 @@ def projects_nudge(name: str, delta: int):
 # graph: cross-project DAG view
 # ---------------------------------------------------------------------------
 
-_SINCE_RE = re.compile(r"^(\d+)([hdw])\Z")
 _GRAPH_GLYPHS: dict[str, str] = {
     "completed": "✓",
     "running": "→",
@@ -1586,6 +1705,8 @@ _GRAPH_GLYPHS: dict[str, str] = {
     "cancelled": "⊘",
     "preempted": "⊘",
     "orphaned": "⊘",
+    # Never dispatched and given up on: a failed-side terminal like orphaned.
+    "scheduling_timeout": "⊘",
 }
 _GRAPH_DOT_COLORS: dict[str, str] = {
     "completed": "green",
@@ -1597,15 +1718,16 @@ _GRAPH_DOT_COLORS: dict[str, str] = {
     "cancelled": "magenta",
     "preempted": "magenta",
     "orphaned": "red",
+    "scheduling_timeout": "red",
 }
 
 
 def _parse_since(s: str) -> timedelta:
-    m = _SINCE_RE.match(s.strip())
-    if not m:
+    parts = split_relative(s)
+    if not parts:
         raise typer.BadParameter(f"--since must look like Nh|Nd|Nw (got {s!r})")
     try:
-        return relative_window(m.group(1), m.group(2))
+        return relative_window(*parts)
     except ValueError as e:
         raise typer.BadParameter(f"--since {e}") from e
 
@@ -1618,21 +1740,25 @@ def _filter_recent(jobs: list[dict], since: timedelta) -> list[dict]:
         if not ts:
             continue
         try:
-            dt = datetime.fromisoformat(ts)
+            dt = parse_instant(ts)
         except ValueError:
             continue
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=UTC)
         if dt >= cutoff:
             out.append(j)
     return out
 
 
 def _orphan_ids(jobs: list[dict]) -> set[int]:
-    """Children of any failed/cancelled/preempted parent visible in `jobs`."""
+    """Children of any failed/cancelled/preempted parent visible in `jobs`.
+
+    A depends_on_any_exit child is never one: the broker runs it on any terminal
+    parent state and never cascade-cancels it (`_cascade_on_parent_terminal`).
+    """
     by_id = {j["id"]: j for j in jobs}
     orphans: set[int] = set()
     for j in jobs:
+        if j.get("depends_on_any_exit"):
+            continue
         for parent_id in j.get("depends_on") or []:
             parent = by_id.get(parent_id)
             if parent is None:

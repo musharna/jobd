@@ -125,14 +125,6 @@ class _BatchBroker:
         return httpx.Response(400, json={"detail": "project 'proj' is not registered"})
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "job submit --stdin: JobdClient.post raises BrokerRefusal on a 4xx, so the "
-        "mid-batch refusal branch (cli.py:349) is dead; the failing line, the "
-        "submitted-ids summary and the not-submitted count are never printed"
-    ),
-)
 def test_stdin_batch_refusal_through_the_real_client_names_the_line_and_the_remainder(
     monkeypatch, capsys
 ):
@@ -218,17 +210,7 @@ def _app_kwargs(tmp_path: Path) -> dict:
             ),
         ),
         ("JOBD_VERSION_DRIFT_WARN_HOURS", "nan"),
-        pytest.param(
-            "JOBD_ORPHAN_SETTLE_S",
-            "nan",
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason=(
-                    "envnum.env_number(kind=float) accepts 'nan', so build_app passes "
-                    "JOBD_ORPHAN_SETTLE_S=nan and a worker-gone orphan never settles"
-                ),
-            ),
-        ),
+        ("JOBD_ORPHAN_SETTLE_S", "nan"),
     ],
 )
 def test_broker_refuses_to_boot_on_a_non_finite_float_knob_naming_it(

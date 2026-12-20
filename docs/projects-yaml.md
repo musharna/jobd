@@ -776,7 +776,7 @@ debugging:
 ### The roots shipped in this file
 
 Every root currently in `config/projects.yaml` was derived by replaying
-`tests/data/project_cwd_corpus.csv` — 3,608 real submits, 249 distinct
+`tests/data/project_cwd_corpus.csv` — 3,608 real submits, 246 distinct
 `(project, cwd)` pairs — ranked by job volume per `cwd`, and added only
 where every project name ever typed from that directory read as a variant
 of one project. See the comments beside each project's `roots:` entry for

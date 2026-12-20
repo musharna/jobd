@@ -251,7 +251,9 @@ def test_events_limit_bounds_and_the_tools_clamp_agree(n):
 @given(st.integers(-(10**6), 10**7))
 def test_list_limit_and_logs_tail_bytes_upper_bounds(n):
     assert LIST.is_valid({"limit": n}) is (n <= tools._LIST_LIMIT_MAX)
-    assert LOGS.is_valid({"job_id": 1, "tail_bytes": n}) is (n <= 1_048_576)
+    # Bounded below too: a negative tail was clamped to 0 by the broker and
+    # answered as an empty, truncated log (2026-12-19).
+    assert LOGS.is_valid({"job_id": 1, "tail_bytes": n}) is (0 <= n <= 1_048_576)
 
 
 def test_advertised_defaults_are_the_defaults_the_tools_apply():

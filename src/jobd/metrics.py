@@ -78,7 +78,7 @@ class _JobdCollector:
         # A TTL <= 0 (-inf included) still means "no cache".
         from_env = cache_ttl_s is None
         if cache_ttl_s is None:
-            cache_ttl_s = env_number(_TTL_ENV, _DEFAULT_CACHE_TTL_S, float)
+            cache_ttl_s = env_number(_TTL_ENV, _DEFAULT_CACHE_TTL_S, float, refuse_nan=False)
         if not cache_ttl_s < math.inf:
             # The default is finite, so a refusal of a TTL read from the
             # environment means the variable is set.

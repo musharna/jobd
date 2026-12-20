@@ -329,10 +329,6 @@ def test_worker_spawn_failure_closes_its_pipes_and_warns_nothing(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="app lifespan shutdown never disposes the engine; pooled SQLite connections stay open",
-)
 def test_lifespan_shutdown_closes_every_database_connection(broker, tmp_path):
     db = tmp_path / "jobd.db"
     with TestClient(broker) as tc:
@@ -397,10 +393,6 @@ def _child(tmp_path: Path, mode: str) -> subprocess.CompletedProcess[str]:
 @pytest.mark.skipif(
     sys.version_info < (3, 13),
     reason="sqlite3 warns about unclosed connections only from Python 3.13",
-)
-@pytest.mark.xfail(
-    strict=True,
-    reason="a broker app that served and shut down leaves 'unclosed database' ResourceWarnings at exit",
 )
 def test_a_process_that_ran_the_broker_exits_without_resource_warnings(tmp_path):
     # Positive control: the same script, disposing the engine itself, exits

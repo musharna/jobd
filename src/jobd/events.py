@@ -31,11 +31,12 @@ import json
 import os
 import threading
 from collections.abc import Callable, Iterator
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO
 
 from jobd import strict_json
+from jobd.timewindow import parse_instant
 
 EVENTS_FILENAME = "events.jsonl"
 ROTATED_FILENAME = "events.jsonl.1"
@@ -101,12 +102,9 @@ def _parse_ts(ts_raw: object) -> datetime | None:
     if not isinstance(ts_raw, str):
         return None
     try:
-        ts = datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))
+        return parse_instant(ts_raw.replace("Z", "+00:00"))
     except ValueError:
         return None
-    if ts.tzinfo is None:
-        ts = ts.replace(tzinfo=UTC)
-    return ts
 
 
 def _iter_lines_reverse(path: Path, chunk_size: int = 65536) -> Iterator[str]:
