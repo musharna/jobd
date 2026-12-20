@@ -176,11 +176,6 @@ class _Served(BaseException):
     """Raised in place of serving: the broker got past every start-up step."""
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=NotADirectoryError,
-    reason="jobd: an uncreatable JOBD_LOGS_DIR (default ./logs) is a raw OSError traceback from build_app",
-)
 def test_jobd_names_a_log_dir_it_cannot_create(tmp_path, monkeypatch):
     """`main.run` turns an uncreatable database directory into a one-line
     SystemExit naming JOBD_DB_URL (`ensure_sqlite_parent`), but the job-log
