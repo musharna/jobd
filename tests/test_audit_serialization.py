@@ -632,12 +632,6 @@ def test_wait_stream_carries_carriage_returns(client_logs):
     assert "".join(d for e, _, d in events if e == "log") == "50%\r100%\r\n"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="`job wait` echoes every SSE data line with its own newline, so each log event "
-    "that ends in a newline prints an extra blank line, and one that does not gets a "
-    "newline the job never wrote",
-)
 @pytest.mark.parametrize(
     "content", ["hello\nworld\n", "partial"], ids=["newline-end", "no-newline"]
 )
@@ -649,12 +643,6 @@ def test_job_wait_prints_the_log_as_written(client_logs, monkeypatch, capsys, co
     assert out == content
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="`job wait` reads the SSE stream with httpx iter_lines, which also breaks lines "
-    "at U+2028/U+2029/FF/VT/NEL/FS/GS/RS; the text after one is not a `data:` field "
-    "and is silently dropped from the output",
-)
 @pytest.mark.parametrize("sep", [" ", "\x0c", "\x85"], ids=["U+2028", "form-feed", "NEL"])
 def test_job_wait_keeps_text_after_a_unicode_line_separator(client_logs, monkeypatch, capsys, sep):
     client, logs_dir = client_logs

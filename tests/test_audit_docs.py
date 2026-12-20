@@ -1343,11 +1343,6 @@ def test_cli_doc_array_status_exit_codes_when_all_terminal(client, cli):
     assert cli("status", "A999").exit_code == 1  # "no such array"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="docs/cli.md:35: `job status A<id>` exits non-zero if any member ended non-completed; "
-    "cli.py:1080 exits 0 whenever any member is still running, even after another failed",
-)
 def test_cli_doc_array_status_nonzero_once_a_member_failed(client, cli):
     assert "`job status A42` exits non-zero if any member ended in a non-completed" in (
         CLI_DOC.read_text()

@@ -125,14 +125,6 @@ class _BatchBroker:
         return httpx.Response(400, json={"detail": "project 'proj' is not registered"})
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "job submit --stdin: JobdClient.post raises BrokerRefusal on a 4xx, so the "
-        "mid-batch refusal branch (cli.py:349) is dead; the failing line, the "
-        "submitted-ids summary and the not-submitted count are never printed"
-    ),
-)
 def test_stdin_batch_refusal_through_the_real_client_names_the_line_and_the_remainder(
     monkeypatch, capsys
 ):
