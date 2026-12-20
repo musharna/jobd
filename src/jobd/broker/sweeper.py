@@ -10,8 +10,6 @@ from __future__ import annotations
 
 import json
 import logging
-import math
-import os
 import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
@@ -80,33 +78,12 @@ def log_retention_days() -> int:
     return env_number("JOBD_LOG_RETENTION_DAYS", LOG_RETENTION_DAYS_DEFAULT, int)
 
 
-def _not_nan(name: str, value: float) -> float:
-    """`value`, refusing NaN as `env_number` refuses any other non-number.
-
-    `float()` parses "nan", and no window can be NaN hours long: it passed
-    check_env and then raised ValueError in every sweep, so (for the scrub)
-    secrets stayed at rest in plaintext with only a log line to say why."""
-    if math.isnan(value):
-        raw = os.environ.get(name, "").strip()
-        raise ValueError(
-            f"{name}={raw!r} is not a number: write the bare number, or unset it "
-            "for the default (a negative value disables the pass)"
-        )
-    return value
-
-
 def env_scrub_hours() -> float:
-    return _not_nan(
-        "JOBD_ENV_SCRUB_HOURS",
-        env_number("JOBD_ENV_SCRUB_HOURS", ENV_SCRUB_HOURS_DEFAULT, float),
-    )
+    return env_number("JOBD_ENV_SCRUB_HOURS", ENV_SCRUB_HOURS_DEFAULT, float)
 
 
 def version_drift_warn_hours() -> float:
-    return _not_nan(
-        "JOBD_VERSION_DRIFT_WARN_HOURS",
-        env_number("JOBD_VERSION_DRIFT_WARN_HOURS", VERSION_DRIFT_WARN_HOURS_DEFAULT, float),
-    )
+    return env_number("JOBD_VERSION_DRIFT_WARN_HOURS", VERSION_DRIFT_WARN_HOURS_DEFAULT, float)
 
 
 def stale_worker_threshold_s() -> int:

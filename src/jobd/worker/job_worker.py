@@ -103,7 +103,7 @@ def _finite_seconds(name: str, default: float) -> float:
     parses as a float, and a wait of `inf` raises OverflowError out of
     `Thread.join` and inside a `threading.Timer`, in the middle of a drain or
     in place of a SIGKILL."""
-    v = env_number(name, default, float)
+    v = env_number(name, default, float, refuse_nan=False)
     if not math.isfinite(v):
         raise ValueError(
             f"{name}={os.environ.get(name, '').strip()!r} is not a finite number: write the "
