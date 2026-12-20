@@ -59,7 +59,7 @@ from jobd.broker.state import (
 from jobd.db import Job, Worker
 from jobd.envnum import env_number
 from jobd.matcher import eligible_workers, selectors_only_match
-from jobd.models import TERMINAL_STATES, JobRequires, JobState
+from jobd.models import TERMINAL_STATES, JobRequires, JobState, _as_utc_iso
 
 log = logging.getLogger("jobd")
 
@@ -849,7 +849,7 @@ def sweep_once(session_local, logs_dir: Path, wake_dispatchers: Callable[[], Non
                 job_id=jid,
                 project=proj,
                 worker=wkr,
-                last_heartbeat=last_hb.isoformat() if last_hb else None,
+                last_heartbeat=_as_utc_iso(last_hb),
                 termination_reason=reason,
             )
         for parent_id, parent_state, cascaded in cascade_records:
@@ -871,7 +871,7 @@ def sweep_once(session_local, logs_dir: Path, wake_dispatchers: Callable[[], Non
                 "worker_offline",
                 source="broker",
                 host=host,
-                last_heartbeat=last_hb.isoformat() if last_hb else None,
+                last_heartbeat=_as_utc_iso(last_hb),
             )
         # Audit 2026-05-18 (runtime-zombies S6): worker_stale event so
         # the operator can see the matcher-eligibility flip in the
@@ -882,7 +882,7 @@ def sweep_once(session_local, logs_dir: Path, wake_dispatchers: Callable[[], Non
                 "worker_stale",
                 source="broker",
                 host=host,
-                last_heartbeat=last_hb.isoformat() if last_hb else None,
+                last_heartbeat=_as_utc_iso(last_hb),
             )
         for job_id, project, threshold_s in scheduling_timeout_records:
             _emit_event(
@@ -913,7 +913,9 @@ def sweep_once(session_local, logs_dir: Path, wake_dispatchers: Callable[[], Non
             .all()
         )
         snapshots = _build_snapshots(list(workers))
-        host_list = [w.host for w in workers]
+        # Sorted: this list is rendered into the unmatcheable warning, which is
+        # also its dedup key, and the SELECT above has no ORDER BY.
+        host_list = sorted(w.host for w in workers)
         # Phase-2 events are collected here and emitted after the commit below —
         # same emit-after-commit invariant as phase 1 (M3): a failed commit must
         # not leave events.jsonl claiming a signal/warning the DB never recorded.
