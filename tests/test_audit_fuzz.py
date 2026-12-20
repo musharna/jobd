@@ -258,11 +258,6 @@ def test_read_events_returns_the_newest_matching_rows_and_skips_malformed_lines(
     assert got == wanted[-limit:]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="POST /events stores a payload nested ~1000 deep that the strict reader "
-    "cannot decode (RecursionError), and every later GET /events answers 500",
-)
 def test_an_event_the_broker_accepted_never_makes_reading_events_a_server_error(tmp_path):
     client, _ = _broker(tmp_path)
     shallow = {"source": "hook", "event": "shallow", "payload": {"a": [[[1]]]}}
@@ -270,17 +265,24 @@ def test_an_event_the_broker_accepted_never_makes_reading_events_a_server_error(
     r = client.get("/events")
     assert r.status_code == 200
     assert [(e["event"], e["payload"]) for e in r.json()] == [("shallow", {"a": [[[1]]]})]
-    # Seeded scan: where a body stops parsing depends on the interpreter's
-    # recursion limit and the stack below the route, so try every depth around
-    # it. Any depth the broker accepts must stay readable.
-    for depth in [*range(700, 1101, 2), 1500, 3000, 6000, 9000]:
+    # Seeded scan: where a body stops parsing was the interpreter's recursion
+    # limit and the stack below the route (~1000), and is now strict_json's
+    # MAX_DEPTH, so try every depth around both. Any depth the broker accepts
+    # must stay readable.
+    edge = strict_json.MAX_DEPTH - 2  # the body's object and `payload` are two levels
+    accepted = []
+    for depth in [*range(edge - 10, edge + 3), *range(700, 1101, 2), 1500, 3000, 6000, 9000]:
         body = b'{"source":"hook","event":"deep","payload":{"a":' + b"[" * depth
         body += b"]" * depth + b"}}"
         if _post_raw(client, "/events", body).status_code != 204:
             continue
+        accepted.append(depth)
         r = client.get("/events")
         assert r.status_code == 200, (depth, r.status_code)
         assert r.json()[0]["event"] == "shallow"
+    # The readable branch ran, and up to the limit: every depth within it was
+    # stored and read back, and none past it.
+    assert accepted == list(range(edge - 10, edge + 1)), accepted
 
 
 @pytest.mark.parametrize("line", ["5", "null", '"source"', '["source"]'])
