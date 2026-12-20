@@ -301,11 +301,6 @@ def test_cwd_under_a_sibling_of_a_mount_root_is_not_covered(client):
     assert r.json() is None, r.json()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="POST /heartbeat accepts any host string, but DELETE /workers/{host} "
-    "cannot address a host containing '/' or an empty host (404/405)",
-)
 def test_every_listed_worker_can_be_deleted_through_the_client(client):
     """jobd_worker_delete / `DELETE /workers/{host}`: 'Remove a worker from the
     broker registry'. Whatever GET /workers lists, once offline, must be
