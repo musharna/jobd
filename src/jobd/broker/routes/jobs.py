@@ -26,7 +26,6 @@ from jobd.broker.constants import (
     _AUTO_PREEMPT_WARNING_PREFIX,
     LIST_LIMIT_MAX,
     MAX_LOG_CHUNK_BYTES,
-    NON_TERMINAL_STATES,
     WAIT_STREAM_CHUNK_BYTES,
 )
 from jobd.broker.context import BrokerDeps
@@ -36,6 +35,7 @@ from jobd.broker.joblog import job_log_path
 from jobd.broker.routes.strict import StrictJSONRoute
 from jobd.broker.scheduling import _build_snapshots
 from jobd.broker.state import (
+    _WORKER_GONE_REASONS,
     _arm_cancel_signal,
     _cas_state,
     _cascade_on_parent_terminal,
@@ -44,6 +44,7 @@ from jobd.broker.state import (
     _land_late_completion,
     _reject_stale_worker,
     _requeue_or_honor_cancel,
+    _resurrectable_orphan,
     _same_claim,
     _uncascade_on_parent_resurrect,
 )
@@ -63,6 +64,7 @@ from jobd.models import (
     JobRequires,
     JobState,
     JobSubmit,
+    _as_utc_iso,
 )
 
 log = logging.getLogger("jobd")
@@ -306,11 +308,15 @@ def build_router(deps: BrokerDeps) -> APIRouter:
             return _to_info(job)
 
     def _retry_failed_attempt(
-        session, job: Job, exit_code: int | None, claim: tuple
+        session, job: Job, exit_code: int | None, claim: tuple, *, orphan: bool
     ) -> JobInfo | None:
         """Put a failed attempt back in the queue. None = lost the row to a
         concurrent transition; the caller falls through to the terminal path,
-        whose own compare-and-swap then decides."""
+        whose own compare-and-swap then decides.
+
+        `orphan`: the report is the owning claim's own and the row is a
+        worker-gone orphan (see complete_job), so the requeue takes the orphan
+        and undoes the cascade its orphaning wrote, as a resurrect would."""
         now = datetime.now(UTC)
         attempt = (job.attempt or 0) + 1
         not_before = now + timedelta(seconds=job.retry_delay_s or 0)
@@ -318,14 +324,18 @@ def build_router(deps: BrokerDeps) -> APIRouter:
         # ASSIGNED as well as RUNNING: a worker whose /started was lost still
         # reports the exit. A cancel honoured below reports the state it found.
         prior_state = job.state
+        live = (JobState.ASSIGNED, JobState.RUNNING)
         outcome = _requeue_or_honor_cancel(
             session,
             job.id,
-            (JobState.ASSIGNED, JobState.RUNNING),
+            (JobState.ORPHANED,) if orphan else live,
             now=now,
             state=JobState.QUEUED,
             worker=None,
             started_at=None,
+            # What an orphaning wrote; already None on a live row.
+            finished_at=None,
+            termination_reason=None,
             attempt=attempt,
             not_before=not_before if job.retry_delay_s else None,
             # The scheduling_timeout clock starts when the job may run again,
@@ -333,11 +343,16 @@ def build_router(deps: BrokerDeps) -> APIRouter:
             last_enqueued_at=not_before,
             reset_queue_clock=False,
             # A re-sent /complete must not requeue the retry's next claim.
-            fence=claim,
+            fence=(*claim, _resurrectable_orphan()) if orphan else claim,
         )
         if outcome == "lost":
             return None
         session.refresh(job)
+        # Back in the queue, the orphan is no longer the failed parent its
+        # orphaning cascaded from; a cancel honoured instead keeps it one.
+        restored = (
+            _uncascade_on_parent_resurrect(session, job) if orphan and outcome == "requeued" else []
+        )
         if outcome == "cancelled":  # a cancel landed between our read and the write
             cascaded = _cascade_on_parent_terminal(session, job)
             session.commit()
@@ -365,6 +380,16 @@ def build_router(deps: BrokerDeps) -> APIRouter:
                 max_retries=job.max_retries,
                 retry_delay_s=job.retry_delay_s or 0,
                 worker=failed_on,
+            )
+        for child_id, child_project in restored:
+            _emit_event(
+                logs_dir,
+                "job_uncancelled",
+                source="broker",
+                job_id=child_id,
+                project=child_project,
+                by="late_complete",
+                parent_job=job.id,
             )
         # Not terminal, so no cascade; but a slot is free and a job is queued.
         _wake_dispatchers()
@@ -430,14 +455,31 @@ def build_router(deps: BrokerDeps) -> APIRouter:
             # verdict (timeout, launcher/exec fault, shutdown) that a second run
             # would only repeat or mask; cancelled/preempted are other states. A
             # pending cancel is the user's word that this job is over.
+            #
+            # The run it reports on is live (ASSIGNED/RUNNING), or a worker-gone
+            # orphan when the report is that claim's own (both headers, which
+            # _reject_stale_worker matched): the same report `_land_late_completion`
+            # applies below, and the same run a heartbeat would resurrect. Left
+            # out, a late failure ended the job with its retries unspent, or got
+            # its retry, depending only on whether a heartbeat arrived first.
+            owning_report = x_jobd_worker is not None and x_jobd_dispatch is not None
+            worker_gone_orphan = (
+                job.state == JobState.ORPHANED.value
+                and job.termination_reason in _WORKER_GONE_REASONS
+            )
             if (
                 final is JobState.FAILED
                 and termination_reason is None
                 and job.signal != "cancel"
                 and (job.attempt or 0) < (job.max_retries or 0)
-                and job.state in (JobState.ASSIGNED.value, JobState.RUNNING.value)
+                and (
+                    job.state in (JobState.ASSIGNED.value, JobState.RUNNING.value)
+                    or (owning_report and worker_gone_orphan)
+                )
             ):
-                retried = _retry_failed_attempt(session, job, exit_code, claim)
+                retried = _retry_failed_attempt(
+                    session, job, exit_code, claim, orphan=worker_gone_orphan
+                )
                 if retried is not None:
                     return retried
             # Terminal is terminal: a job already in a terminal state ignores a
@@ -448,10 +490,13 @@ def build_router(deps: BrokerDeps) -> APIRouter:
             # non-terminal state) rather than a read-then-check so it can't race
             # a concurrent sweeper orphan: read-check-write let a late /complete
             # clobber a just-set ORPHANED back to COMPLETED (and vice versa).
-            # Fenced to the claim validated above (`claim`): QUEUED is
-            # non-terminal too, so without it a duplicate of this report, racing
-            # the one that requeued the job for a retry, turned the retry into
-            # FAILED, and a report from a reclaimed run ended the next claim's.
+            # Only from a claimed state: a QUEUED row has no run to report on.
+            # A report with no X-Jobd-Worker skips the owner check, and its claim
+            # fence is read off the row it lands on, so after a retry requeue
+            # (worker cleared) a re-sent /complete matched the queued retry and
+            # turned it into FAILED. Fenced to the claim validated above
+            # (`claim`), so a report from a reclaimed run cannot end the next
+            # claim's either.
             complete_values: dict = dict(
                 state=final_state,
                 exit_code=exit_code,
@@ -466,7 +511,13 @@ def build_router(deps: BrokerDeps) -> APIRouter:
             complete_values.update(
                 peak_fields(job_id, payload.peak_vram_gb, payload.peak_vram_method)
             )
-            won = _cas_state(session, job_id, NON_TERMINAL_STATES, fence=claim, **complete_values)
+            won = _cas_state(
+                session,
+                job_id,
+                (JobState.ASSIGNED, JobState.RUNNING),
+                fence=claim,
+                **complete_values,
+            )
             restored: list[tuple[int, str]] = []
             if not won and x_jobd_worker is not None and x_jobd_dispatch is not None:
                 # _reject_stale_worker above has matched both headers to this
@@ -816,7 +867,8 @@ def build_router(deps: BrokerDeps) -> APIRouter:
                 "returned_bytes": 0,
                 "truncated": False,
                 "pruned": log_pruned_at is not None,
-                "pruned_at": log_pruned_at.isoformat() if log_pruned_at else None,
+                # The API's one serializer: stored naive, served with +00:00.
+                "pruned_at": _as_utc_iso(log_pruned_at),
             }
         if size > tail:
             # The cut can land inside a UTF-8 character: drop its continuation

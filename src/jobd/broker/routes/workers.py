@@ -471,6 +471,10 @@ def build_router(deps: BrokerDeps) -> APIRouter:
                         dispatch_seq=func.coalesce(Job.__table__.c.dispatch_seq, 0) + 1,
                         # ...and has not been acknowledged by its worker yet.
                         worker_acked=False,
+                        # ...nor missed by any heartbeat: the reconcile's miss
+                        # count is this claim's, and a retry or reclaim requeue
+                        # left the last run's count on the row.
+                        reconcile_misses=0,
                     )
                 )
                 session.commit()

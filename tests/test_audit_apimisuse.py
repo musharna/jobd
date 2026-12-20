@@ -101,12 +101,6 @@ def test_preempt_after_cancel_keeps_the_cancel_and_the_job_is_not_retried(client
     assert (done["state"], done["attempt"]) == ("failed", 0), done
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=_ASSERTION,
-    reason="a second cancel of a running job emits a second job_cancelled event "
-    "(a queued job's second cancel emits none)",
-)
 def test_cancelling_a_running_job_twice_records_one_cancellation(client_logs):
     tc, logs_dir = client_logs
     # Positive control: cancel is idempotent for a queued job — the second call
