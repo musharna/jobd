@@ -1388,11 +1388,6 @@ def test_contributing_mypy_is_non_blocking_in_ci():
     assert ci["jobs"][job_name].get("continue-on-error") or step.get("continue-on-error")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="fleet.py:338 labels any version mismatch '⚠ behind broker', so `job fleet status` "
-    "calls a worker AHEAD of the broker 'behind'",
-)
 def test_fleet_status_does_not_call_a_newer_worker_behind(client, cli):
     from jobd import __version__
 

@@ -836,6 +836,7 @@ def test_bootstrap_script_without_systemd_exact_text(monkeypatch):
         "JOBD_URL=http://broker.ts:8765\n"
         "JOBD_API_TOKEN=s3cr3t\n"
         "JOBD_WORKER_HOST=gpu box\n"
+        "JOBD_WORKER_TAGS=cuda,cuda-24gb\n"
         "JOBD_FLEET_EOF_7f3a\n"
         "chmod 600 ~/.config/jobd/worker.env\n"
         'echo "fleet-add: bootstrap complete"\n'
@@ -945,12 +946,6 @@ def test_fleet_status_table(monkeypatch):
     assert cli_rig.run(["fleet", "status"]).stdout == "broker: 0.5.90\nno workers registered\n"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="job fleet status prints '⚠ behind broker' for a worker running a NEWER "
-    "version than the broker: fleet.py:338 tests only v != broker_version",
-)
 def test_fleet_status_does_not_call_a_newer_worker_behind(monkeypatch):
     cli_rig.use(
         monkeypatch,

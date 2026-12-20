@@ -292,6 +292,50 @@ def test_fleet_status_shows_drift(ssh_stub, monkeypatch):
     assert "behind broker" in stale_line and "running=1/1" in stale_line
 
 
+def _worker(host: str, version: str | None) -> dict:
+    return {"host": host, "version": version, "state": "online", "running": 0, "max_concurrent": 1}
+
+
+@respx.mock
+def test_fleet_status_says_which_way_each_worker_drifts(ssh_stub):
+    """Ordered by the X.Y.Z release: older (or versionless) is behind, newer is
+    ahead, and a tie with a suffix (or a version that will not parse) only
+    differs. 0.5.100 vs 0.5.28 is the case a string comparison gets backwards."""
+    health = respx.get(f"{_BROKER}/health").mock(
+        return_value=Response(200, json={"status": "ok", "version": "0.5.28"})
+    )
+    workers = [
+        _worker("a-same", "0.5.28"),
+        _worker("b-older", "0.5.9"),
+        _worker("c-none", None),
+        _worker("d-newer", "0.5.100"),
+        _worker("e-dev", "0.5.28.dev3"),
+        _worker("f-junk", "nightly"),
+    ]
+    respx.get(f"{_BROKER}/workers").mock(return_value=Response(200, json=workers))
+
+    r = runner.invoke(app, ["fleet", "status"])
+    assert (r.exit_code, r.stderr) == (0, "")
+    assert r.stdout == (
+        "broker: 0.5.28\n"
+        "a-same: 0.5.28  state=online  running=0/1\n"
+        "b-older: 0.5.9  state=online  running=0/1  ⚠ behind broker (0.5.28)\n"
+        "c-none: pre-0.5.22  state=online  running=0/1  ⚠ behind broker (0.5.28)\n"
+        "d-newer: 0.5.100  state=online  running=0/1  ⚠ ahead of broker (0.5.28)\n"
+        "e-dev: 0.5.28.dev3  state=online  running=0/1  ⚠ differs from broker (0.5.28)\n"
+        "f-junk: nightly  state=online  running=0/1  ⚠ differs from broker (0.5.28)\n"
+    )
+    assert health.call_count == 1
+
+    # An explicit --version is what workers are measured against, and /health
+    # is not asked: the option exists for a broker that will not say.
+    r = runner.invoke(app, ["fleet", "status", "--version", "0.5.100"])
+    assert r.exit_code == 0, r.output
+    assert "d-newer: 0.5.100  state=online  running=0/1\n" in r.stdout
+    assert "a-same: 0.5.28  state=online  running=0/1  ⚠ behind broker (0.5.100)\n" in r.stdout
+    assert health.call_count == 1
+
+
 # --- drift guards -------------------------------------------------------------
 
 
