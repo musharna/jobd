@@ -470,11 +470,6 @@ def test_cli_sweep_specs_round_trip_into_one_member_per_combination(axes):
         )  # fmt: skip
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="arrays.render_template substitutes into values it already substituted, so a "
-    "sweep value holding another axis's {key} renders differently by --sweep order",
-)
 def test_sweep_member_command_does_not_depend_on_axis_order(broker):
     """Ordering law stated in jobd.arrays ("Order across keys is irrelevant"),
     checked through the real /submit fan-out and GET /jobs?array_id.
