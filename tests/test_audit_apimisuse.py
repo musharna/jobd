@@ -101,12 +101,6 @@ def test_preempt_after_cancel_keeps_the_cancel_and_the_job_is_not_retried(client
     assert (done["state"], done["attempt"]) == ("failed", 0), done
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=_ASSERTION,
-    reason="a second cancel of a running job emits a second job_cancelled event "
-    "(a queued job's second cancel emits none)",
-)
 def test_cancelling_a_running_job_twice_records_one_cancellation(client_logs):
     tc, logs_dir = client_logs
     # Positive control: cancel is idempotent for a queued job — the second call
@@ -169,12 +163,6 @@ def _member_cmd(tc: TestClient, cmd: list[str], sweep: list[dict]) -> list[str]:
     return tc.get(f"/jobs/{member}").json()["cmd"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=_ASSERTION,
-    reason="arrays.render_template re-scans substituted values, so a sweep value holding "
-    "another axis's {key} expands or not depending on axis order",
-)
 def test_a_sweep_member_command_does_not_depend_on_axis_order(client):
     # Positive control: plain values land where their placeholders are, in
     # either axis order.
@@ -197,12 +185,6 @@ def test_a_sweep_member_command_does_not_depend_on_axis_order(client):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=_ASSERTION,
-    reason="job_log_path(logs_dir, 7.9) truncates to 7.log, another job's log, "
-    "instead of raising ValueError as documented",
-)
 def test_job_log_path_refuses_a_non_integer_id_instead_of_naming_another_job(tmp_path):
     # Positive control: an int, and the str a path parameter arrives as, both
     # name the same file; a non-numeric string is refused with ValueError.

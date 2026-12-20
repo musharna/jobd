@@ -81,6 +81,11 @@ The helper:
 - A second SIGTERM while your function runs (a launcher such as torchrun
   forwarding the one the worker sent) is ignored: the checkpoint runs once,
   and the remaining seconds count from the first SIGTERM.
+- Only the process that installed the handler checkpoints. The worker's
+  preempt signals every process in the job, and a process forked from yours
+  (a DataLoader worker with `num_workers > 0`) inherits the handler: it ends
+  on SIGTERM as it would with no handler, without calling your function or
+  printing the sentinel.
 
 `jobd.client.time_remaining()` returns the live remaining seconds and
 is also callable from anywhere inside the handler chain if you need it.

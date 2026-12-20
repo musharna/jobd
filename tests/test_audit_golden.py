@@ -48,7 +48,7 @@ from jobd.matcher import (
 from jobd.mcp import server as mcp_server
 from jobd.mcp.errors import map_broker_refusal
 from jobd.mcp.translate import wrap_jobs, xlate_job_info, xlate_submit_payload
-from jobd.models import JobRequires
+from jobd.models import TERMINAL_FAIL_STATES, JobRequires, JobState
 from tests.unit import cli_rig
 from tests.unit.cli_rig import Broker, cyan, ok, yellow
 
@@ -366,12 +366,6 @@ def test_render_dot_escapes_quotes_and_backslashes_and_colours_by_state():
     assert "color=gray" in cli_mod._render_dot(jobs[2:3], set())
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="job graph draws a scheduling_timeout job as '?' (ascii) and white (dot): "
-    "_GRAPH_GLYPHS/_GRAPH_DOT_COLORS have no entry for that terminal state",
-)
 def test_graph_renders_scheduling_timeout_as_a_failed_state():
     jobs = [
         _job(id=1, state="scheduling_timeout", project="p", cmd=["smoke"]),
@@ -390,12 +384,19 @@ def test_graph_renders_scheduling_timeout_as_a_failed_state():
     assert "color=white" not in dot, dot
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="job graph labels a depends_on_any_exit child of a failed parent 'orphaned' "
-    "(red) even after it completed: _orphan_ids ignores depends_on_any_exit",
-)
+def test_graph_has_a_glyph_and_colour_for_every_job_state():
+    # Each state the broker can report: a state added to JobState without a row
+    # here is drawn '?' and white, as scheduling_timeout was.
+    states = {s.value for s in JobState}
+    assert {"queued", "completed", "scheduling_timeout"} <= states  # control
+    assert states - cli_mod._GRAPH_GLYPHS.keys() == set()
+    assert states - cli_mod._GRAPH_DOT_COLORS.keys() == set()
+    # A failed-side terminal is never drawn green or as success.
+    for s in TERMINAL_FAIL_STATES:
+        assert cli_mod._GRAPH_GLYPHS[s] in {"✗", "⊘"}, s
+        assert cli_mod._GRAPH_DOT_COLORS[s] in {"red", "magenta"}, s
+
+
 def test_graph_any_exit_child_of_failed_parent_is_not_orphaned():
     jobs = [
         _job(id=1, state="failed", project="p", cmd=["train"]),
@@ -458,6 +459,8 @@ def test_job_list_full_rendering_with_banner_deps_array_eta_and_footer(monkeypat
                     ]
                 ),
                 ("GET", "/jobs"): ok(jobs, headers={"X-Total-Count": "120"}),
+                # Parent 9 is off the page: its mark comes from its own state.
+                ("GET", "/jobs/9"): ok({"id": 9, "state": "queued"}),
             }
         ),
     )
@@ -483,7 +486,11 @@ def test_job_list_full_rendering_with_banner_deps_array_eta_and_footer(monkeypat
         + cyan("… showing 4 of 120 — use --limit N, or --all for everything")
         + "\n"
     )
-    assert [q.query for q in broker.requests] == [(), (("limit", "50"),)]
+    assert [(q.path, q.query) for q in broker.requests] == [
+        ("/workers", ()),
+        ("/jobs", (("limit", "50"),)),
+        ("/jobs/9", ()),
+    ]
 
     # Control: a healthy fleet and an untruncated page print neither banner nor footer.
     cli_rig.use(
@@ -718,13 +725,6 @@ def test_submit_stdin_summary_lists_or_ranges_the_ids(monkeypatch):
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=BrokerRefusal,
-    reason="job submit --stdin never reports a mid-batch refusal: JobdClient.post raises "
-    "BrokerRefusal on any 4xx, so cli.py:349's status check is dead and the summary, the "
-    "failing line and the unsent count are never printed",
-)
 def test_submit_stdin_reports_a_mid_batch_refusal(monkeypatch):
     # The scripted broker answers through a REAL JobdClient, as the broker does.
     # tests/test_cli_stdin_follow.py's fake client returns a 400 Response

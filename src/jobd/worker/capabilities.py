@@ -16,7 +16,7 @@ import contextlib
 import os
 import platform
 import shutil
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import yaml
@@ -39,6 +39,26 @@ class Capabilities:
     os: str = "unknown"
     gpu: bool = False
     tags: list[str] = field(default_factory=list)
+    # How detect() built `tags` around the power-supply reading: the tags it
+    # probed other than the power tag, and the $JOBD_WORKER_TAGS appended after
+    # it. None when worker.yaml replaced the tags (the operator's list stands)
+    # or the object was built by hand.
+    power_recipe: tuple[tuple[str, ...], tuple[str, ...]] | None = field(
+        default=None, compare=False, repr=False
+    )
+
+
+def with_current_power(caps: Capabilities) -> Capabilities:
+    """`caps` with the power tag read now, as detect() would build it: the rest
+    of detection is fixed for a worker's lifetime (and probes NVML), but
+    `always-on` / `low-power` follow the plug. Capabilities detect() did not
+    build (no recipe) are returned as they are."""
+    recipe = getattr(caps, "power_recipe", None)
+    if recipe is None:
+        return caps
+    probed, env = recipe
+    tags = _with_env_tags([*probed, *_power_tags()], env)
+    return caps if tags == caps.tags else replace(caps, tags=tags)
 
 
 def _has_nvidia() -> bool:
@@ -185,11 +205,30 @@ def _auto_tags() -> list[str]:
                 tags.append(t)
     if _wsl():
         tags.append("wsl")
+    tags.extend(_power_tags())
+    return tags
+
+
+# The tags read from the power supply, which change while a worker runs.
+POWER_TAGS = ("always-on", "low-power")
+
+
+def _power_tags() -> list[str]:
+    """`always-on` on a battery host plugged in, `low-power` on one running on
+    battery, neither when that is unknown."""
     battery = _on_battery()
     if battery is False:
-        tags.append("always-on")
-    elif battery is True:
-        tags.append("low-power")
+        return ["always-on"]
+    if battery is True:
+        return ["low-power"]
+    return []
+
+
+def _with_env_tags(tags: list[str], env: list[str] | tuple[str, ...]) -> list[str]:
+    """`tags` with each $JOBD_WORKER_TAGS tag not already in it appended."""
+    for t in env:
+        if t not in tags:
+            tags.append(t)
     return tags
 
 
@@ -223,7 +262,7 @@ def _load_config_overrides() -> dict:
         return {}
     source = "JOBD_WORKER_CONFIG" if os.environ.get("JOBD_WORKER_CONFIG") else "default path"
     try:
-        data = yaml.safe_load(p.read_text())
+        data = yaml.safe_load(p.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError, ValueError) as e:
         raise WorkerConfigError(
             f"worker config {str(p)!r} ({source}) cannot be read: {type(e).__name__}: {e}"
@@ -257,11 +296,14 @@ def detect() -> Capabilities:
         system = "unknown"
     gpu = _has_nvidia()
     tags = _auto_tags()
+    env = _env_extra_tags()
+    recipe: tuple[tuple[str, ...], tuple[str, ...]] | None = (
+        tuple(t for t in tags if t not in POWER_TAGS),
+        tuple(env),
+    )
 
     # env var appends
-    for t in _env_extra_tags():
-        if t not in tags:
-            tags.append(t)
+    tags = _with_env_tags(tags, env)
 
     # config-file overrides (arch, os, gpu, tags — replaces if provided)
     ov = _load_config_overrides()
@@ -273,5 +315,6 @@ def detect() -> Capabilities:
         gpu = bool(ov["gpu"])
     if "tags" in ov:
         tags = [str(t) for t in ov["tags"]]
+        recipe = None
 
-    return Capabilities(arch=arch, os=system, gpu=gpu, tags=tags)
+    return Capabilities(arch=arch, os=system, gpu=gpu, tags=tags, power_recipe=recipe)

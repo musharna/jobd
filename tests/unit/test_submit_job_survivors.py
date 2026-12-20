@@ -446,7 +446,8 @@ def test_the_dry_run_names_a_worker_only_when_exactly_one_is_eligible(client):
     _worker(client, "laptop")
     assert client.post("/submit", json=dry).json() == _plan(["laptop"], "laptop")
     _worker(client, "desktop")
-    assert client.post("/submit", json=dry).json() == _plan(["laptop", "desktop"], None)
+    # Host order, not registration order: the read is ordered (fixwave 2026-12-19).
+    assert client.post("/submit", json=dry).json() == _plan(["desktop", "laptop"], None)
 
 
 def test_the_dry_run_routes_on_the_jobs_requirements_and_pin(client):
@@ -770,13 +771,14 @@ def test_a_cwd_identity_is_stored_reported_and_emitted(rooted_logs):
     )
     assert _events(logs_dir, before) == [
         _submitted(jid, "beta", priority=78),
-        _event(
-            "cwd_identity_applied",
-            jid,
-            "beta",
-            project_label="stage2_sweep",
-            matched_root="/home/user/beta",
-        ),
+        {
+            **_event("cwd_identity_applied", jid, "beta"),
+            "payload": {
+                "project": "beta",
+                "project_label": "stage2_sweep",
+                "matched_root": "/home/user/beta",
+            },
+        },
     ]
 
 

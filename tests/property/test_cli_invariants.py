@@ -217,7 +217,7 @@ def test_a_stdin_batch_accounts_for_every_line(lines, data):
         assert e.value.code == 1
         left = len(lines) - refuse_at - 1
         assert f"Stopped at a failing line; {left} later line(s) not submitted.\n" in stderr
-        assert stderr.endswith("broker refused (400): no\n")
+        assert stderr.startswith(f"submit failed for {lines[refuse_at]!r}: no\n")
     if landed:
         assert f"Submitted {landed} jobs from stdin (ids 1000" in stderr
 

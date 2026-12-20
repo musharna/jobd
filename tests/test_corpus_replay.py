@@ -36,7 +36,7 @@ for that regression lives in the synthetic tests instead --
 `tests/unit/test_cwd_identity_resolution.py` explicitly, plus
 `tests/unit/test_cwd_identity_event.py` and
 `tests/unit/test_cwd_identity_resolve_api.py` -- which construct the
-crossing case by hand. This file's contribution is real-world BREADTH (249
+crossing case by hand. This file's contribution is real-world BREADTH (246
 distinct pairs, 3,608 jobs), not that discrimination. A future refresh of
 the CSV could start containing such a row, at which point arm 2 gains real
 teeth against a precedence inversion too; nobody should add one by hand to

@@ -351,14 +351,6 @@ def test_the_mirrored_dispatch_teardown_matches_the_real_worker():
     assert '_in_flight[int(job["id"])]' in inspect.getsource(jw._register_in_flight)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "worker in-flight registries are keyed by job id: when a requeued job is "
-        "re-claimed by the same host, the first run's teardown erases the live "
-        "run, whose heartbeat then omits it and the broker requeues it again"
-    ),
-)
 def test_a_reclaim_by_the_same_host_survives_the_first_runs_teardown(app):
     client = TestClient(app)
 

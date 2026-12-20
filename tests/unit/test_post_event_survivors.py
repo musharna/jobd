@@ -43,11 +43,19 @@ def test_a_failed_post_logs_the_event_and_the_error_and_a_good_one_logs_nothing(
 
     err = httpx.ConnectError("broker unreachable")
     jw._post_event(_Client(err), "watchdog_fired", job_id=4, host="h")
+    jw._post_event(_Client(err), "stale_scope_sweep", host="h")
     assert worker_records == [
         (
             logging.ERROR,
             "/events POST failed (%s): %s",
-            ("watchdog_fired", err),
-            "/events POST failed (watchdog_fired): broker unreachable",
-        )
+            ("watchdog_fired, job 4", err),
+            "/events POST failed (watchdog_fired, job 4): broker unreachable",
+        ),
+        # An event with no job is named by itself.
+        (
+            logging.ERROR,
+            "/events POST failed (%s): %s",
+            ("stale_scope_sweep", err),
+            "/events POST failed (stale_scope_sweep): broker unreachable",
+        ),
     ]

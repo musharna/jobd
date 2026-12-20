@@ -18,12 +18,11 @@ import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-import httpx
 import pytest
 import typer
 
 from job_cli.fleet import _broker_version
-from jobd.client import JobdClient
+from jobd.client import BrokerUnreachable, JobdClient
 
 from .cli_rig import Broker, Request, ok
 
@@ -36,7 +35,7 @@ def _ask(payload, status: int = 200) -> tuple[str | BaseException, list[Request]
     with broker.client() as c:
         try:
             got: str | BaseException = _broker_version(c)
-        except (typer.BadParameter, httpx.HTTPStatusError) as e:
+        except (typer.BadParameter, BrokerUnreachable) as e:
             got = e
     return got, broker.requests
 
@@ -67,14 +66,15 @@ def test_no_version_is_refused_with_this_message(payload):
 
 
 def test_a_redirect_is_raised_not_read_as_a_version():
-    """JobdClient turns 4xx and 5xx into its own errors; a 3xx reaches
-    `raise_for_status`, which refuses it rather than reading its body."""
+    """JobdClient refuses a 3xx itself (BrokerUnreachable, kind `redirect`)
+    rather than handing its body on to be read as a version."""
     assert _ask({"version": "1.2.3"}, status=200) == ("1.2.3", [HEALTH])
 
     got, requests = _ask({"version": "6.6.6"}, status=302)
 
-    assert type(got) is httpx.HTTPStatusError
-    assert got.response.status_code == 302
+    assert type(got) is BrokerUnreachable
+    assert got.kind == "redirect"
+    assert str(got).startswith("HTTP 302 redirect to ")
     assert requests == [HEALTH]
 
 

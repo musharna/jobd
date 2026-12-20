@@ -312,12 +312,6 @@ def test_priorities_set_at_runtime_reach_the_next_run_and_only_deltas_are_stored
         pytest.param(b"priorities:\n  caf\xe9: 60\n", id="not-utf8"),
     ],
 )
-@pytest.mark.xfail(
-    strict=True,
-    raises=(yaml.YAMLError, UnicodeDecodeError),
-    reason="an overlay that does not parse (or decode) stops build_app at boot, though "
-    "load_project_overrides documents a broker that always starts from its baseline",
-)
 def test_an_unreadable_overlay_does_not_stop_the_broker_booting(tmp_path, caplog, content):
     overlay = tmp_path / "project-priorities.yaml"
     # Positive control: the same path holding a valid overlay is applied.
@@ -361,12 +355,6 @@ def _cost_file(cwd):
     return path
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=UnicodeDecodeError,
-    reason="ctest_eta._parse_cost_file reads CTestCostData.txt as strict UTF-8, so a "
-    "non-UTF-8 test name makes /submit a 500 after queueing and GET /jobs a 500",
-)
 def test_a_cost_file_with_a_non_utf8_test_name_does_not_break_the_job_reads(tmp_path, monkeypatch):
     monkeypatch.setenv("JOBD_CTEST_PARSE", "1")
     proj = tmp_path / "proj"
@@ -389,12 +377,6 @@ def test_a_cost_file_with_a_non_utf8_test_name_does_not_break_the_job_reads(tmp_
 
 @pytest.mark.skipif(shutil.which("ctest") is None or shutil.which("cmake") is None,
                     reason="needs CMake's ctest to write a real cost file")  # fmt: skip
-@pytest.mark.xfail(
-    strict=True,
-    raises=UnicodeDecodeError,
-    reason="predict_ctest raises on the CTestCostData.txt real ctest writes for a "
-    "Latin-1 test name in CMakeLists.txt",
-)
 def test_predict_ctest_reads_the_cost_file_real_ctest_writes(tmp_path, monkeypatch):
     monkeypatch.setenv("JOBD_CTEST_PARSE", "1")
 

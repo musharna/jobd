@@ -30,6 +30,12 @@ from jobd.db import Job, Worker
 from jobd.envnum import env_number
 from jobd.models import JobRequires, JobState
 
+# Parent ids per IN (...) list in `_deps_satisfied_bulk`. SQLite refuses a
+# statement with more than 32766 bound parameters ("too many SQL variables";
+# 999 before 3.32), and the dispatch gate binds one per distinct parent of
+# every queued job, so a deep queue failed every /next-job.
+_PARENT_CHUNK = 500
+
 
 def _deps_satisfied(job: Job, session) -> bool:
     """True iff job's depends_on list is empty OR every parent has reached a
@@ -85,11 +91,16 @@ def _deps_satisfied_bulk(jobs: Sequence[Job], session) -> set[int]:
     parent_state: dict[int, str] = {}
     unsettled: set[int] = set()
     if parent_ids:
-        rows = session.execute(
-            select(Job.id, Job.state, Job.termination_reason, Job.finished_at, Job.worker).where(
-                Job.id.in_(parent_ids)
-            )
-        ).all()
+        # One IN (...) per _PARENT_CHUNK ids: the queue's distinct parents are
+        # unbounded, SQLite's bound-variable limit is not.
+        ordered = sorted(parent_ids)
+        rows = []
+        for start in range(0, len(ordered), _PARENT_CHUNK):
+            rows += session.execute(
+                select(
+                    Job.id, Job.state, Job.termination_reason, Job.finished_at, Job.worker
+                ).where(Job.id.in_(ordered[start : start + _PARENT_CHUNK]))
+            ).all()
         parent_state = {r[0]: r[1] for r in rows}
         gone = [r for r in rows if r[1] == JobState.ORPHANED.value and r[2] in _WORKER_GONE_REASONS]
         if gone and any(j.depends_on_any_exit for j in jobs):
@@ -346,10 +357,28 @@ def _reject_stale_worker(
         )
 
 
+class CascadeCancel(tuple[int, str]):
+    """One child `_cascade_on_parent_terminal` cancelled: the `(job_id, project)`
+    pair every caller unpacks, plus the parent it was cancelled THROUGH as
+    attributes (the way `os.stat_result` carries fields beyond its tuple). In
+    A<-B<-C a cascade started by A cancels C through B, and C's event must say
+    so, as its `parent_failed` stamp does."""
+
+    parent_job: int
+    parent_state: str
+
+    def __new__(cls, job_id: int, project: str, parent_job: int, parent_state: str):
+        self = super().__new__(cls, (job_id, project))
+        self.parent_job = parent_job
+        self.parent_state = parent_state
+        return self
+
+
 def _cascade_on_parent_terminal(session, parent: Job) -> list[tuple[int, str]]:
     """When `parent` reaches a failed-side terminal state, transitively cancel
     the QUEUED descendants that did not opt into depends_on_any_exit. Returns
-    (child_id, project) for every cancelled job so the caller can emit
+    a `CascadeCancel` (child_id, project; the parent it was cancelled through)
+    for every cancelled job so the caller can emit
     `job_cancelled` events (by='cascade', schema-v2) AFTER its commit.
 
     Transitive: a cancelled child is itself a failed-side terminal, so its own
@@ -401,7 +430,7 @@ def _cascade_on_parent_terminal(session, parent: Job) -> list[tuple[int, str]]:
                 warning_at=now,
             ):
                 continue
-            cancelled.append((child.id, child.project))
+            cancelled.append(CascadeCancel(child.id, child.project, pid, str(pstate)))
             # The cancelled child is now a failed-side terminal; cascade to its
             # own default-policy children.
             frontier.append((child.id, JobState.CANCELLED.value))
@@ -417,8 +446,13 @@ def _emit_cascade_cancellations(
     """Emit one `job_cancelled` event (by='cascade') per child cancelled by
     `_cascade_on_parent_terminal`. Call this AFTER the caller's commit so a
     failed commit can't leave events.jsonl claiming a cancel the DB never
-    recorded."""
-    for child_id, child_project in cancelled:
+    recorded.
+
+    `parent_id` / `parent_state` name the job whose terminal started the
+    cascade. A `CascadeCancel` names the parent the child was cancelled
+    through instead: for a grandchild that is not the same job."""
+    for record in cancelled:
+        child_id, child_project = record
         _emit_event(
             logs_dir,
             "job_cancelled",
@@ -427,8 +461,8 @@ def _emit_cascade_cancellations(
             project=child_project,
             prior_state=JobState.QUEUED.value,
             by="cascade",
-            parent_job=parent_id,
-            parent_state=parent_state,
+            parent_job=getattr(record, "parent_job", parent_id),
+            parent_state=getattr(record, "parent_state", parent_state),
         )
 
 
@@ -637,7 +671,8 @@ def _arm_cancel_signal(session, job_id: int) -> bool:
 
     A CAS on the same predicate, so a row that reached a real terminal between
     the caller's read and this write gets no stale signal. Returns True if the
-    signal was armed."""
+    signal was armed; False too when a cancel is already pending, so a repeat
+    cancel records nothing new (no second `job_cancelled`), as on a queued job."""
     result = session.execute(
         Job.__table__.update()  # type: ignore[attr-defined]  # SQLAlchemy: Table.update on __table__
         .where(
@@ -646,6 +681,7 @@ def _arm_cancel_signal(session, job_id: int) -> bool:
                 Job.state.in_([JobState.RUNNING.value, JobState.ASSIGNED.value]),
                 _resurrectable_orphan(),
             ),
+            or_(Job.signal.is_(None), Job.signal != "cancel"),
         )
         .values(signal="cancel")
     )

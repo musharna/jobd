@@ -309,7 +309,7 @@ def test_a_failed_checkpoint_complete_post_is_logged(h, caplog):
     h.client.fail["/checkpoint-complete"] = ConnectionError("broker away")
     with caplog.at_level(logging.ERROR, logger="jobd.worker"):
         jw.run_job(h.client, _job(), set())
-    assert _errors(caplog) == ["/checkpoint-complete POST error: broker away"]
+    assert _errors(caplog) == ["job 7: /checkpoint-complete POST error: broker away"]
     assert len(h.get("complete")) == 1
 
 
