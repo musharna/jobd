@@ -186,4 +186,6 @@ def _emit_payload(
             row = {"ts": datetime.now(UTC).isoformat(), **envelope}
             _events.append_event(logs_dir, row)
     except Exception as e:
-        log.warning("event emit failed (%s): %s", event, e)
+        # The row is lost, so the log line is the only record of whose history
+        # is missing it: name the job, not just the event.
+        log.warning("event emit failed (%s): job_id=%s: %s", event, job_id, e)

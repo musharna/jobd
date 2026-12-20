@@ -587,10 +587,6 @@ def test_a_failed_readiness_check_logs_the_cause_and_answers_without_it(capture,
     ]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="_emit_event logs a failed events.jsonl append by event name only, dropping its job_id",
-)
 def test_a_lost_broker_event_names_its_job(capture, tmp_path):
     rec = capture(BROKER)
     logs_dir = tmp_path / "logs"
