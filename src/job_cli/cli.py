@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import math
 import os
-import re
 import socket
 import sys
 import time
@@ -22,7 +21,7 @@ from jobd import __version__, procident
 from jobd.client import BrokerRefusal, BrokerServerError, BrokerUnreachable, JobdClient
 from jobd.config import project_key
 from jobd.models import TERMINAL_FAIL_STATES, TERMINAL_STATES, JobState
-from jobd.timewindow import relative_window
+from jobd.timewindow import parse_instant, relative_window, split_relative
 
 # Default cap for `job list` (audit 2026-07-12): a long-lived broker with
 # retention off holds every job ever run, and `list` used to print all of them.
@@ -1695,7 +1694,6 @@ def projects_nudge(name: str, delta: int):
 # graph: cross-project DAG view
 # ---------------------------------------------------------------------------
 
-_SINCE_RE = re.compile(r"^(\d+)([hdw])\Z")
 _GRAPH_GLYPHS: dict[str, str] = {
     "completed": "✓",
     "running": "→",
@@ -1724,11 +1722,11 @@ _GRAPH_DOT_COLORS: dict[str, str] = {
 
 
 def _parse_since(s: str) -> timedelta:
-    m = _SINCE_RE.match(s.strip())
-    if not m:
+    parts = split_relative(s)
+    if not parts:
         raise typer.BadParameter(f"--since must look like Nh|Nd|Nw (got {s!r})")
     try:
-        return relative_window(m.group(1), m.group(2))
+        return relative_window(*parts)
     except ValueError as e:
         raise typer.BadParameter(f"--since {e}") from e
 
@@ -1741,11 +1739,9 @@ def _filter_recent(jobs: list[dict], since: timedelta) -> list[dict]:
         if not ts:
             continue
         try:
-            dt = datetime.fromisoformat(ts)
+            dt = parse_instant(ts)
         except ValueError:
             continue
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=UTC)
         if dt >= cutoff:
             out.append(j)
     return out

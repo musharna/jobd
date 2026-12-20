@@ -14,10 +14,11 @@ Schema source of truth: `src/jobd/models.py` (`JobInfo`, `WorkerInfo`,
 from __future__ import annotations
 
 from collections import Counter
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
 from jobd.models import JobRequires, JobSubmit
+from jobd.timewindow import parse_instant
 
 # Broker → MCP field renames for JobInfo.
 # (broker_field, mcp_field). cmd/cwd/state/exit_code/etc. are unchanged.
@@ -76,15 +77,14 @@ def _parse_iso(ts: object) -> datetime | None:
     # into "2026-04-26+00:00", which fromisoformat reads as a NAIVE midnight
     # (any character separates date from time), and xlate_job_info then raised
     # TypeError subtracting it from an aware finished_at.
+    # A timestamp with no offset is UTC, as the broker's own serializer
+    # (models._as_utc_iso) and tools._finished read it (parse_instant does
+    # both). Left naive, it raised TypeError in xlate_job_info beside an aware
+    # partner, and one such row failed a whole jobd_list page.
     try:
-        dt = datetime.fromisoformat(ts)
+        return parse_instant(ts)
     except ValueError:
         return None
-    # A timestamp with no offset is UTC, as the broker's own serializer
-    # (models._as_utc_iso) and tools._finished read it. Left naive, it raised
-    # TypeError in xlate_job_info beside an aware partner, and one such row
-    # failed a whole jobd_list page.
-    return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
 
 
 def xlate_job_info(broker: dict) -> dict:

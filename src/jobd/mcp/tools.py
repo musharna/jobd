@@ -8,7 +8,6 @@ field names. All translation lives in `translate.py`.
 
 from __future__ import annotations
 
-import re
 import time
 from datetime import UTC, datetime
 from typing import Any
@@ -21,7 +20,7 @@ from jobd.mcp.translate import (
     xlate_submit_payload,
 )
 from jobd.models import TERMINAL_STATES, JobState
-from jobd.timewindow import relative_window
+from jobd.timewindow import parse_instant, relative_window, split_relative
 
 POLL_INTERVAL_S = 2.0
 # What a restarting broker, or a proxy in front of one, answers.
@@ -356,7 +355,6 @@ _LIST_LIMIT_MAX = 200
 # with no sign of it.
 _WINDOW_PAGE = 1000  # the broker's LIST_LIMIT_MAX
 _WINDOW_MAX_PAGES = 100
-_RELATIVE_WHEN = re.compile(r"^\s*(\d+)\s*([hdw])\s*$")
 
 
 # Rounds of per-state reads jobd_list takes at most to see two agree (2 when
@@ -412,11 +410,11 @@ def parse_when(name: str, value: str, now: datetime | None = None) -> datetime:
     """'2h' / '3d' / '1w' (that long before now) or ISO-8601 -> aware UTC
     datetime. An ISO value without an offset is read as UTC, the zone every
     broker timestamp is in. Mirrors the broker's own `since` parser."""
-    m = _RELATIVE_WHEN.match(value)
-    if m:
+    parts = split_relative(value)
+    if parts:
         now = now or datetime.now(UTC)
         try:
-            return now - relative_window(m.group(1), m.group(2), now)
+            return now - relative_window(*parts, now)
         except ValueError as e:
             raise ArgumentError(f"{name}={value!r}: a relative window {e}",
                                 "Use e.g. 2h, 3d or 1w.") from e  # fmt: skip
@@ -425,11 +423,9 @@ def parse_when(name: str, value: str, now: datetime | None = None) -> datetime:
         "window (2h, 3d, 1w)."
     )
     try:
-        dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        dt = parse_instant(value.strip().replace("Z", "+00:00"))
     except ValueError as e:
         raise ArgumentError(f"{name}={value!r} is not a timestamp: {e}", hint) from e
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=UTC)
     try:
         return dt.astimezone(UTC)
     except OverflowError:
@@ -444,8 +440,7 @@ def _finished(row: dict) -> datetime | None:
     v = row.get("finished_at")
     if not v:
         return None
-    dt = datetime.fromisoformat(v.replace("Z", "+00:00"))
-    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt
+    return parse_instant(v.replace("Z", "+00:00"))
 
 
 def _list_finished_window(

@@ -264,13 +264,6 @@ def _via_mcp_translate(v):
     return REFUSED if got is None else got
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="a date-only ISO value with a positive offset (2026-04-26+05:00) is read "
-    "as naive 05:00 and then called UTC, ten hours after the instant it names: "
-    "fromisoformat takes '+' as the date/time separator (broker/events.py:37, "
-    "events.py:90, mcp/tools.py:385,404, mcp/translate.py:80)",
-)
 @pytest.mark.parametrize(
     "parse",
     [
@@ -294,12 +287,6 @@ def test_date_only_value_with_an_offset_is_read_at_that_offset_or_refused(parse,
     assert got in (REFUSED, MIDNIGHT_PLUS_5), got
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="job graph --since keeps a job submitted '2026-04-26+05:00' (read as "
-    "05:00Z) when its real instant, 2026-04-25T19:00Z, is outside the window "
-    "(job_cli/cli.py:1621 _filter_recent: fromisoformat reads '+' as the separator)",
-)
 def test_cli_recent_filter_reads_a_date_only_offset_at_that_offset(local_zone, monkeypatch):
     import job_cli.cli as cli
 

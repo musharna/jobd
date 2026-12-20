@@ -551,11 +551,6 @@ def test_the_three_since_parsers_read_a_canonical_window_alike(n, unit):
     assert _three_windows("999999999w") == (None, None, None)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="MCP parse_when accepts whitespace between count and unit ('2 h'); the "
-    "broker's since= and the CLI's --since refuse it, against timewindow's contract",
-)
 @PROPS
 @example(n="2", gap=" ", unit="h", pad="")
 @given(
