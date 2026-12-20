@@ -135,14 +135,6 @@ def direct_child_worker(monkeypatch):
 # ------------------------------------------- worker: cancel on the no-scope path
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "no-scope cancel SIGTERMs only proc.pid (job_worker.py:1580): a forked "
-        "descendant holding stdout runs to completion and the job is reported "
-        "cancelled after it"
-    ),
-)
 def test_a_cancel_without_a_scope_stops_a_forked_descendant_that_holds_stdout(
     tmp_path, direct_child_worker
 ):
@@ -236,13 +228,6 @@ def _scope_run(proc: subprocess.Popen) -> jw._WorkloadRun:
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "a non-zero exit from `systemctl --user kill` is treated as delivered "
-        "(job_worker.py:1569-1574): no fallback to the child, nothing logged"
-    ),
-)
 def test_a_failed_systemctl_kill_still_signals_the_workload(monkeypatch, caplog):
     """`signal_workload` on a scope-wrapped job asks systemctl to signal the
     scope and returns. When systemctl RAISES (it timed out) the except falls
@@ -523,7 +508,9 @@ def _sse(*events: tuple[str, str, str | None]) -> bytes:
         out.append(f"event: {event}\n")
         if ev_id is not None:
             out.append(f"id: {ev_id}\n")
-        out.append(f"data: {data}\n\n")
+        # One `data:` line per line of the data, as sse-starlette writes it.
+        out.extend(f"data: {part}\n" for part in data.split("\n"))
+        out.append("\n")
     return "".join(out).encode()
 
 
@@ -567,7 +554,7 @@ def test_ctrl_c_during_job_wait_exits_130_and_claims_no_outcome(monkeypatch, cap
     would read as "the job failed" to `job wait N || on_failure`. Two places a
     Ctrl-C lands: inside the stream read, and inside the reconnect backoff
     sleep after a dropped stream. Neither may print a verdict on the job."""
-    log1 = _sse(("log", "step 1", "7"))
+    log1 = _sse(("log", "step 1\n", "7"))
     terminal = _sse(("terminal", json.dumps({"state": "completed", "exit_code": 0}), None))
 
     # Positive control: the stream reaches its terminal event -> the job's 0.
@@ -616,7 +603,7 @@ _PIPE_DRIVER = textwrap.dedent(
     class Body(httpx.SyncByteStream):
         def __iter__(self):
             for i in range(1, 20001):
-                yield f"event: log\\nid: {i}\\ndata: line {i}\\n\\n".encode()
+                yield f"event: log\\nid: {i}\\ndata: line {i}\\ndata: \\n\\n".encode()
             yield b'event: terminal\\ndata: {"state": "completed", "exit_code": 0}\\n\\n'
 
     def handler(request):

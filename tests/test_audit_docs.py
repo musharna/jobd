@@ -944,11 +944,6 @@ def _resolve_body(client: TestClient, project: str) -> dict:
     return r.json()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="projects-yaml.md:618-621 says defaults.priority applies when top-level priority is "
-    "absent; config.py:251 drops such an entry silently, losing its whole defaults block",
-)
 def test_defaults_priority_applies_when_top_level_priority_is_absent(tmp_path):
     text = PROJECTS_DOC.read_text()
     assert "`defaults.priority` only applies\n  when the top-level is absent." in text
@@ -967,19 +962,6 @@ def test_defaults_priority_applies_when_top_level_priority_is_absent(tmp_path):
     bare = _resolve_body(client, "bare")
     assert bare["effective_priority"]["value"] == 90
     assert bare["effective_max_wall_s"]["value"] == 200
-
-
-def test_entry_without_top_level_priority_seen_dropped(tmp_path):
-    from jobd.config import load_projects
-
-    p = tmp_path / "projects.yaml"
-    p.write_text("projects:\n  bare: {defaults: {priority: 90, max_wall_s: 200}}\n")
-    loaded = load_projects(p)
-    assert sorted(loaded) == ["_default"]
-    client = TestClient(_projects_app(tmp_path, p.read_text()))
-    body = _resolve_body(client, "bare")
-    assert body["effective_priority"]["value"] == 40
-    assert body["effective_max_wall_s"]["value"] is None
 
 
 @pytest.mark.xfail(
@@ -1361,11 +1343,6 @@ def test_cli_doc_array_status_exit_codes_when_all_terminal(client, cli):
     assert cli("status", "A999").exit_code == 1  # "no such array"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="docs/cli.md:35: `job status A<id>` exits non-zero if any member ended non-completed; "
-    "cli.py:1080 exits 0 whenever any member is still running, even after another failed",
-)
 def test_cli_doc_array_status_nonzero_once_a_member_failed(client, cli):
     assert "`job status A42` exits non-zero if any member ended in a non-completed" in (
         CLI_DOC.read_text()

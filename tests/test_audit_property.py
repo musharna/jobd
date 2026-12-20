@@ -470,11 +470,6 @@ def test_cli_sweep_specs_round_trip_into_one_member_per_combination(axes):
         )  # fmt: skip
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="arrays.render_template substitutes into values it already substituted, so a "
-    "sweep value holding another axis's {key} renders differently by --sweep order",
-)
 def test_sweep_member_command_does_not_depend_on_axis_order(broker):
     """Ordering law stated in jobd.arrays ("Order across keys is irrelevant"),
     checked through the real /submit fan-out and GET /jobs?array_id.
@@ -639,7 +634,7 @@ def test_a_cuda_tier_tag_reads_back_as_its_vram_request(total_gb, free_gb):
     for tier in capabilities._CUDA_TIERS_GB:
         job = _job_row(1, requires={"needs": [f"cuda-{tier}gb"]})
         assert matcher.effective_vram_request_gb(job) == float(tier)
-        expected = tier <= total_gb and tier <= free_gb - matcher.SAFETY_MARGIN_VRAM_GB
+        expected = tier <= total_gb and tier <= matcher._effective_vram_gb(snap)
         assert matcher.fits_on_worker(job, snap) is expected
         reason = matcher.explain_skip([job], snap)
         if expected:
@@ -792,11 +787,6 @@ def _heartbeat(c: TestClient, host: str, roots: list[str]) -> None:
     assert r.status_code == 200, r.text
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="matcher._covers and /next-job test mount_roots with a bare startswith, so "
-    "root /data 'covers' cwd /database/x; the submit-time hard deny never fires",
-)
 def test_a_mount_root_covers_only_paths_under_it(broker):
     """The worker builds its roots with a path-boundary rule
     (`home.startswith(r.rstrip('/') + '/')` in _detect_mount_roots). The

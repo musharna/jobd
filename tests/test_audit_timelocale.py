@@ -507,12 +507,6 @@ def _shipped_expectation(name: str) -> list[str]:
     return sorted(data[name.removesuffix(".yaml")])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="config loaders read YAML with the locale's encoding (Path.read_text() "
-    "with no encoding, config.py:240,309,366,418,437); under a non-UTF-8 locale the "
-    "shipped config files (em-dash comments) raise UnicodeDecodeError at broker boot",
-)
 @pytest.mark.parametrize(
     ("loader", "name"),
     [
@@ -566,13 +560,6 @@ def _ctest_tree(root: Path, body: bytes) -> None:
     (d / "CTestCostData.txt").write_bytes(body)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=UnicodeDecodeError,
-    reason="ctest_eta._parse_cost_file decodes CTestCostData.txt strictly and "
-    "catches only OSError (ctest_eta.py:66): one non-UTF-8 test name raises "
-    "UnicodeDecodeError out of predict_ctest",
-)
 def test_ctest_cost_file_with_a_latin1_test_name_still_predicts(tmp_path, monkeypatch):
     from jobd.ctest_eta import CtestPrediction, predict_ctest
 
@@ -586,13 +573,6 @@ def test_ctest_cost_file_with_a_latin1_test_name_still_predicts(tmp_path, monkey
     assert predict_ctest(["ctest", "-R", "unit"], str(bad)) == CtestPrediction(3.5, 2)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="with JOBD_CTEST_PARSE=1, a `ctest -R` job whose cwd holds a "
-    "CTestCostData.txt with a non-UTF-8 byte is committed by /submit, which then "
-    "answers 500, and every GET /jobs answers 500 while it is queued "
-    "(jobinfo.py:185 -> ctest_eta.py:66)",
-)
 def test_job_list_survives_a_non_utf8_ctest_cost_file(app, tmp_path, monkeypatch):
     monkeypatch.setenv("JOBD_CTEST_PARSE", "1")
     client = TestClient(app, raise_server_exceptions=False)
@@ -666,11 +646,6 @@ def test_project_roots_use_a_path_boundary_not_a_string_prefix():
     assert _path_is_within("/mnt/cdrom/x", "/mnt/c") is False
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="matcher._covers tests mount_roots with str.startswith (matcher.py:351), "
-    "so root /data 'covers' /data2/run and /submit queues a cwd no worker has",
-)
 def test_submit_refuses_a_cwd_that_only_shares_a_string_prefix_with_a_mount_root(client):
     assert client.post("/heartbeat", json=_heartbeat("w1", ["/data"])).status_code == 200
     ok = client.post("/submit", json={"cmd": ["ls"], "cwd": "/data/run", "project": "project-a"})
@@ -680,11 +655,6 @@ def test_submit_refuses_a_cwd_that_only_shares_a_string_prefix_with_a_mount_root
     assert [j["cwd"] for j in client.get("/jobs").json()] == ["/data/run"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="/next-job filters queued jobs by mount_roots with str.startswith "
-    "(routes/workers.py:391): a worker with root /data is handed a /data2 job",
-)
 def test_next_job_does_not_offer_a_sibling_prefix_cwd(client):
     assert client.post("/heartbeat", json=_heartbeat("has-data", ["/data"])).status_code == 200
     assert client.post("/heartbeat", json=_heartbeat("has-data2", ["/data2"])).status_code == 200

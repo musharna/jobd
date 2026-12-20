@@ -749,11 +749,6 @@ _NO_ROOT = (
 )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="submit treats a mount_root as a text prefix: root /data 'covers' cwd /data2/run "
-    "(matcher._covers), so an unrunnable cwd is queued instead of refused",
-)
 def test_submit_refuses_a_cwd_that_only_shares_a_text_prefix_with_a_mount_root(rig):
     rig.heartbeat(mount_roots=["/data"])
     # Positive control: a cwd under the root is accepted.
@@ -781,11 +776,6 @@ def test_submit_refuses_a_cwd_that_only_shares_a_text_prefix_with_a_mount_root(r
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="/next-job filters by mount_roots with str.startswith: a worker advertising /data "
-    "is handed a job whose cwd is /data2/run",
-)
 def test_next_job_does_not_offer_a_cwd_outside_the_workers_mount_roots(rig):
     # Queued before any worker advertised roots, so submit had nothing to check.
     rig.submit(cmd=["inside"], cwd="/data/run")
@@ -856,11 +846,6 @@ def test_job_graph_renders_a_scheduling_timeout_like_the_failure_it_is(rig, job)
     assert "color=white" not in dot_out
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="job status A<id> --watch on an array with no members redraws '0 members' "
-    "forever (`if jobs and all(...)`), where the non-watch form exits 1",
-)
 def test_status_watch_on_a_missing_array_exits_instead_of_polling_forever(rig, job, monkeypatch):
     rig.heartbeat()
     rig.submit(cmd=["echo", "{i}"], count=2)
@@ -883,12 +868,6 @@ def test_status_watch_on_a_missing_array_exits_instead_of_polling_forever(rig, j
     assert (code, err, sleeps) == (1, "no such array: A99\n", [])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="job wait / logs -f print each SSE data line with its own newline, so every "
-    "event boundary adds a newline: the log 'abcdefgh\\nij\\n' prints with a trailing "
-    "blank line, and split across reads as 'abcd\\nefgh\\n\\nij\\n\\n'",
-)
 def test_job_wait_prints_the_log_exactly_as_job_logs_does(rig, job, monkeypatch):
     rig.heartbeat()
     rig.submit(cmd=["x"])

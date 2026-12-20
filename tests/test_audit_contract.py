@@ -254,11 +254,6 @@ def test_submit_extra_bounds_match_the_broker_model(rig):
 # --- bugs, reproduced -------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="matcher._covers / /next-job test mount_roots with str.startswith, so "
-    "root /tmp 'covers' /tmpfoo/x and submit accepts an unroutable cwd",
-)
 def test_cwd_under_a_sibling_of_a_mount_root_is_not_covered(client):
     """cwd_routability's contract is 'under' a mount_root (its 400 says "is
     under no known worker's mount_roots"); config._path_is_within already
@@ -377,11 +372,6 @@ def test_jobd_logs_negative_tail_bytes_is_refused(rig, app):
         dispatch("jobd_logs", {"job_id": jid, "tail_bytes": -1})
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="arrays.render_template substitutes keys in sequence, so a sweep "
-    "value holding another key's placeholder ('{b}', '{i}') is rewritten again",
-)
 def test_sweep_value_is_substituted_literally_and_order_does_not_matter(client):
     """render_template: 'a literal {key} -> value replacement ... Order across
     keys is irrelevant because replacements are literal and non-overlapping'."""

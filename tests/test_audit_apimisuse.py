@@ -169,12 +169,6 @@ def _member_cmd(tc: TestClient, cmd: list[str], sweep: list[dict]) -> list[str]:
     return tc.get(f"/jobs/{member}").json()["cmd"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=_ASSERTION,
-    reason="arrays.render_template re-scans substituted values, so a sweep value holding "
-    "another axis's {key} expands or not depending on axis order",
-)
 def test_a_sweep_member_command_does_not_depend_on_axis_order(client):
     # Positive control: plain values land where their placeholders are, in
     # either axis order.

@@ -13,6 +13,7 @@ followed by a `---` separator and per-cmake metadata that we ignore.
 
 from __future__ import annotations
 
+import math
 import os
 import re
 from dataclasses import dataclass
@@ -30,14 +31,19 @@ class CtestPrediction:
 
 
 def _find_cost_file(cwd: str) -> Path | None:
-    """Pick freshest <cwd>/build*/Testing/Temporary/CTestCostData.txt."""
+    """Pick freshest <cwd>/build*/Testing/Temporary/CTestCostData.txt.
+
+    Files with the same mtime (a `cp -p`, a tar extract, a coarse-mtime
+    filesystem) are ordered by path, so the pick does not depend on the order
+    the filesystem lists the build directories in.
+    """
     cwd_p = Path(cwd)
     if not cwd_p.is_dir():
         return None
     candidates = list(cwd_p.glob("build*/Testing/Temporary/CTestCostData.txt"))
     if not candidates:
         return None
-    return max(candidates, key=lambda p: p.stat().st_mtime)
+    return max(candidates, key=lambda p: (p.stat().st_mtime_ns, str(p)))
 
 
 def _extract_regex(cmd: list[str]) -> str | None:
@@ -60,13 +66,22 @@ def _parse_cost_file(path: Path) -> list[tuple[str, int, float]]:
     """Parse CTestCostData.txt into (name, count, cost) rows.
 
     Stops at first `---` separator line. Skips malformed lines defensively.
+
+    CMake writes test names as raw bytes, so the file is read as bytes and
+    each line decoded on its own: a line that is not UTF-8 cannot be matched
+    by the `-R` regex here and is skipped like any other malformed line. A
+    cost that is not a finite number (`nan`, `inf`, `1e999`) is malformed too.
     """
     rows: list[tuple[str, int, float]] = []
     try:
-        text = path.read_text()
+        data = path.read_bytes()
     except OSError:
         return rows
-    for line in text.splitlines():
+    for raw in data.splitlines():
+        try:
+            line = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
         stripped = line.strip()
         if not stripped:
             continue
@@ -79,6 +94,8 @@ def _parse_cost_file(path: Path) -> list[tuple[str, int, float]]:
             count = int(parts[-2])
             cost = float(parts[-1])
         except ValueError:
+            continue
+        if not math.isfinite(cost):
             continue
         # name may contain spaces in pathological cases; rejoin everything
         # except the trailing two numeric tokens.
@@ -117,4 +134,7 @@ def predict_ctest(cmd: list[str], cwd: str | None) -> CtestPrediction | None:
     matches = [cost for name, count, cost in rows if count > 0 and regex.search(name)]
     if not matches:
         return None
-    return CtestPrediction(sum_cost_s=sum(matches), n_tests=len(matches))
+    total = sum(matches)
+    if not math.isfinite(total):  # finite costs whose sum overflows a float
+        return None
+    return CtestPrediction(sum_cost_s=total, n_tests=len(matches))

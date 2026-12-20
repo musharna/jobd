@@ -31,7 +31,8 @@ def test_a_replay_is_hidden_with_one_yellow_notice_however_many_events_follow() 
 def test_an_event_with_an_id_is_shown_and_moves_the_offset() -> None:
     st = _WaitState(offset=10, shown=True, resumed=True)
     with captured() as written:
-        _show_log(5, st, "27", ["new line", "another"])
+        # An event's data lines join with LF; nothing is added after them.
+        _show_log(5, st, "27", ["new line", "another", ""])
         assert written() == ("new line\nanother\n", "")
     assert st == _WaitState(offset=27, shown=True, resumed=True)
 
@@ -39,7 +40,7 @@ def test_an_event_with_an_id_is_shown_and_moves_the_offset() -> None:
 def test_a_first_connection_shows_events_without_ids() -> None:
     st = _WaitState()
     with captured() as written:
-        _show_log(5, st, None, ["a"])
-        _show_log(5, st, None, ["b"])
+        _show_log(5, st, None, ["a", ""])
+        _show_log(5, st, None, ["b", ""])
         assert written() == ("a\nb\n", "")
     assert st == _WaitState(shown=True)
