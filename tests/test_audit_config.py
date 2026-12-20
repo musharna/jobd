@@ -230,11 +230,6 @@ def test_orphan_settles_by_age_under_the_default_and_a_set_value(monkeypatch, no
     assert _unsettled_orphans(None, [_ORPHAN_ROW]) == set()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="JOBD_ORPHAN_SETTLE_S=nan passes check_env; `age >= nan` is never true, so a "
-    "worker-gone orphan never settles and its any-exit child waits forever",
-)
 def test_orphan_settle_nan_is_refused_or_still_settles(monkeypatch, no_sweep_env):
     # Positive control: the default settles a ten-day-old orphan.
     assert _unsettled_orphans(None, [_ORPHAN_ROW]) == set()
@@ -510,11 +505,6 @@ def test_null_project_priority_is_a_value_error_naming_the_project(tmp_path):
         C.load_projects(bad)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="docs/projects-yaml.md says defaults.priority applies when the top-level "
-    "priority is absent; load_projects instead drops the whole entry, defaults included",
-)
 def test_defaults_priority_stands_in_for_an_absent_top_level_priority(tmp_path):
     p = _write(
         tmp_path / "projects.yaml",

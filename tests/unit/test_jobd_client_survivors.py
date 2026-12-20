@@ -263,11 +263,43 @@ def test_a_request_goes_to_the_base_url_plus_path_with_its_arguments(broker, cli
     assert str(broker.requests[0].url) == "http://broker.test/a/b?k=v"
 
 
-@pytest.mark.parametrize("status", [200, 204, 399, 600])
-def test_a_status_outside_400_to_599_is_returned(broker, client, status) -> None:
+@pytest.mark.parametrize("status", [200, 204, 299, 600])
+def test_a_status_outside_300_to_599_is_returned(broker, client, status) -> None:
     broker.reply = httpx.Response(status, text="body")
     r = client._request("GET", "/x")
     assert (r.status_code, r.text) == (status, "body")
+
+
+_REDIRECT_HINT = (
+    "JOBD_URL answered with a redirect, so something there (typically a proxy sending "
+    "http to https) says the broker is at another address. jobd does not follow "
+    "redirects; set JOBD_URL to the scheme, host and port of the redirect target"
+)
+
+
+@pytest.mark.parametrize("status", [300, 301, 307, 399])
+def test_a_3xx_is_unreachable_naming_the_redirect_target(broker, client, status) -> None:
+    """A redirect used to be returned as a success, and its HTML body reached
+    r.json(): every caller tracebacked on JSONDecodeError."""
+    broker.reply = httpx.Response(
+        status, headers={"location": "https://b.test/x"}, text="<html>moved</html>"
+    )
+    with pytest.raises(BrokerUnreachable) as e:
+        client._request("GET", "/x")
+    assert type(e.value) is BrokerUnreachable
+    assert (str(e.value), e.value.kind, e.value.hint) == (
+        f"HTTP {status} redirect to https://b.test/x (JOBD_URL={URL})",
+        "redirect",
+        _REDIRECT_HINT,
+    )
+    # With no Location, the message says so rather than naming nothing.
+    broker.reply = httpx.Response(status)
+    with pytest.raises(BrokerUnreachable) as e:
+        client._request("GET", "/x")
+    assert str(e.value) == f"HTTP {status} redirect to (no Location) (JOBD_URL={URL})"
+    # Positive control: the same request answered 200 returns.
+    broker.reply = httpx.Response(200, json=[])
+    assert client._request("GET", "/x").json() == []
 
 
 @pytest.mark.parametrize("status", [500, 503, 599])
@@ -617,12 +649,29 @@ def test_before_sigterm_the_whole_grace_remains(preempt) -> None:
     assert (type(out), out) == (float, 90.0)
 
 
-def test_with_no_grace_recorded_it_is_sixty_seconds(preempt) -> None:
+def test_with_no_grace_recorded_it_is_sixty_seconds(preempt, monkeypatch) -> None:
+    monkeypatch.delenv("JOBD_CHECKPOINT_GRACE_S", raising=False)
     out = client_mod.time_remaining()
     assert (type(out), out) == (float, 60.0)
     # After SIGTERM the 60 s decays too.
     client_mod._preempt_state["sigterm_at"] = 99.5
     assert client_mod.time_remaining() == 59.5
+
+
+@pytest.mark.parametrize(
+    ("raw", "grace"), [("12", 12.0), ("0.5", 0.5), ("", 60.0), ("soon", 60.0), ("nan", 60.0)]
+)
+def test_before_install_the_grace_is_read_from_the_environment(
+    preempt, monkeypatch, raw, grace
+) -> None:
+    """It returned a hard-coded 60.0 until install_preemption_handler ran,
+    whatever the worker set JOBD_CHECKPOINT_GRACE_S to."""
+    monkeypatch.setenv("JOBD_CHECKPOINT_GRACE_S", raw)
+    out = client_mod.time_remaining()
+    assert (type(out), out) == (float, grace)
+    # A grace recorded by an install wins over the environment.
+    client_mod._preempt_state["grace_s"] = 30.0
+    assert client_mod.time_remaining() == 30.0
 
 
 def test_after_sigterm_the_elapsed_time_is_taken_off(preempt) -> None:
@@ -664,6 +713,12 @@ class _Recorder(BaseHTTPRequestHandler):
                 "auth": self.headers.get("Authorization"),
             }
         )
+        if self.path.startswith("/moved"):
+            self.send_response(301)
+            self.send_header("Location", "https://elsewhere.test/moved")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path.startswith("/refuse"):
             status, payload = 409, {"detail": "busy"}
         elif self.path.startswith("/fail"):
@@ -736,3 +791,19 @@ def test_a_real_broker_sees_the_requests_the_unit_tests_compare(real_broker, mon
         {"method": "GET", "target": "/refuse", "body": b"", "auth": "Bearer tok"},
         {"method": "POST", "target": "/fail", "body": _json({"a": 1}), "auth": "Bearer tok"},
     ]
+
+
+def test_a_real_redirect_is_unreachable_and_not_followed(real_broker, monkeypatch) -> None:
+    url, seen = real_broker
+    monkeypatch.delenv("JOBD_API_TOKEN", raising=False)
+    with JobdClient(url) as c:
+        with pytest.raises(BrokerUnreachable) as e:
+            c.post("/moved", json={"a": 1})
+        # Positive control: the same server's 200 is returned.
+        assert c.get("/ok").json() == [{"job_id": 1}]
+    assert (str(e.value), e.value.kind) == (
+        f"HTTP 301 redirect to https://elsewhere.test/moved (JOBD_URL={url})",
+        "redirect",
+    )
+    # One request each: the redirect was not followed (or resent as a GET).
+    assert [(s["method"], s["target"]) for s in seen] == [("POST", "/moved"), ("GET", "/ok")]

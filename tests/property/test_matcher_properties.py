@@ -17,7 +17,7 @@ import math
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from hypothesis import HealthCheck, given, settings
+from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
 from jobd import matcher
@@ -230,11 +230,38 @@ def test_preflight_is_silent_exactly_when_some_known_worker_is_eligible(job, fle
 
 @PROPS
 @given(job=job_st(), fleet=st.lists(worker_st, max_size=4))
+# The usable VRAM is the matcher's floor (free minus margin on the decimal
+# readings), not `free - 1.0` in binary: on 1.01 GB free the two differ by an
+# ulp, and a request of 1.01 - 1.0 sits between them, so an oracle that
+# re-derived the floor with `-` failed this case against the correct matcher.
+@example(
+    job=Job(
+        id=1,
+        priority=0,
+        submitted_at=T0,
+        host_pin="any",
+        vram_gb=1.01 - 1.0,
+        ram_gb=0.0,
+        cpus=0,
+        requires=None,
+    ),
+    fleet=[
+        WorkerSnapshot(
+            host="desk",
+            host_aliases=[],
+            free_vram_gb=1.01,
+            unregistered_vram_gb=0.0,
+            free_ram_gb=8.0,
+            idle_cpus=2,
+            gpu=True,
+        )
+    ],
+)
 def test_the_vram_warnings_fire_only_when_no_eligible_worker_has_room(job, fleet):
     req, pin = job.requires, job.host_pin
     request = matcher.vram_request_gb(job.vram_gb, req)
     eligible = matcher.eligible_workers(req, pin, fleet, vram_gb=job.vram_gb)
-    usable = [w.free_vram_gb - matcher.SAFETY_MARGIN_VRAM_GB for w in eligible]
+    usable = [matcher._effective_vram_gb(w) for w in eligible]
     fit = matcher.vram_fit_warning(req, pin, fleet, vram_gb=job.vram_gb)
     if fit is not None:
         assert request > 0 and eligible and all(u < request for u in usable)
@@ -245,8 +272,7 @@ def test_the_vram_warnings_fire_only_when_no_eligible_worker_has_room(job, fleet
         floor_eligible = matcher.eligible_workers(req, pin, fleet, vram_gb=0.0)
         assert floor_eligible
         assert all(
-            w.free_vram_gb - matcher.SAFETY_MARGIN_VRAM_GB < matcher.GPU_IMPLICIT_FLOOR_GB
-            for w in floor_eligible
+            matcher._effective_vram_gb(w) < matcher.GPU_IMPLICIT_FLOOR_GB for w in floor_eligible
         )
 
 

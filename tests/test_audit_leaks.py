@@ -147,13 +147,6 @@ def test_run_job_success_path_reaps_child_and_closes_its_pipe(spawned, tmp_path)
     assert _completes(client) == [{"exit_code": 0, "final_state": "completed"}]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "run_job's error path SIGKILLs the fast-path child but never wait()s it "
-        "or closes its stdout pipe: a zombie and an open fd outlive run_job"
-    ),
-)
 def test_run_job_error_path_reaps_child_and_closes_its_pipe(spawned, monkeypatch, tmp_path):
     # Positive control first: the same rig, no fault, releases everything.
     ok_client = _worker_client()
@@ -185,6 +178,39 @@ def test_run_job_error_path_reaps_child_and_closes_its_pipe(spawned, monkeypatch
     assert _proc_state(proc.pid) is None
     assert proc.returncode == -signal.SIGKILL
     assert proc.stdout.closed is True
+
+
+def test_run_job_error_path_waits_only_on_a_child_it_killed(spawned, monkeypatch, tmp_path):
+    """The error path's bounded wait follows a kill. With a scope but no
+    cgroup reaper nothing is killed, so nothing is waited on: a wait there
+    would hold the teardown up to its 30 s bound for a process that was never
+    told to exit. Positive control: the fast path kills, then waits once."""
+    waits: list[int] = []
+    real_wait = job_worker._wait_after_kill
+
+    def _spy_wait(proc, job_id, **kw):
+        waits.append(job_id)
+        return real_wait(proc, job_id, **kw)
+
+    def _hook_registry_broken(*_a, **_k):
+        raise RuntimeError("hook registry broken")
+
+    monkeypatch.setattr(job_worker, "_wait_after_kill", _spy_wait)
+    monkeypatch.setattr(job_worker, "_register_drain_hook", _hook_registry_broken)
+
+    job = {"id": 9605, "cmd": ["sleep", "300"], "cwd": str(tmp_path), "fast_path": True}
+    job_worker.run_job(_worker_client(), job, set())
+    assert waits == [9605]
+    assert spawned[0].returncode == -signal.SIGKILL
+
+    monkeypatch.setattr(job_worker, "_REAPER_OK", False)
+    monkeypatch.setattr(
+        job_worker, "_wrap_in_scope", lambda cmd, _job, _jid: (cmd, "jobd-audit-9606.scope")
+    )
+    job = {"id": 9606, "cmd": ["sleep", "300"], "cwd": str(tmp_path)}
+    job_worker.run_job(_worker_client(), job, set())
+    assert waits == [9605]
+    assert spawned[1].poll() is None  # never killed, so never waited on
 
 
 def test_run_job_cancel_leaves_no_timer_or_poll_thread_behind(spawned, monkeypatch, tmp_path):
@@ -452,13 +478,6 @@ def _submit(c: TestClient) -> int:
     return r.json()["id"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "the broker never disposes its SQLAlchemy engine: after lifespan shutdown "
-        "the pooled SQLite connections (db, -wal, -shm fds) stay open"
-    ),
-)
 def test_broker_shutdown_closes_its_sqlite_connections(broker, tmp_path):
     app = broker()
     db_dir = tmp_path / "db"

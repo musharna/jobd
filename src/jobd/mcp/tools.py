@@ -8,7 +8,6 @@ field names. All translation lives in `translate.py`.
 
 from __future__ import annotations
 
-import re
 import time
 from datetime import UTC, datetime
 from typing import Any
@@ -21,7 +20,7 @@ from jobd.mcp.translate import (
     xlate_submit_payload,
 )
 from jobd.models import TERMINAL_STATES, JobState
-from jobd.timewindow import relative_window
+from jobd.timewindow import parse_instant, relative_window, split_relative
 
 POLL_INTERVAL_S = 2.0
 # What a restarting broker, or a proxy in front of one, answers.
@@ -356,7 +355,6 @@ _LIST_LIMIT_MAX = 200
 # with no sign of it.
 _WINDOW_PAGE = 1000  # the broker's LIST_LIMIT_MAX
 _WINDOW_MAX_PAGES = 100
-_RELATIVE_WHEN = re.compile(r"^\s*(\d+)\s*([hdw])\s*$")
 
 
 # Rounds of per-state reads jobd_list takes at most to see two agree (2 when
@@ -412,11 +410,11 @@ def parse_when(name: str, value: str, now: datetime | None = None) -> datetime:
     """'2h' / '3d' / '1w' (that long before now) or ISO-8601 -> aware UTC
     datetime. An ISO value without an offset is read as UTC, the zone every
     broker timestamp is in. Mirrors the broker's own `since` parser."""
-    m = _RELATIVE_WHEN.match(value)
-    if m:
+    parts = split_relative(value)
+    if parts:
         now = now or datetime.now(UTC)
         try:
-            return now - relative_window(m.group(1), m.group(2), now)
+            return now - relative_window(*parts, now)
         except ValueError as e:
             raise ArgumentError(f"{name}={value!r}: a relative window {e}",
                                 "Use e.g. 2h, 3d or 1w.") from e  # fmt: skip
@@ -425,11 +423,9 @@ def parse_when(name: str, value: str, now: datetime | None = None) -> datetime:
         "window (2h, 3d, 1w)."
     )
     try:
-        dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        dt = parse_instant(value.strip().replace("Z", "+00:00"))
     except ValueError as e:
         raise ArgumentError(f"{name}={value!r} is not a timestamp: {e}", hint) from e
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=UTC)
     try:
         return dt.astimezone(UTC)
     except OverflowError:
@@ -444,8 +440,7 @@ def _finished(row: dict) -> datetime | None:
     v = row.get("finished_at")
     if not v:
         return None
-    dt = datetime.fromisoformat(v.replace("Z", "+00:00"))
-    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt
+    return parse_instant(v.replace("Z", "+00:00"))
 
 
 def _list_finished_window(
@@ -509,6 +504,80 @@ def _list_finished_window(
     return result
 
 
+def _list_array(
+    client: JobdClient,
+    array_id: int,
+    states: list[str] | None,
+    project: str | None,
+    after: datetime | None,
+    before: datetime | None,
+    limit: int,
+) -> dict:
+    """jobd_list restricted to one job array's members.
+
+    The array is read whole, page by page. Its membership is fixed at submit
+    and the broker orders it by index, so each member is on exactly one page
+    and `counts`, tallied from those rows, never needs the re-read rounds the
+    per-state path takes. It pages rather than trusting one page to hold an
+    array: that held only while JobSubmit's 1000-member cap equalled the
+    broker's page cap, and a short read gave counts that looked whole (review
+    of #390). Past _WINDOW_MAX_PAGES it refuses, as the window scan does.
+    State and any finished_at window are filtered here, with the same defaults
+    as the other paths, and rows come back newest first like every other
+    listing.
+    """
+    windowed = after is not None or before is not None
+    if states:
+        wanted = list(states)
+    elif windowed:
+        wanted = sorted(TERMINAL_STATES)
+    elif states is None:
+        wanted = list(_LIST_DEFAULT_STATES)
+    else:
+        wanted = [s.value for s in JobState]
+    rows: list[dict] = []
+    seen: set[Any] = set()
+    offset = 0
+    for _ in range(_WINDOW_MAX_PAGES):
+        page, total = client.list_jobs_with_total(
+            project=project, limit=_WINDOW_PAGE, offset=offset, array_id=array_id
+        )
+        for r in page:
+            if r.get("id") in seen or r.get("state") not in wanted:
+                continue
+            seen.add(r.get("id"))
+            if windowed:
+                fin = _finished(r)
+                if fin is None or (after is not None and fin < after):
+                    continue
+                if before is not None and fin >= before:
+                    continue
+            rows.append(r)
+        offset += _WINDOW_PAGE
+        if not page or offset >= total:
+            break
+    else:
+        raise ArgumentError(
+            f"the array scan passed {_WINDOW_MAX_PAGES * _WINDOW_PAGE} jobs",
+            "The CLI's `job list --array A<id>` reads a whole array of any size.",
+        )
+    counts = {s: 0 for s in wanted}
+    for r in rows:
+        counts[r["state"]] += 1
+    rows.sort(key=_newest_first)
+    wrapped = wrap_jobs(rows)
+    jobs = [{k: j.get(k) for k in _LIST_SUMMARY_FIELDS} for j in wrapped["jobs"]][:limit]
+    result: dict[str, Any] = {"jobs": jobs, "counts": counts}
+    if windowed:
+        result["window"] = {
+            "finished_after": after.isoformat() if after else None,
+            "finished_before": before.isoformat() if before else None,
+        }
+    if len(rows) > len(jobs):
+        result["truncated"] = len(rows) - len(jobs)
+    return result
+
+
 def jobd_list(client: JobdClient, args: dict) -> dict:
     # Schema defaults are documentation only — the model may omit the key, so
     # apply them here: absent `state` = the active set (a long-lived broker
@@ -533,13 +602,17 @@ def jobd_list(client: JobdClient, args: dict) -> dict:
         after = parse_when("finished_after", args["finished_after"], now)
     if args.get("finished_before") is not None:
         before = parse_when("finished_before", args["finished_before"], now)
+    if after is not None and before is not None and after >= before:
+        raise ArgumentError(
+            f"empty window: finished_after {after.isoformat()} is not before "
+            f"finished_before {before.isoformat()}",
+            "finished_after is the start (inclusive), finished_before the end (exclusive).",
+        )
+    if args.get("array_id") is not None:
+        return _list_array(
+            client, args["array_id"], requested, args.get("project"), after, before, limit
+        )
     if after is not None or before is not None:
-        if after is not None and before is not None and after >= before:
-            raise ArgumentError(
-                f"empty window: finished_after {after.isoformat()} is not before "
-                f"finished_before {before.isoformat()}",
-                "finished_after is the start (inclusive), finished_before the end (exclusive).",
-            )
         return _list_finished_window(client, requested, args.get("project"), after, before, limit)
 
     # One BOUNDED request per requested state (audit 2026-07-15 L-8): the old

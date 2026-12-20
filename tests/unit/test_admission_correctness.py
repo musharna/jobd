@@ -81,8 +81,18 @@ def _poll(client, host: str, mount_roots: list[str]):
         (["/home"], True),  # covers it
         (["/data", "/home/u"], True),  # one of several covers it
         ([], True),  # advertises nothing: an older worker, never ruled out
+        (["/home/u/p", "/hom"], True),  # the cwd itself is a root
+        (["/hom", "/home/u/pp"], False),  # text prefixes of the cwd, not path ones
     ],
-    ids=["other-root", "other-roots", "covering-root", "one-root-covers", "no-roots"],
+    ids=[
+        "other-root",
+        "other-roots",
+        "covering-root",
+        "one-root-covers",
+        "no-roots",
+        "cwd-is-root",
+        "text-prefix-roots",
+    ],
 )
 def test_a_cwd_refusal_reroutes_only_to_a_worker_dispatch_would_offer_the_job(
     client, logs_dir, laptop_roots, routable

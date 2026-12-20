@@ -231,18 +231,42 @@ def _document(text: str, where: str) -> dict:
     return _shaped(yaml.safe_load(text), dict, f"{where}: the top level")
 
 
+def _read_config(path: Path | str) -> str:
+    """The text of config file `path`, decoded as UTF-8.
+
+    YAML is UTF-8 by spec, and every shipped config file has non-ASCII
+    comments. A bare `read_text()` decodes with the locale's encoding, so
+    under `LANG=C` (a systemd unit, a minimal container) the same file that
+    loads everywhere else raised UnicodeDecodeError and stopped the broker.
+    """
+    return Path(path).read_text(encoding="utf-8")
+
+
+# Every way `_read_config` can fail to produce text: the file cannot be opened
+# or read (OSError), or its bytes are not UTF-8 (UnicodeDecodeError, which is
+# a ValueError, not an OSError). A loader whose contract is "an unreadable file
+# must not stop the broker" catches both, or a legacy-encoded file, which a
+# locale-encoded read used to accept, stops the broker at boot and on reload.
+_UNREADABLE = (OSError, UnicodeDecodeError)
+
+
 def _priority(value: object, where: str) -> int:
     """A project's top-level `priority:` as an int, as `int()` reads it.
 
     `int()` refuses a null, a list or a mapping with TypeError and `.inf` with
     OverflowError, which escaped the loader naming neither file nor project
     (and contradicted its "wrong shape is a ValueError"). Every value `int()`
-    accepted before is still accepted unchanged.
+    accepted before is still accepted unchanged, but a fraction `int()`
+    truncates (`priority: 7.9` runs at 7) is no longer truncated silently: it
+    is logged naming the value it was read as.
     """
     try:
-        return int(value)  # type: ignore[call-overload]
+        priority = int(value)  # type: ignore[call-overload]
     except (TypeError, ValueError, OverflowError):
         raise ValueError(f"{where}: priority {value!r} is not an integer") from None
+    if isinstance(value, float) and priority != value:
+        log.warning("%s: priority %r is not a whole number — using %d", where, value, priority)
+    return priority
 
 
 def load_projects(path: Path | str) -> dict[str, ProjectEntry]:
@@ -250,13 +274,15 @@ def load_projects(path: Path | str) -> dict[str, ProjectEntry]:
 
     Missing file: log + return a single `_default` entry so the broker can
     still start. Malformed YAML propagates as `yaml.YAMLError`; a document or
-    section of the wrong shape is a ValueError.
+    section of the wrong shape is a ValueError. An entry's priority is its
+    top-level `priority`, else its `defaults.priority`; an entry with neither
+    is not a project and is skipped.
     """
     import logging
 
     log = logging.getLogger("jobd.config")
     try:
-        text = Path(path).read_text()
+        text = _read_config(path)
     except FileNotFoundError:
         log.info("no projects.yaml found at %s; using global defaults", path)
         return {"_default": ProjectEntry(priority=40)}
@@ -267,7 +293,15 @@ def load_projects(path: Path | str) -> dict[str, ProjectEntry]:
     for name, cfg in projects.items():
         if not isinstance(cfg, dict):
             continue
-        if "priority" not in cfg:
+        raw_defaults = cfg.get("defaults")
+        # docs/projects-yaml.md §9: the top-level `priority` is canonical and
+        # `defaults.priority` applies when it is absent, checked (and refused
+        # with a warning) exactly as it is inside `defaults:`. Only an entry
+        # with neither is not a project.
+        stand_in: int | None = None
+        if "priority" not in cfg and isinstance(raw_defaults, dict) and "priority" in raw_defaults:
+            stand_in = _parse_defaults({"priority": raw_defaults["priority"]}).priority
+        if "priority" not in cfg and stand_in is None:
             if "roots" in cfg:
                 # An entry without `priority` is skipped as not-a-project. That
                 # skip used to run BEFORE the roots validation, so a project
@@ -289,7 +323,7 @@ def load_projects(path: Path | str) -> dict[str, ProjectEntry]:
                 f"{Path(path).name}: project name {name!r} is not a string "
                 f"({type(name).__name__}); quote it"
             )
-        defaults = _parse_defaults(cfg.get("defaults"))
+        defaults = _parse_defaults(raw_defaults)
         roots = _parse_roots(cfg.get("roots"), name)
         if name == "_default" and roots:
             # `project_from_cwd` skips `_default` on purpose; accepting roots
@@ -298,7 +332,10 @@ def load_projects(path: Path | str) -> dict[str, ProjectEntry]:
                 "projects.yaml '_default': may not declare roots; it is the fallback "
                 "priority row, not a project"
             )
-        priority = _priority(cfg["priority"], f"{Path(path).name} {name!r}")
+        if stand_in is None:
+            priority = _priority(cfg["priority"], f"{Path(path).name} {name!r}")
+        else:
+            priority = stand_in
         out[name] = ProjectEntry(priority=priority, defaults=defaults, roots=roots)
     if "_default" not in out:
         out["_default"] = ProjectEntry(priority=40)
@@ -329,20 +366,27 @@ def load_projects(path: Path | str) -> dict[str, ProjectEntry]:
 def load_project_overrides(path: Path | str) -> dict[str, int]:
     """Load the runtime priority-override overlay: {project_name: priority}.
 
-    Missing/empty/malformed-shape file → {} (the overlay is optional state, and
-    a broker must always start from its git baseline alone).
+    Missing/empty/malformed file → {} (the overlay is optional state, and
+    a broker must always start from its git baseline alone). Malformed covers
+    every way the file can fail to become a mapping: bytes that are not UTF-8
+    (UnicodeDecodeError), YAML that does not parse (yaml.YAMLError: a write
+    cut short, a hand edit), or a document of the wrong shape (ValueError).
+    Each is logged naming the file.
     """
     import logging
 
     log = logging.getLogger("jobd.config")
     try:
-        text = Path(path).read_text()
+        text = _read_config(path)
     except FileNotFoundError:
+        return {}
+    except UnicodeDecodeError as e:
+        log.warning("project-priorities overlay at %s ignored: %s", path, e)
         return {}
 
     try:
         data = _document(text, Path(path).name)
-    except ValueError as e:
+    except (ValueError, yaml.YAMLError) as e:
         log.warning("project-priorities overlay at %s ignored: %s", path, e)
         return {}
     raw = data.get("priorities", {})
@@ -395,7 +439,7 @@ def load_local_projects(path: Path | str) -> dict[str, ProjectEntry]:
     p = Path(path)
     if not p.exists():
         return {}
-    declared = set(_section(_document(p.read_text(), p.name), "projects", dict, p.name))
+    declared = set(_section(_document(_read_config(p), p.name), "projects", dict, p.name))
     entries = {name: e for name, e in load_projects(p).items() if name in declared}
     if entries:
         log.info("projects.local.yaml at %s overlays %s", p, ", ".join(sorted(entries)))
@@ -444,11 +488,12 @@ def load_profiles(path: Path | str) -> dict[str, ProfileSpec]:
     unreadable file or a directory in the file's place (PermissionError,
     IsADirectoryError) crashed the broker at startup just as absolutely, which
     is the very failure class this fallback exists to end. The reason is
-    logged, so an unreadable-but-present config is not silent.
+    logged, so an unreadable-but-present config is not silent. A file whose
+    bytes are not UTF-8 cannot be read either, and is skipped the same way.
     """
     try:
-        text = Path(path).read_text()
-    except OSError as e:
+        text = _read_config(path)
+    except _UNREADABLE as e:
         log.info("no usable profiles.yaml at %s (%s); no profiles defined", path, e)
         return {}
     where = Path(path).name
@@ -471,12 +516,12 @@ def load_profiles(path: Path | str) -> dict[str, ProfileSpec]:
 def load_classifier_rules(path: Path | str) -> list[ClassifierRule]:
     """Load classifier.yaml into list of ClassifierRule.
 
-    Missing or unreadable file → [] — see load_profiles: the config files are
-    optional by documented contract, and one that cannot be read must not stop
-    the broker."""
+    Missing or unreadable (including not-UTF-8) file → [] — see load_profiles:
+    the config files are optional by documented contract, and one that cannot
+    be read must not stop the broker."""
     try:
-        text = Path(path).read_text()
-    except OSError as e:
+        text = _read_config(path)
+    except _UNREADABLE as e:
         log.info("no usable classifier.yaml at %s (%s); no classifier rules", path, e)
         return []
     where = Path(path).name

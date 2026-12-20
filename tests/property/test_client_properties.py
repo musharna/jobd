@@ -2,9 +2,10 @@
 
 - Every request the client sends for caller data reaches the route that data
   names: a worker host is exactly one path segment that decodes back to it.
-- Every broker answer maps to exactly one outcome: a 2xx is returned, a 4xx is a
-  BrokerRefusal and a 5xx a BrokerServerError, each carrying the status, and a
-  refusal's `detail` is never None.
+- Every broker answer maps to exactly one outcome: a 2xx is returned, a 3xx is a
+  BrokerUnreachable of kind `redirect`, a 4xx is a BrokerRefusal and a 5xx a
+  BrokerServerError, each carrying the status, and a refusal's `detail` is never
+  None.
 - Every transport failure is a BrokerUnreachable whose `kind` is a known key and
   whose `hint` is that key's hint; classifying never raises, whatever the cause
   chain (cycles included) or message.
@@ -22,6 +23,7 @@ from __future__ import annotations
 
 import contextlib
 import math
+import os
 import signal
 from types import SimpleNamespace
 from unittest import mock
@@ -140,6 +142,11 @@ def test_every_status_maps_to_exactly_one_outcome(status, body):
             assert e4.value.detail == (parsed["detail"] or "")
         else:
             assert e4.value.detail == httpx.Response(status, content=body).text
+    elif status >= 300:
+        with pytest.raises(BrokerUnreachable) as e3:
+            c.get("/x")
+        assert e3.value.kind == "redirect"
+        assert str(e3.value).startswith(f"HTTP {status} redirect to ")
     else:
         assert c.get("/x").status_code == status
 
@@ -276,6 +283,7 @@ def _handler_rig(raw: str | None):
     env = {} if raw is None else {"JOBD_CHECKPOINT_GRACE_S": raw}
     fake_os = SimpleNamespace(
         environ=env,
+        getpid=os.getpid,
         write=lambda _fd, data, /: len(data),
         _exit=lambda _code, /: (_ for _ in ()).throw(_Exit()),
     )

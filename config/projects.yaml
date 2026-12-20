@@ -24,7 +24,7 @@ projects:
   # `roots:` gives a project a cwd-derived identity for a job whose typed
   # --project is not itself registered (rule 2; see docs/projects-yaml.md).
   # Every root below was picked by replaying tests/data/project_cwd_corpus.csv
-  # (3,608 real submits, 249 distinct project/cwd pairs) through
+  # (3,608 real submits, 246 distinct project/cwd pairs) through
   # `.venv/bin/python -c` grouped by cwd: a directory earned a root only when
   # EVERY project name ever typed from it read as a variant of one project —
   # never a shared scratch path, and never a directory the corpus also shows

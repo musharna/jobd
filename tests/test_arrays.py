@@ -34,6 +34,22 @@ def test_render_template_repeated_key_replaces_all_occurrences():
     assert render_template("{i}-{i}", {"i": "4"}) == "4-4"
 
 
+def test_render_template_overlapping_placeholders_take_the_longest_in_any_key_order():
+    # Keys may contain braces, so `{a}` and `{a}{b}` can start at one position.
+    # The single pass takes the longer token whatever the mapping's order, and
+    # never rescans what it wrote (the `{b}` left after `{a}` stays literal).
+    forward = {"a": "1", "a}{b": "2", "b": "3"}
+    backward = {"b": "3", "a}{b": "2", "a": "1"}
+    assert render_template("{a}{b}", forward) == render_template("{a}{b}", backward) == "2"
+    # Positive control: each key alone still renders where it stands.
+    assert render_template("{a}-{b}", forward) == render_template("{a}-{b}", backward) == "1-3"
+
+
+def test_render_template_empty_mapping_is_noop():
+    assert render_template("{i} {} {x}", {}) == "{i} {} {x}"
+    assert render_template("{i} {} {x}", {"i": "0"}) == "0 {} {x}"
+
+
 def test_render_cmd_applies_per_arg():
     cmd = ["python", "train.py", "--fold", "{i}", "--out", "run-{i}/"]
     assert render_cmd(cmd, index_subs(2)) == [

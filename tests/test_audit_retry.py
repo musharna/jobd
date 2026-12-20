@@ -19,7 +19,6 @@ import json
 from datetime import UTC, datetime, timedelta
 
 import httpx
-import pytest
 from fastapi.testclient import TestClient
 
 import jobd.worker.job_worker as job_worker
@@ -426,13 +425,6 @@ def test_a_resurrected_orphan_that_then_fails_is_retried(client_logs, app):
     assert (r["state"], r["attempt"]) == ("queued", 1)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "a late /complete that lands on a worker_died orphan ends the job FAILED even "
-        "with retries left; the same report after a heartbeat resurrect is retried"
-    ),
-)
 def test_a_late_failure_landing_on_a_worker_died_orphan_still_gets_its_retry(client_logs, app):
     """Same facts as the control above, other arrival order: the worker's
     /complete gets through before any heartbeat does. `_land_late_completion`
@@ -466,13 +458,6 @@ def test_a_late_failure_landing_on_a_worker_died_orphan_still_gets_its_retry(cli
 # ------------------------------------- the same report twice, without headers
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "a /complete re-sent without X-Jobd-Worker after the first one requeued the job "
-        "for a retry turns the waiting retry into FAILED"
-    ),
-)
 def test_a_headerless_duplicate_complete_cannot_end_a_scheduled_retry(client_logs):
     """Workers older than the X-Jobd-Worker header, and any direct API caller,
     report with no owner header; `_reject_stale_worker` then skips its check
@@ -525,13 +510,6 @@ def test_one_missed_heartbeat_report_does_not_end_a_fresh_run(client, app):
     assert (out["state"], out["termination_reason"]) == ("orphaned", "worker_restarted")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "reconcile_misses survives a retry requeue and the next claim, so the retried "
-        "run is orphaned as worker_restarted after a single missed heartbeat report"
-    ),
-)
 def test_a_retried_run_starts_with_no_missed_reports(client, app):
     """Attempt 0 was omitted from one heartbeat (miss 1 of 2), then failed and
     was requeued for a retry. Neither the retry requeue (routes/jobs.py:296,

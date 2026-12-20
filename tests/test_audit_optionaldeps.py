@@ -176,11 +176,6 @@ class _Served(BaseException):
     """Raised in place of serving: the broker got past every start-up step."""
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=NotADirectoryError,
-    reason="jobd: an uncreatable JOBD_LOGS_DIR (default ./logs) is a raw OSError traceback from build_app",
-)
 def test_jobd_names_a_log_dir_it_cannot_create(tmp_path, monkeypatch):
     """`main.run` turns an uncreatable database directory into a one-line
     SystemExit naming JOBD_DB_URL (`ensure_sqlite_parent`), but the job-log
@@ -321,10 +316,6 @@ def test_gpu_holders_that_have_all_exited_are_not_reported(tmp_path, monkeypatch
 # --- 6. NVML that will not start ---------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="worker: an NVML init failure is swallowed with no log line; GPU host reports 0 free VRAM silently",
-)
 def test_an_nvml_that_will_not_start_is_logged_with_its_reason(monkeypatch, caplog):
     """`_nvml_ok` catches every exception from `nvmlInit()` and answers False
     with nothing logged, and no caller logs it either. On a GPU host where

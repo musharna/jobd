@@ -6,17 +6,11 @@ app factory can share these without an import cycle.
 
 from __future__ import annotations
 
-import re
-
 from jobd.models import TERMINAL_FAIL_STATES, TERMINAL_STATES, JobState
 
 DEAD_WORKER_SECONDS = 300  # 5 min
 IDEMPOTENT_RECLAIM_SECONDS = 90
 OFFLINE_AFTER_SECONDS = 120
-# Non-terminal states. A guarded /complete or /started transition wins only
-# from one of these, so it can't clobber a concurrent terminal transition (e.g.
-# a sweeper-set ORPHANED) — the complement of models.TERMINAL_STATES.
-NON_TERMINAL_STATES: tuple[JobState, ...] = tuple(s for s in JobState if s not in TERMINAL_STATES)
 # SIGTERM-drain Phase 2 (docs/runbook.md, "Drain / restart a worker"): heartbeat reconcile.
 # A claimed (ASSIGNED/RUNNING) job must be absent from this many CONSECUTIVE
 # in_flight_job_ids reports, and be at least this old since its claim, before
@@ -117,8 +111,6 @@ _UNMATCHEABLE_WARNING_PREFIX = "no matching worker —"
 # read time is strictly MORE accurate than a number frozen at the last sweep.
 _BLOCKED_WARNING_PREFIX = "blocked: "
 _AUTO_PREEMPT_WARNING_PREFIX = "auto-preempted in favor of job "
-
-_SINCE_RELATIVE_RE = re.compile(r"^(\d+)([hdw])\Z")
 
 # depends_on terminal-state policy (see broker.state._deps_satisfied):
 #   default policy waits for COMPLETED; any-exit unblocks on any terminal.

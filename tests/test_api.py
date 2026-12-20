@@ -2198,13 +2198,15 @@ def test_complete_persists_termination_reason(client):
         json={"cmd": ["true"], "cwd": "/tmp", "project": "project-a"},
     )
     job_id = r.json()["id"]
-    # Need to dispatch first so it's in a transitional state, then complete.
-    # Easier: hand-flip via an existing path — POST /complete directly works
-    # for any job state in this codebase (see complete_job).
-    r2 = client.post(
-        f"/jobs/{job_id}/complete",
-        json={"exit_code": -15, "final_state": "failed", "termination_reason": "idle_timeout"},
-    )
+    report = {"exit_code": -15, "final_state": "failed", "termination_reason": "idle_timeout"}
+    # A queued job has no run to report on: /complete leaves it as it is.
+    early = client.post(f"/jobs/{job_id}/complete", json=report)
+    assert (early.status_code, early.json()["state"]) == (200, "queued")
+    assert early.json()["termination_reason"] is None
+    # Dispatch it, then complete.
+    _heartbeat(client)
+    assert _next_job(client).json()["id"] == job_id
+    r2 = client.post(f"/jobs/{job_id}/complete", json=report)
     assert r2.status_code == 200
     body = r2.json()
     assert body["termination_reason"] == "idle_timeout"
