@@ -507,12 +507,6 @@ def _shipped_expectation(name: str) -> list[str]:
     return sorted(data[name.removesuffix(".yaml")])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="config loaders read YAML with the locale's encoding (Path.read_text() "
-    "with no encoding, config.py:240,309,366,418,437); under a non-UTF-8 locale the "
-    "shipped config files (em-dash comments) raise UnicodeDecodeError at broker boot",
-)
 @pytest.mark.parametrize(
     ("loader", "name"),
     [

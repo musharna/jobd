@@ -471,11 +471,6 @@ def test_priority_overlay_ignores_an_infinite_priority_like_any_other_non_int(tm
     assert load_project_overrides(path) == {"ok": 42}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=NumericBug,
-    reason="projects.yaml top-level priority 7.9 is truncated to 7 by int() with no warning",
-)
 def test_a_fractional_project_priority_is_not_truncated_silently(tmp_path, caplog):
     path = tmp_path / "projects.yaml"
     # Control: the same value under defaults: is refused with a warning, and a

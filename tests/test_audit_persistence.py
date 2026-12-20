@@ -318,12 +318,6 @@ def test_priorities_set_at_runtime_reach_the_next_run_and_only_deltas_are_stored
         pytest.param(b"priorities:\n  caf\xe9: 60\n", id="not-utf8"),
     ],
 )
-@pytest.mark.xfail(
-    strict=True,
-    raises=(yaml.YAMLError, UnicodeDecodeError),
-    reason="an overlay that does not parse (or decode) stops build_app at boot, though "
-    "load_project_overrides documents a broker that always starts from its baseline",
-)
 def test_an_unreadable_overlay_does_not_stop_the_broker_booting(tmp_path, caplog, content):
     overlay = tmp_path / "project-priorities.yaml"
     # Positive control: the same path holding a valid overlay is applied.

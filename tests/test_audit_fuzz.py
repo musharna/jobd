@@ -509,14 +509,7 @@ def test_the_priority_overlay_loads_each_usable_value_clamped_and_skips_the_rest
     "overlay",
     [
         "priorities:\n  a: .inf\n  b: 70\n",
-        pytest.param(
-            "priorities:\n  a: [\n  b: 70\n",
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="load_project_overrides lets a YAML syntax error escape, so a "
-                "damaged optional overlay stops the broker from starting",
-            ),
-        ),
+        "priorities:\n  a: [\n  b: 70\n",
     ],
 )
 def test_a_damaged_priority_overlay_never_stops_the_broker_from_starting(tmp_path, overlay):
