@@ -30,6 +30,12 @@ from jobd.db import Job, Worker
 from jobd.envnum import env_number
 from jobd.models import JobRequires, JobState
 
+# Parent ids per IN (...) list in `_deps_satisfied_bulk`. SQLite refuses a
+# statement with more than 32766 bound parameters ("too many SQL variables";
+# 999 before 3.32), and the dispatch gate binds one per distinct parent of
+# every queued job, so a deep queue failed every /next-job.
+_PARENT_CHUNK = 500
+
 
 def _deps_satisfied(job: Job, session) -> bool:
     """True iff job's depends_on list is empty OR every parent has reached a
@@ -85,11 +91,16 @@ def _deps_satisfied_bulk(jobs: Sequence[Job], session) -> set[int]:
     parent_state: dict[int, str] = {}
     unsettled: set[int] = set()
     if parent_ids:
-        rows = session.execute(
-            select(Job.id, Job.state, Job.termination_reason, Job.finished_at, Job.worker).where(
-                Job.id.in_(parent_ids)
-            )
-        ).all()
+        # One IN (...) per _PARENT_CHUNK ids: the queue's distinct parents are
+        # unbounded, SQLite's bound-variable limit is not.
+        ordered = sorted(parent_ids)
+        rows = []
+        for start in range(0, len(ordered), _PARENT_CHUNK):
+            rows += session.execute(
+                select(
+                    Job.id, Job.state, Job.termination_reason, Job.finished_at, Job.worker
+                ).where(Job.id.in_(ordered[start : start + _PARENT_CHUNK]))
+            ).all()
         parent_state = {r[0]: r[1] for r in rows}
         gone = [r for r in rows if r[1] == JobState.ORPHANED.value and r[2] in _WORKER_GONE_REASONS]
         if gone and any(j.depends_on_any_exit for j in jobs):
