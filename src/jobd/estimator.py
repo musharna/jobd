@@ -12,9 +12,11 @@ V1 design:
 from __future__ import annotations
 
 import json
+from bisect import bisect_left
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from operator import attrgetter
 from pathlib import Path
 
 from sqlalchemy import select
@@ -215,6 +217,125 @@ def make_predict_cache(session: Session) -> _PredictCache:
     return _PredictCache(session=session, cache={})
 
 
+@dataclass
+class _PoolQueue:
+    """One pool's view of a queue snapshot, in scheduling order.
+
+    `jobs` are the queued jobs competing for the pool, `keys` their scheduling
+    keys (for bisect), and `sums[i]` the pool's running remainder plus the p50
+    of the first `i` jobs; `sums` grows only as far as a priced target needs.
+    """
+
+    jobs: list[Job]
+    keys: list[tuple[int, int]]
+    sums: list[float]
+
+
+class QueueStartPricer:
+    """Start ETAs for the queued jobs of one queue snapshot, sharing the work.
+
+    V1 model: eligible-worker set is approximated by host_pin equality (or
+    `any`-pinned jobs share a single pool). For each running job competing
+    for the same pool, sum max(0, p50 - elapsed). For each queued job ahead
+    of the target in the same pool (higher priority, or equal priority and a
+    lower id: the matcher's order), sum p50.
+
+    Pricing every row of a listing one target at a time re-read and re-priced
+    every competitor for each row: O(Q^2) parses and lookups per GET /jobs.
+    Here the queue is sorted once, each pool's prefix sums are extended only
+    as far as the furthest target priced so far, and each competitor's head
+    and prediction are read at most once per snapshot, so pricing all Q rows
+    is O(Q log Q) and pricing one is no more work than the queue ahead of it.
+
+    Ids are assumed unique within the snapshot (they are primary keys).
+    """
+
+    def __init__(
+        self,
+        queued_jobs: Iterable[Job],
+        running_jobs: Iterable[Job],
+        cache: _PredictCache,
+        now: datetime,
+    ) -> None:
+        self._queued = list(queued_jobs)
+        self._running = list(running_jobs)
+        self._cache = cache
+        self._now = now
+        self._order: list[Job] | None = None
+        self._pools: dict[str, _PoolQueue] = {}
+        # Per-snapshot memo by job id: p50 (queued) or remaining p50
+        # (running), None when the job has no prediction.
+        self._queued_p50: dict[int, float | None] = {}
+        self._running_rem: dict[int, float | None] = {}
+
+    def _predicted(self, job: Job) -> WallPrediction | None:
+        head = _stored_head(job.cmd_json)
+        if head is None:
+            return None
+        pred = self._cache.get(job.project, head)
+        if not isinstance(pred, WallPrediction):
+            return None
+        return pred
+
+    def _build_pool(self, pin: str) -> _PoolQueue:
+        if self._order is None:
+            # Higher priority value = scheduled first (matcher uses priority
+            # desc), then lower id. Two stable attrgetter sorts, not a key
+            # function: a lambda is one more counted call per row.
+            order = sorted(self._queued, key=attrgetter("id"))
+            order.sort(key=attrgetter("priority"), reverse=True)
+            self._order = order
+        if pin == "any":
+            jobs = self._order
+        else:
+            jobs = [q for q in self._order if q.host_pin in ("any", pin)]
+        base = 0.0
+        for r in self._running:
+            if pin != "any" and r.host_pin not in ("any", pin):
+                continue
+            if r.id not in self._running_rem:
+                pred = self._predicted(r)
+                self._running_rem[r.id] = (
+                    None if pred is None else remaining_for_running(r, pred, self._now)[0]
+                )
+            rem = self._running_rem[r.id]
+            if rem is not None:
+                base += rem
+        pool = _PoolQueue(jobs=jobs, keys=[(-q.priority, q.id) for q in jobs], sums=[base])
+        self._pools[pin] = pool
+        return pool
+
+    def start_eta(self, target: Job) -> float | None:
+        """Estimate seconds until `target` (a queued job) starts.
+
+        Returns None for a target that is not QUEUED. It does not look up the
+        target's own prediction: the caller (`_populate_eta`) asks for a start
+        ETA only once the target has a wall prediction, since there is no
+        point reporting a start ETA without a wall ETA to add to it.
+
+        A competitor whose stored `cmd_json` is not an argv has no prediction
+        and is passed over like any other unpredictable one. No competition,
+        or no predictable competition, is 0.0: start immediately.
+        """
+        if target.state != JobState.QUEUED.value:
+            return None
+        # Inline, not a helper: the perf ratchet counts a call per row.
+        pool = self._pools.get(target.host_pin)
+        if pool is None:
+            pool = self._build_pool(target.host_pin)
+        # The target's own row has its own key, so bisect_left stops before it.
+        ahead = bisect_left(pool.keys, (-target.priority, target.id))
+        sums = pool.sums
+        while len(sums) <= ahead:
+            q = pool.jobs[len(sums) - 1]
+            if q.id not in self._queued_p50:
+                pred = self._predicted(q)
+                self._queued_p50[q.id] = None if pred is None else pred.p50_s
+            p50 = self._queued_p50[q.id]
+            sums.append(sums[-1] if p50 is None else sums[-1] + p50)
+        return sums[ahead]
+
+
 def queue_start_eta(
     target: Job,
     queued_jobs: Iterable[Job],
@@ -224,65 +345,8 @@ def queue_start_eta(
 ) -> float | None:
     """Estimate seconds until `target` (a queued job) starts.
 
-    V1 model: eligible-worker set is approximated by host_pin equality (or
-    `any`-pinned jobs share a single pool). For each running job competing
-    for the same pool, sum max(0, p50 - elapsed). For each queued job ahead
-    of `target` in the same pool with priority >= target's, sum p50.
-
-    Returns None for a target that is not QUEUED. It does not look up the
-    target's own prediction: the caller (`_populate_eta`) asks for a start ETA
-    only once the target has a wall prediction, since there is no point
-    reporting a start ETA without a wall ETA to add to it.
-
-    A competitor whose stored `cmd_json` is not an argv has no prediction and
-    is passed over like any other unpredictable one.
+    One target against one snapshot; see `QueueStartPricer` for the model.
+    To price many rows of the same snapshot, build one `QueueStartPricer`
+    and call `start_eta` per row instead.
     """
-    if target.state != JobState.QUEUED.value:
-        return None
-
-    target_pool = target.host_pin
-    target_priority = target.priority
-
-    def shares_pool(other: Job) -> bool:
-        if target_pool == "any" or other.host_pin == "any":
-            return True
-        return other.host_pin == target_pool
-
-    total = 0.0
-    counted = False
-    for r in running_jobs:
-        if not shares_pool(r):
-            continue
-        r_head = _stored_head(r.cmd_json)
-        if r_head is None:
-            continue
-        pred = cache.get(r.project, r_head)
-        if not isinstance(pred, WallPrediction):
-            continue
-        rem_p50, _ = remaining_for_running(r, pred, now)
-        total += rem_p50
-        counted = True
-
-    for q in queued_jobs:
-        if q.id == target.id:
-            continue
-        if not shares_pool(q):
-            continue
-        # Higher priority value = scheduled first (matcher uses priority desc).
-        if q.priority < target_priority:
-            continue
-        if q.priority == target_priority and q.id > target.id:
-            continue
-        q_head = _stored_head(q.cmd_json)
-        if q_head is None:
-            continue
-        pred = cache.get(q.project, q_head)
-        if not isinstance(pred, WallPrediction):
-            continue
-        total += pred.p50_s
-        counted = True
-
-    if not counted:
-        # No competition or no predictable competition → start immediately.
-        return 0.0
-    return total
+    return QueueStartPricer(queued_jobs, running_jobs, cache, now).start_eta(target)

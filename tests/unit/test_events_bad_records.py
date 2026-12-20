@@ -249,18 +249,33 @@ def test_a_line_longer_than_a_chunk_is_read_in_linear_time(tmp_path):
     # rebuild ~150x. This reader measured ~2x. Timing is the only measure that
     # sees a join of exact `bytes`, which no bytes subclass can count
     # (tests/test_audit_scale.py counts the `+` and `split` kinds).
+    #
+    # The 1 KiB read also pays 4096 seeks, reads and loop turns the one-chunk
+    # read does not, at whatever a syscall costs on the host: compared with the
+    # one-chunk read alone, this linear reader measured 31x on CI's offline
+    # pass (#396) and 21-30x here under strace. So that per-chunk cost is
+    # measured on its own, with the same bytes in the same 1 KiB chunks but in
+    # ~1 KB lines (nothing to stitch), and only the long line's excess over it
+    # is set against one pass over the data.
     p = tmp_path / "long.jsonl"
     size = 4 * 1024 * 1024
     p.write_bytes(b"x" * size + b"\nshort\n")
+    short_lines = tmp_path / "lines.jsonl"
+    n_short = (size + 7) // 1000
+    short_lines.write_bytes((b"x" * 999 + b"\n") * n_short)
 
     def chunked():
         assert len(list(events._iter_lines_reverse(p, chunk_size=1024))) == 2
 
+    def chunked_short_lines():
+        assert len(list(events._iter_lines_reverse(short_lines, chunk_size=1024))) == n_short
+
     def whole():
         assert len(list(events._iter_lines_reverse(p, chunk_size=size + 16))) == 2
 
-    ratio = _cpu_seconds(chunked) / max(_cpu_seconds(whole), 1e-4)
-    assert ratio < 20, f"chunked read took {ratio:.0f}x the single-chunk read"
+    excess = _cpu_seconds(chunked) - _cpu_seconds(chunked_short_lines)
+    ratio = excess / max(_cpu_seconds(whole), 1e-4)
+    assert ratio < 20, f"stitching the long line cost {ratio:.0f}x one pass over it"
     # And it returns the same lines either way.
     assert list(events._iter_lines_reverse(p, chunk_size=1024)) == list(
         events._iter_lines_reverse(p, chunk_size=size + 16)

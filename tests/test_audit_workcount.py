@@ -334,18 +334,15 @@ def test_list_statements_do_not_grow_with_rows_only_with_distinct_command_bucket
     assert len(five_buckets_50) == 4 + 5  # one history read per bucket, not per row
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="GET /jobs computes queue-start ETAs in O(Q^2): queue_start_eta re-parses "
-    "every earlier queued job's cmd for each queued row",
-)
 def test_list_eta_work_is_linear_in_the_queue(
     broker: Broker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`_populate_eta` calls `queue_start_eta` once per queued row, and that
-    walks every other queued job, `json.loads` + `cmd_head` on each one ahead:
-    Q(Q-1)/2 head computations per request. A 1000-member array (`count` allows
-    1000 in one submit) costs 499,500 of them and ~3.5 s on every `job list`."""
+    """Every queued row's start ETA is priced from one `QueueStartPricer` per
+    request, which parses each queued job's command at most once. Before it,
+    `_populate_eta` called `queue_start_eta` once per queued row and each call
+    walked every queued job ahead, `json.loads` + `cmd_head` on each one:
+    Q(Q-1)/2 head computations per request, so a 1000-member array (`count`
+    allows 1000 in one submit) cost 499,500 of them and ~3.5 s per `job list`."""
     import jobd.estimator as estimator
 
     _set_history(broker, broker.submit_ids(count=3), [10, 20, 30])  # p50 = 20 s
@@ -358,8 +355,58 @@ def test_list_eta_work_is_linear_in_the_queue(
     assert [rows[jid]["eta_start_p50_s"] for jid in queued] == [20.0 * k for k in range(q)]
     assert heads.calls > 0  # the counter sees the work
     # At most one head computation per queued job plus one per history row.
-    # Today: q*(q-1)/2 + 3 = 1773.
+    # Before the shared pricer: q*(q-1)/2 + 3 = 1773.
     assert heads.calls <= q + 3, heads.calls
+
+
+def test_list_eta_prefix_work_is_linear_across_rows_and_pools(
+    broker: Broker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sums of the queue ahead are shared across a listing's rows, not
+    rebuilt per row. Counting parses and lookups cannot see that: each job's
+    prediction is memoised by id, so a pricer that re-walked the queue ahead of
+    every row from scratch (dropping its per-pool cache, or copying `sums`)
+    gives the same ETAs and the same parse counts in O(Q^2) steps. Each step
+    of the walk reads one job's memoised p50, so that read is the count here.
+    Two pools (`any` and `h1`), each walked once over at most every queued job."""
+    import jobd.estimator as estimator
+
+    _set_history(broker, broker.submit_ids(count=3), [10, 20, 30])  # p50 = 20 s
+    q = 60
+    queued = broker.submit_ids(count=q)
+    pinned = queued[1::2]
+    for jid in pinned:
+        broker.sql("UPDATE jobs SET host_pin='h1' WHERE id=:id", id=jid)
+
+    steps = [0]
+
+    class _CountedReads(dict):
+        def __getitem__(self, key: Any) -> Any:
+            steps[0] += 1
+            return super().__getitem__(key)
+
+        def get(self, key: Any, default: Any = None) -> Any:
+            steps[0] += 1
+            return super().get(key, default)
+
+    real_init = estimator.QueueStartPricer.__init__
+
+    def init(self: Any, *args: Any, **kwargs: Any) -> None:
+        real_init(self, *args, **kwargs)
+        self._queued_p50 = _CountedReads()
+
+    monkeypatch.setattr(estimator.QueueStartPricer, "__init__", init)
+    rows = {j["id"]: j for j in broker.jobs()}
+
+    # Positive control: both pools are priced, and right. An `any` job competes
+    # with every pool and an `h1` job with `h1` and `any`, so here job k waits
+    # behind all k jobs ahead of it at p50 20 s, whichever pin it has.
+    assert {rows[jid]["host_pin"] for jid in queued} == {"any", "h1"}
+    assert [rows[jid]["eta_start_p50_s"] for jid in queued] == [20.0 * k for k in range(q)]
+    assert steps[0] > 0  # the counter sees the walk
+    # One walk per pool, each over at most the q queued jobs. Re-walking per
+    # row is about q*(q-1)/2 = 1770 steps.
+    assert steps[0] <= 2 * q, steps[0]
 
 
 def test_a_single_job_read_walks_the_queue_once(
