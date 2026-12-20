@@ -25,13 +25,15 @@
      "jobd/events.py:_iter_file_lines_reverse": 1,
      "jobd/events.py:_open_live_and_note_backup": 1,
      "jobd/events.py:read_events": 1,
-     "jobd/events.py:read_events.<locals>.scan": 1
+     "jobd/events.py:read_events.<locals>.scan": 1,
+     "jobd/strict_json.py:_finite_float": 56,
+     "jobd/strict_json.py:decode_str": 132
     },
     "sql": {}
    },
    "http": 1,
    "matcher_calls": 0,
-   "py_calls": 149,
+   "py_calls": 337,
    "sql": 0,
    "witness": {
     "kinds": "d563e4599d9ca682",
@@ -63,6 +65,7 @@
      "jobd/models.py:_RequestModel._unicode_text": 13,
      "jobd/models.py:_as_utc_iso": 4,
      "jobd/models.py:_refuse_lone_surrogates": 6,
+     "jobd/strict_json.py:_finite_float": 3,
      "jobd/strict_json.py:loads": 1
     },
     "sql": {
@@ -74,7 +77,7 @@
    },
    "http": 2,
    "matcher_calls": 0,
-   "py_calls": 55,
+   "py_calls": 58,
    "sql": 4,
    "witness": {
     "host": "charlie",
@@ -500,13 +503,15 @@
      "jobd/mcp/skills.py:load_skills": 1,
      "jobd/mcp/skills.py:load_skills.<locals>.<genexpr>": 1,
      "jobd/mcp/skills.py:register": 1,
-     "jobd/mcp/tools.py:jobd_events": 1
+     "jobd/mcp/tools.py:jobd_events": 1,
+     "jobd/strict_json.py:_finite_float": 56,
+     "jobd/strict_json.py:decode_str": 132
     },
     "sql": {}
    },
    "http": 1,
    "matcher_calls": 0,
-   "py_calls": 173,
+   "py_calls": 361,
    "sql": 0,
    "witness": {
     "kinds": [
@@ -1105,6 +1110,7 @@
      "jobd/models.py:_RequestModel._unicode_text": 40,
      "jobd/models.py:_as_utc_iso": 16,
      "jobd/models.py:_refuse_lone_surrogates": 20,
+     "jobd/strict_json.py:_finite_float": 12,
      "jobd/strict_json.py:loads": 4
     },
     "sql": {
@@ -1115,7 +1121,7 @@
    },
    "http": 4,
    "matcher_calls": 201,
-   "py_calls": 705,
+   "py_calls": 717,
    "sql": 20,
    "witness": [
     [

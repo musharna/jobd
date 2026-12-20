@@ -676,11 +676,6 @@ def test_main_turns_a_redirecting_broker_into_a_diagnostic(monkeypatch):
     assert ex.value.code in (1, 2)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="fleet add --tags only reaches install-worker.sh, which just prints an "
-    "export hint; worker.env never gets JOBD_WORKER_TAGS, so the tags are lost",
-)
 def test_fleet_add_tags_reach_the_worker_environment():
     """--tags help: 'Extra capability tags'; the worker reads extras only from
     JOBD_WORKER_TAGS, and the systemd unit loads worker.env."""
@@ -700,11 +695,6 @@ def test_fleet_add_tags_reach_the_worker_environment():
     assert "JOBD_WORKER_TAGS=big-vram" in env_lines
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="fleet status reuses _broker_version, whose error says 'pass --version "
-    "X.Y.Z explicitly', but fleet status has no --version option",
-)
 def test_fleet_status_advice_names_an_option_it_has(monkeypatch):
     use(
         monkeypatch,

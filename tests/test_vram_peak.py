@@ -469,7 +469,7 @@ def _finish(client, project: str, payload: dict, *, gpu: bool = True, vram_gb: f
 
 def test_migrate_adds_the_peak_columns_to_an_old_database(tmp_path, app_paths):
     # A fresh database built from the models alone has the history index too,
-    # so the two paths converge on one index (db.py's _JOB_INDEXES convention).
+    # so the two paths converge on one index (db.py migrate builds indexes from the models).
     fresh = create_engine(f"sqlite:///{tmp_path / 'fresh.db'}")
     Base.metadata.create_all(fresh)
     fresh_ix = {i["name"]: i["column_names"] for i in inspect(fresh).get_indexes("jobs")}

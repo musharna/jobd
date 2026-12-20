@@ -27,7 +27,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import job_cli.cli as cli_mod
-import jobd.app as app_module
+import jobd.app as jobd_app
 import jobd.worker.adopt as adopt
 import jobd.worker.job_worker as job_worker
 from jobd import procident
@@ -493,21 +493,21 @@ def test_broker_shutdown_closes_its_sqlite_connections(broker, tmp_path):
 
 
 def test_broker_requests_return_every_session_to_the_pool(broker, monkeypatch):
-    # The lifespan's sweep loop runs its first pass at once, in a worker
-    # thread, with a session of its own. On a slow runner that pass is still
-    # inside its session when the requests below are done, and the count
-    # raced it (CI on #396: 1 == 0, reproduced on main by a 1 s pass). Sweep
-    # passes take a lock, and the count holds it: a pass in flight is waited
-    # for, none starts during the count, and the pass's own session must be
-    # back in the pool by then too.
-    sweeping = threading.Lock()
-    real_sweep = app_module.sweep_once
+    # The lifespan's sweep runs in a worker thread beside these requests and
+    # checks a connection out of the same pool, so a bare read of the counter
+    # races it (CI on a slow runner saw 1 mid-pass). Each pass holds `idle`,
+    # and the counter is read under it: no pass is in flight then, and one
+    # has finished, so the sweep's own session return is counted too.
+    idle = threading.Lock()
+    swept = threading.Event()
+    real_sweep = jobd_app.sweep_once
 
-    def serialized_sweep(*args, **kwargs):
-        with sweeping:
-            return real_sweep(*args, **kwargs)
+    def _sweep(*args, **kwargs):
+        with idle:
+            real_sweep(*args, **kwargs)
+        swept.set()
 
-    monkeypatch.setattr(app_module, "sweep_once", serialized_sweep)
+    monkeypatch.setattr(jobd_app, "sweep_once", _sweep)
     app = broker()
     engine = app.state.engine
     with TestClient(app) as c:
@@ -520,7 +520,8 @@ def test_broker_requests_return_every_session_to_the_pool(broker, monkeypatch):
         assert c.post("/submit", json={"cmd": [], "cwd": "/tmp"}).status_code == 422
         assert c.post(f"/jobs/{job_id}/cancel").json()["state"] == "cancelled"
         assert c.post(f"/jobs/{job_id}/cancel").status_code in (200, 409)
-        with sweeping:
+        assert swept.wait(timeout=60), "the lifespan's first sweep pass never finished"
+        with idle:
             assert engine.pool.checkedout() == 0
 
 
