@@ -168,19 +168,13 @@ def _nested_event(name: str, depth: int) -> str:
 
 
 # From 3.12 the C JSON decoder's recursion is no longer counted against the
-# Python recursion limit, so ingest stores a payload deeper than the ~1000 Python
-# frames the response encoder may use. On 3.11 both count against the same limit
-# and the payload is refused at parse: the defect does not exist there.
+# Python recursion limit, so it reads a payload deeper than the ~1000 Python
+# frames the response encoder may use, and ingest stored it until strict_json
+# refused nesting past MAX_DEPTH. On 3.11 both count against the same limit and
+# the payload is refused at parse (a 400): the defect never existed there.
 _DEEP_PAYLOAD_STORED = sys.version_info >= (3, 12)
 
 
-@pytest.mark.xfail(
-    _DEEP_PAYLOAD_STORED,
-    strict=True,
-    reason="POST /events stores a payload nested deeper than the response encoder's "
-    "recursion limit (204), and every later GET /events is a 500 (RecursionError "
-    "in fastapi.encoders.jsonable_encoder); Python 3.12+",
-)
 def test_deeply_nested_event_payload_cannot_break_the_event_feed(api):
     # Depth 1500: on 3.12, 3.13 and 3.14 the C decoder parses it and the C encoder
     # writes it at every stack size checked (1 MB to 64 MB and unlimited), and it
@@ -227,11 +221,6 @@ def test_strict_json_refuses_the_nan_and_infinity_tokens():
             strict_json.loads(f'{{"a": {token}}}')
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="strict_json.loads reads the literal 1e400 as inf, so the non-finite "
-    "float it exists to refuse gets in through an overflowing number",
-)
 def test_strict_json_refuses_a_literal_that_overflows_to_infinity():
     assert strict_json.loads("1e300") == 1e300
 
@@ -239,11 +228,6 @@ def test_strict_json_refuses_a_literal_that_overflows_to_infinity():
         strict_json.loads('{"a": 1e400}')
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="POST /submit with priority_delta 1e400 is a 500: the 422 echoes inf "
-    "and the response writer refuses it",
-)
 def test_overflowing_number_in_submit_is_a_422(api):
     big = _submit_with(api, priority_delta="1e300")
     assert big.status_code == 422
@@ -254,11 +238,6 @@ def test_overflowing_number_in_submit_is_a_422(api):
     assert r.status_code == 422, (r.status_code, r.text)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="POST /events with 1e400 in the payload answers 204, but the stored line "
-    "holds Infinity and GET /events skips it: an accepted event is lost",
-)
 def test_overflowing_number_in_event_payload_is_not_silently_lost(api):
     assert (
         _post_raw(
