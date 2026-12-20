@@ -244,14 +244,6 @@ def test_sweep_members_render_identically_in_every_process(probe_by_seed):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "arrays.render_template replaces keys one after another and rescans the "
-        "text it has already substituted, so two equal subs mappings in different "
-        "insertion order render different commands"
-    ),
-)
 def test_equal_substitutions_render_the_same_text_in_any_key_order():
     # Positive control: disjoint values render the same in either order.
     plain_a = {"lr": "0.1", "seed": "7"}
@@ -295,14 +287,6 @@ def _member_cmds(client: TestClient, body: dict) -> list[list[str]]:
     return [client.get(f"/jobs/{jid}").json()["cmd"] for jid in r.json()["job_ids"]]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "a sweep value holding another axis's `{key}` is substituted again, so the "
-        "same members get different commands when the sweep's axes are listed in "
-        "another order (arrays.render_template via submit's render_cmd)"
-    ),
-)
 def test_a_sweep_renders_the_same_members_whatever_order_its_axes_are_listed_in(make_broker):
     client = TestClient(make_broker("sweep"))
     base = {"cwd": "/tmp", "project": "project-a", "cmd": ["echo", "{x}", "{y}"]}
@@ -386,14 +370,6 @@ def _predict_with_glob_order(monkeypatch, cwd: Path, *, reverse: bool):
         return ctest_eta.predict_ctest(["ctest", "-R", "^unit_"], str(cwd))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "ctest_eta._find_cost_file breaks an mtime tie between build*/ cost files "
-        "by directory listing order, so the same build tree predicts different "
-        "ETAs on different filesystems"
-    ),
-)
 def test_ctest_eta_does_not_depend_on_directory_listing_order(tmp_path, monkeypatch):
     monkeypatch.setenv("JOBD_CTEST_PARSE", "1")
     t = 1_765_000_000 * 10**9
@@ -516,14 +492,6 @@ def _unmatcheable_warning(app) -> str | None:
         return s.execute(select(Job.warning).where(Job.id == jid)).scalar_one()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "sweep_once's unmatcheable warning lists online hosts in workers-table row "
-        "order (an unordered SELECT), so the same fleet stamps a different "
-        "warning, and that string is the sweeper's dedup key"
-    ),
-)
 def test_unmatcheable_warning_text_does_not_depend_on_registration_order(make_broker):
     # Positive control: one host, the exact text.
     single, _ = _fleet(make_broker, "single", ["alpha"])
@@ -547,14 +515,6 @@ def _dry_run_warnings(client: TestClient, **body) -> list[str]:
     return r.json()["validation"]["warnings"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "submit's vram_fit_warning (and gpu_contention_warning) list eligible "
-        "workers in workers-table row order, so the same submit to the same fleet "
-        "stores a different warning on the job"
-    ),
-)
 def test_submit_warnings_do_not_depend_on_registration_order(make_broker):
     _, ab = _fleet(make_broker, "ab", ["alpha", "bravo"], gpu=True)
     _, ba = _fleet(make_broker, "ba", ["bravo", "alpha"], gpu=True)

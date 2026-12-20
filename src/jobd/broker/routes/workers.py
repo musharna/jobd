@@ -31,7 +31,7 @@ from jobd.broker.state import (
     _reconcile_worker_in_flight,
 )
 from jobd.db import Job, Worker
-from jobd.matcher import WorkerSnapshot
+from jobd.matcher import WorkerSnapshot, cwd_under_mount_roots
 from jobd.models import (
     JobInfo,
     JobState,
@@ -295,7 +295,11 @@ def build_router(deps: BrokerDeps) -> APIRouter:
                 for w in workers
             ]
 
-    @router.delete("/workers/{host}")
+    # {host:path}, not {host}: /heartbeat registers any string, and the server
+    # decodes the client's %2F to '/' before routing, so a one-segment
+    # parameter never matched a host containing '/' (404), nor an empty host
+    # (`DELETE /workers/`, 405). That worker could never be deleted.
+    @router.delete("/workers/{host:path}")
     def delete_worker(host: str):
         with SessionLocal() as session:
             # The online check and the delete are ONE statement. This read the
@@ -307,6 +311,13 @@ def build_router(deps: BrokerDeps) -> APIRouter:
             ).rowcount
             if deleted:
                 session.commit()
+                # The /next-job dispatch_skip dedup evicts a host's keys only on
+                # that host's own idle poll; a deleted host never polls again,
+                # so its keys would stay for good. list(): /next-job attempts
+                # write this dict from other threads.
+                skip_state: dict[tuple[int, str], str] = state["dispatch_skip_state"]
+                for key in [k for k in list(skip_state) if k[1] == host]:
+                    skip_state.pop(key, None)
                 return {"ok": True, "deleted": host}
             # Nothing deleted: say why. No row is a 404; a row left is online.
             if session.execute(select(Worker.id).where(Worker.host == host)).first() is None:
@@ -388,7 +399,7 @@ def build_router(deps: BrokerDeps) -> APIRouter:
                 # workers that don't advertise roots get the old behavior (all
                 # jobs eligible).
                 if mount_roots:
-                    queued = [j for j in queued if any(j.cwd.startswith(r) for r in mount_roots)]
+                    queued = [j for j in queued if cwd_under_mount_roots(j.cwd, mount_roots)]
                 # Drop jobs this host already refused for a missing cwd (B): the
                 # per-job exclusion set guarantees a refused job re-routes to a
                 # host that has the path and never hot-loops back here.
@@ -471,6 +482,10 @@ def build_router(deps: BrokerDeps) -> APIRouter:
                         dispatch_seq=func.coalesce(Job.__table__.c.dispatch_seq, 0) + 1,
                         # ...and has not been acknowledged by its worker yet.
                         worker_acked=False,
+                        # ...nor missed by any heartbeat: the reconcile's miss
+                        # count is this claim's, and a retry or reclaim requeue
+                        # left the last run's count on the row.
+                        reconcile_misses=0,
                     )
                 )
                 session.commit()

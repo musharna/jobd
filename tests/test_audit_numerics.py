@@ -173,11 +173,6 @@ def test_ctest_cost_sum_is_exact_over_matching_rows_with_runs(monkeypatch, tmp_p
     assert predict_ctest(["ctest", "-R", "alpha_zero"], str(cwd)) is None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=NumericBug,
-    reason="ctest_eta._parse_cost_file reads nan/inf costs with float(), so the ETA sum is not finite",
-)
 @pytest.mark.parametrize("token", ["nan", "inf", "1e999"])
 def test_ctest_cost_file_with_a_non_finite_cost_gives_a_finite_eta_or_none(
     monkeypatch, tmp_path, token
@@ -192,11 +187,6 @@ def test_ctest_cost_file_with_a_non_finite_cost_gives_a_finite_eta_or_none(
         raise NumericBug(f"cost {token!r} gave sum_cost_s={pred.sum_cost_s!r}")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=NumericBug,
-    reason="a nan cost in CTestCostData.txt: /submit stores the job, then answers 500 serializing the ETA",
-)
 def test_a_nan_ctest_cost_does_not_turn_a_stored_submit_into_a_500(app, monkeypatch, tmp_path):
     monkeypatch.setenv("JOBD_CTEST_PARSE", "1")
     client = TestClient(app, raise_server_exceptions=False)
@@ -265,11 +255,6 @@ def test_matcher_floor_admits_a_request_equal_to_free_minus_margin_in_binary_exa
     assert explain_skip([_queued(ram=3.51)], w) == [(1, "ram")]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=NumericBug,
-    reason="matcher compares request > free - 1.0 in binary floats; 4.35 - 1.0 < 3.35 refuses the boundary",
-)
 @pytest.mark.parametrize("resource", ["vram", "ram"])
 def test_matcher_floor_admits_the_same_boundary_for_two_decimal_readings(resource):
     # Control: the exact-binary boundary fits.
@@ -486,11 +471,6 @@ def test_priority_overlay_ignores_an_infinite_priority_like_any_other_non_int(tm
     assert load_project_overrides(path) == {"ok": 42}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=NumericBug,
-    reason="projects.yaml top-level priority 7.9 is truncated to 7 by int() with no warning",
-)
 def test_a_fractional_project_priority_is_not_truncated_silently(tmp_path, caplog):
     path = tmp_path / "projects.yaml"
     # Control: the same value under defaults: is refused with a warning, and a

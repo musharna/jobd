@@ -275,11 +275,6 @@ def test_cuda_tier_tag_too_large_for_a_float_is_not_a_500(api):
     assert r.status_code in (200, 422), (r.status_code, r.text)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="arrays.render_template substitutes keys one after another, so a sweep "
-    "value holding {i} or another axis's {key} is expanded again",
-)
 def test_sweep_value_holding_a_placeholder_is_substituted_literally(api):
     plain = api.post(
         "/submit",
@@ -302,11 +297,6 @@ def test_sweep_value_holding_a_placeholder_is_substituted_literally(api):
     assert api.get(f"/jobs/{r.json()['job_ids'][0]}").json()["cmd"] == ["run", "--tpl=out_{i}"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="arrays.render_template: the result depends on key order when one value "
-    "holds another key's placeholder, though its docstring says order is irrelevant",
-)
 def test_render_template_is_independent_of_key_order():
     assert arrays.render_template("{a}-{b}-{c}", {"a": "1", "b": "2"}) == "1-2-{c}"
 
@@ -316,11 +306,6 @@ def test_render_template_is_independent_of_key_order():
     assert forward == backward == "{b}", (forward, backward)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="matcher._covers compares mount roots as string prefixes: root /data "
-    "makes /data2/x look routable, so the unroutable-cwd 400 is skipped",
-)
 def test_mount_root_is_a_path_prefix_not_a_string_prefix(api):
     assert api.post("/heartbeat", json={**HEARTBEAT, "mount_roots": ["/data"]}).status_code == 200
     assert api.post("/submit", json={**GOOD, "cwd": "/data/x"}).status_code == 200
@@ -546,11 +531,6 @@ def test_cli_sweep_parser_refuses_malformed_axes(monkeypatch):
         assert f"invalid --sweep {spec!r}; expected KEY=v1,v2,v3" in stderr
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="`job submit` with an argument or cwd that is not UTF-8 (a lone "
-    "surrogate after os.fsdecode) dies with a raw UnicodeEncodeError traceback",
-)
 def test_cli_submit_with_a_non_utf8_argument_fails_cleanly(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     reply = {"id": 1, "state": "queued", "project": "p", "cmd": ["cat"], "warning": None}

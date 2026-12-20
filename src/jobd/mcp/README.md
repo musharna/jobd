@@ -19,7 +19,7 @@ In `~/.claude.json` `mcpServers`:
 }
 ```
 
-## Tools (8)
+## Tools (9)
 
 | Tool                 | Purpose                                                                               |
 | -------------------- | ------------------------------------------------------------------------------------- |
@@ -29,6 +29,7 @@ In `~/.claude.json` `mcpServers`:
 | `jobd_cancel`        | Queued → cancelled; running → SIGTERM via worker signal poll (~2 s).                  |
 | `jobd_preempt`       | Preempt a running/assigned job: SIGTERM with checkpoint grace, terminal `preempted`.  |
 | `jobd_list`          | Queue + recent jobs with counts.                                                      |
+| `jobd_events`        | Event stream: why a job was skipped, cancelled or killed; filter by time, type, job.  |
 | `jobd_workers`       | Fleet snapshot + health rollup (incl. each worker's jobd `version`).                  |
 | `jobd_worker_delete` | Purge a stale worker registration by host.                                            |
 

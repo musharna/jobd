@@ -47,7 +47,7 @@ from jobd.broker.state import (
     _same_claim,
 )
 from jobd.db import Job, Worker
-from jobd.matcher import eligible_workers
+from jobd.matcher import cwd_under_mount_roots, eligible_workers
 from jobd.models import AdmissionRefusal, JobRequires, JobState
 
 log = logging.getLogger("jobd")
@@ -177,14 +177,14 @@ def refuse_admission(
             snapshots = _build_snapshots(list(online))
             # The same per-host filters /next-job applies before it offers this
             # job to a worker: the exclusion set, and the worker's mount_roots
-            # (one that advertises roots, none of which prefixes the cwd, is
+            # (one that advertises roots, none of which covers the cwd, is
             # never offered it; one that advertises none is). Counting a worker
             # /next-job would skip requeued the job to nobody: QUEUED for good.
             elig = [
                 w
                 for w in eligible_workers(req, job.host_pin, snapshots, vram_gb=job.vram_gb)
                 if w.host not in excluded
-                and (not w.mount_roots or any(job.cwd.startswith(r) for r in w.mount_roots))
+                and (not w.mount_roots or cwd_under_mount_roots(job.cwd, w.mount_roots))
             ]
 
             # cwd_refused is emitted AFTER the commit in each branch below,

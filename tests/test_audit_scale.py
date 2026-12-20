@@ -33,7 +33,6 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event, insert, select
-from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 from typer.testing import CliRunner
 
@@ -105,14 +104,6 @@ class _StatementCounter:
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "arrays.render_template re-scans substituted text, so a sweep value naming "
-        "another key is expanded again: k chained axes of a few bytes grow one arg to 2^k copies"
-    ),
-)
 def test_sweep_values_are_substituted_once_so_a_chain_of_axes_cannot_amplify(client):
     # Positive control: ordinary named axes and {i} render exactly, through the
     # real /submit and back out of the stored row.
@@ -350,14 +341,6 @@ def test_reverse_line_reader_copies_each_byte_a_bounded_number_of_times(tmp_path
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=OperationalError,
-    reason=(
-        "state._deps_satisfied_bulk binds every distinct parent of every queued job into one "
-        "IN (...); past SQLite's variable limit /next-job raises 'too many SQL variables' for all"
-    ),
-)
 def test_next_job_dispatches_while_the_queue_names_more_parents_than_sqlite_binds(client):
     engine = client.app.state.engine
     limit = _sqlite_bind_limit(engine)

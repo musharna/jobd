@@ -118,6 +118,31 @@ def _refuse_a_database_per_connection(engine, db_url: str) -> None:
         )
 
 
+def _ensure_logs_dir(logs_path: Path | str | None) -> Path:
+    """The job-log directory, created, or a one-line exit naming where it came from.
+
+    `logs_path` when given, else $JOBD_LOGS_DIR, else ./logs relative to the
+    working directory, which under a unit with no WorkingDirectory is `/`. A
+    directory that cannot be made is reported with its absolute path and the
+    setting to change, as main.ensure_sqlite_parent reports the database's.
+    """
+    logs_dir = Path(logs_path) if logs_path else Path(os.environ.get("JOBD_LOGS_DIR", "./logs"))
+    try:
+        logs_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        fix = (
+            "Pass build_app a writable logs_path."
+            if logs_path
+            else "Set JOBD_LOGS_DIR to a writable directory, e.g.\n"
+            "    JOBD_LOGS_DIR=$HOME/.local/share/jobd/logs jobd"
+        )
+        raise SystemExit(
+            f"jobd: cannot create the job-log directory {logs_dir.absolute()} "
+            f"({exc.strerror or exc}).\n  {fix}"
+        ) from exc
+    return logs_dir
+
+
 def build_app(
     db_url: str,
     projects_path: Path | str,
@@ -165,8 +190,14 @@ def build_app(
             # must stop the sweep as a clean shutdown does. Waited for, so the
             # loop is not left running past the lifespan (asyncio.wait does not
             # raise the task's CancelledError; it does raise our own).
-            task.cancel()
-            await asyncio.wait([task])
+            try:
+                task.cancel()
+                await asyncio.wait([task])
+            finally:
+                # Close the pooled connections (db, -wal, -shm fds) this serve
+                # opened. The engine stays usable: a later serve of this app
+                # opens new ones on demand.
+                engine.dispose()
 
     app = FastAPI(
         title="jobd",
@@ -216,6 +247,9 @@ def build_app(
         pool_size=env_number("JOBD_DB_POOL_SIZE", 20, int),
         max_overflow=env_number("JOBD_DB_MAX_OVERFLOW", 60, int),
     )
+    # Before init_db opens the database, so a log dir that cannot be made
+    # leaves no pooled connection behind.
+    logs_dir = _ensure_logs_dir(logs_path)
 
     # SQLite tuning: WAL lets the broker's readers (CLI/MCP polls, ETA queries)
     # proceed concurrently with worker writes instead of blocking on a single
@@ -241,9 +275,6 @@ def build_app(
     if engine.dialect.name == "sqlite":
         _refuse_a_database_per_connection(engine, db_url)
     SessionLocal = sessionmaker(engine, expire_on_commit=False)
-
-    logs_dir = Path(logs_path) if logs_path else Path(os.environ.get("JOBD_LOGS_DIR", "./logs"))
-    logs_dir.mkdir(parents=True, exist_ok=True)
 
     # Config ownership split (audit 2026-07-12): projects.yaml is the git-owned,
     # read-only baseline; runtime priority changes land in a writable overlay

@@ -222,3 +222,18 @@ def test_an_empty_cwd_or_a_program_that_is_not_ctest_is_not_parsed(ctest_on, tmp
     assert predict_ctest(["ctest", "-R", "A"], str(tmp_path)) == CtestPrediction(
         sum_cost_s=1.5, n_tests=1
     )
+
+
+def test_a_non_finite_cost_skips_its_row_and_an_overflowing_sum_gives_no_eta(ctest_on, tmp_path):
+    """A cost of `nan`/`inf`/`1e999` is a malformed row, skipped alone (the rows
+    after it are still read), and finite costs whose sum is not finite give no
+    ETA rather than an `inf` that /submit cannot serialize."""
+    root = tmp_path / "bad_row"
+    _cost_file(root, "build", "T.a 1 1.5\nT.nan 1 nan\nT.inf 2 -inf\nT.b 1 2.0\n")
+    assert predict_ctest(["ctest", "-R", "T"], str(root)) == CtestPrediction(3.5, 2)
+
+    huge = tmp_path / "huge"
+    _cost_file(huge, "build", "T.a 1 1e308\nT.b 1 1e308\nU.c 1 1e308\n")
+    # Positive control: one of the same costs alone is a finite ETA.
+    assert predict_ctest(["ctest", "-R", "U"], str(huge)) == CtestPrediction(1e308, 1)
+    assert predict_ctest(["ctest", "-R", "T"], str(huge)) is None

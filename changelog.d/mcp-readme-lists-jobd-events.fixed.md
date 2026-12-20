@@ -1,0 +1,1 @@
+- **The MCP README lists all nine tools.** Its tool table said "Tools (8)" and left out `jobd_events`, the broker event stream that explains why a job is skipped, cancelled or killed, although the server has registered it alongside the other eight. The table now has its row and the heading says 9.

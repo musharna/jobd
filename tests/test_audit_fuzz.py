@@ -444,11 +444,6 @@ def _ctest_job(client: TestClient, cwd: Path) -> httpx.Response:
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="ctest_eta._parse_cost_file reads 'inf'/'nan' costs as floats, so POST /submit "
-    "queues the job and then answers 500 rendering a non-finite ETA",
-)
 @pytest.mark.parametrize("cost", ["inf", "nan", "1e999"])
 def test_a_non_finite_ctest_cost_never_breaks_the_submit_answer(tmp_path, monkeypatch, cost):
     monkeypatch.setenv("JOBD_CTEST_PARSE", "1")
@@ -467,11 +462,6 @@ def test_a_non_finite_ctest_cost_never_breaks_the_submit_answer(tmp_path, monkey
     assert second.json()["eta_p50_s"] in (None, 2.5)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="ctest_eta._parse_cost_file catches only OSError, so a CTestCostData.txt that "
-    "is not UTF-8 raises UnicodeDecodeError and GET /jobs/{id} answers 500",
-)
 def test_a_cost_file_that_is_not_utf8_never_breaks_reading_the_job(tmp_path, monkeypatch):
     monkeypatch.setenv("JOBD_CTEST_PARSE", "1")
     client, _ = _broker(tmp_path / "b")
@@ -521,14 +511,7 @@ def test_the_priority_overlay_loads_each_usable_value_clamped_and_skips_the_rest
     "overlay",
     [
         "priorities:\n  a: .inf\n  b: 70\n",
-        pytest.param(
-            "priorities:\n  a: [\n  b: 70\n",
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="load_project_overrides lets a YAML syntax error escape, so a "
-                "damaged optional overlay stops the broker from starting",
-            ),
-        ),
+        "priorities:\n  a: [\n  b: 70\n",
     ],
 )
 def test_a_damaged_priority_overlay_never_stops_the_broker_from_starting(tmp_path, overlay):
