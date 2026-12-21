@@ -4,7 +4,8 @@ Every event the broker or a worker records in `events.jsonl`, by name. The
 list is pinned to `KNOWN_EVENTS` in `src/jobd/models.py` by
 `tests/test_events_catalog_doc.py`; an event listed in one place but not the
 other fails CI. Read them with `job audit`, `GET /events`, or the MCP
-`jobd_events` tool (whose `event` enum is derived from the same constant).
+`jobd_events` tool (whose `event` filter lists the same names as known types,
+but is a free string: any name is accepted).
 
 A name that is NOT in this catalog still reaches `events.jsonl` (hooks may
 emit their own), but its Prometheus counter collapses into the `other`

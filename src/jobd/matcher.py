@@ -467,8 +467,12 @@ def mnt_c_pin_error(cwd: str, host_pin: str, all_known_workers: list[WorkerSnaps
     known worker is left to the routing checks, like cwd_routability does.
     Root cause of the 2026-04-22 storm: an unpinned /mnt/c job landed on a
     host without that directory and every process exited 127.
+
+    Whether `cwd` is on that mount is read by path component, as every other
+    cwd check here reads it: as text, /home/../mnt/c/proj was queued unpinned.
+    The mount point spelled exactly "/mnt/c" is not refused.
     """
-    if not cwd.startswith("/mnt/c/"):
+    if cwd == "/mnt/c" or not _path_is_within(cwd, "/mnt/c"):
         return None
     matching = [w for w in all_known_workers if host_pin in (w.host, *w.host_aliases)]
     if host_pin != "any" and len(matching) <= 1:

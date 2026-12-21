@@ -565,6 +565,24 @@ def test_mnt_c_pin_error_needs_a_pin_to_exactly_one_known_host():
     assert err("/mnt/c/", "any", fleet) == _mnt_c("/mnt/c/", "any")
 
 
+def test_mnt_c_pin_error_reads_the_directory_not_its_spelling():
+    fleet = [snap("lap"), snap("desk")]
+    err = matcher.mnt_c_pin_error
+    for cwd in (
+        "/home/../mnt/c/proj",
+        "/mnt/./c/proj",
+        "/mnt//c/proj",
+        "//mnt/c/proj",
+        "/home/../mnt/c",
+        "/mnt/c/.",
+    ):
+        assert err(cwd, "any", fleet) == _mnt_c(cwd, "any")
+        assert err(cwd, "lap", fleet) is None
+    # Off the drive again, whatever the text starts with.
+    for cwd in ("/mnt/c/../../opt/x", "/mnt/c/../d/x", "/mnt/c/..", "/home/mnt/c/x"):
+        assert err(cwd, "any", fleet) is None
+
+
 # ---- gpu_contention_warning -----------------------------------------------
 
 

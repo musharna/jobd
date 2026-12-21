@@ -2,14 +2,11 @@
 and secret exposure, driven through the real broker app, the real JobdClient and
 the real worker helpers.
 
-Every known bug here is a strict xfail with `raises=KnownBug`. `KnownBug` is
-raised in exactly one place per test: where the exact buggy outcome named in the
-reason (a status code, a mode, a None verdict) is observed. A positive control
-that breaks raises AssertionError or BrokerRefusal instead, which the marker
-does not accept, so the test FAILS rather than hiding behind the xfail. Any other
-wrong outcome at the bug site fails the plain assertion after the check. A fix
-turns the xfail into an XPASS, which fails the run, so the marker must then be
-removed.
+Every bug this audit found is fixed. `KnownBug` is raised in exactly one place
+per test: where the exact buggy outcome (a status code, a mode, a None verdict)
+is observed, so a bug that comes back fails by name. A positive control that
+breaks raises AssertionError or BrokerRefusal instead, and any other wrong
+outcome at the bug site fails the plain assertion after the check.
 """
 
 from __future__ import annotations
@@ -26,7 +23,7 @@ from jobd.worker import job_worker
 
 
 class KnownBug(Exception):
-    """The exact defect a strict xfail below documents was observed."""
+    """The exact defect a test below was written for was observed."""
 
 
 _HB = {
@@ -68,10 +65,6 @@ def _jobd_client_over(test_client) -> JobdClient:
 
 
 # --- worker host names that the delete route cannot address -------------------
-
-
-def _xfail_known(reason: str):
-    return pytest.mark.xfail(strict=True, raises=KnownBug, reason=reason)
 
 
 @pytest.mark.parametrize(
@@ -147,10 +140,6 @@ def _umask_022():
         os.umask(old)
 
 
-@_xfail_known(
-    "_ensure_checkpoint_dir applies mode=0o700 only when it creates the dir: "
-    "mkdir(exist_ok=True) leaves an existing world-writable <root>/<job_id> as it is"
-)
 def test_checkpoint_dir_is_private_even_when_it_already_exists(tmp_path, monkeypatch, _umask_022):
     root = tmp_path / "ckpt"
     monkeypatch.setenv("JOBD_WORKER_CHECKPOINT_ROOT", str(root))
@@ -215,10 +204,6 @@ def _raise_if_queued(r, what: str) -> None:
         raise KnownBug(f"{what}: /submit queued job {r.json()['id']} instead of refusing it")
 
 
-@_xfail_known(
-    "/submit's /mnt/c guard tests cwd.startswith('/mnt/c/') on the raw string, so "
-    "an unpinned job at /home/../mnt/c/proj (= /mnt/c/proj) is queued, not refused"
-)
 def test_submit_refuses_unpinned_mnt_c_cwd_however_it_is_spelled(client):
     # Two WSL hosts, each with its own C: drive and the usual roots.
     for host in ("lap", "desk"):
