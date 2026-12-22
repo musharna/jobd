@@ -107,7 +107,8 @@ re-check read the parent through SQLAlchemy's identity map. With `expire_on_comm
 the intervening commit did not refresh it, so the cascade gate saw the *stale*
 pre-race state and never fired. The test passed throughout.
 
-`session.refresh(parent)` is the entire fix (`broker/submit.py`). **Do not remove it.**
+`session.get(..., populate_existing=True)` is the entire fix (`broker/submit.py`). **Do not
+remove it.**
 The regression test injects the race by monkeypatching `_serialization_warning` — which is
 why that name must stay in the module `submit_job` reads it from. If the code moves and
 the patch site doesn't, the test passes while testing nothing, which is exactly how this

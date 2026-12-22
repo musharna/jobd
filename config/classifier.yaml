@@ -1,5 +1,6 @@
-# Classifier rules — first-match-wins. When a command is submitted without an
-# explicit --profile, the broker matches it against these rules to suggest one.
+# Classifier rules — first-match-wins. `job classify <cmd>` (POST /classify)
+# matches a command against these rules to suggest a profile. A submit does not
+# consult them: pass --profile to use one.
 # `suggest_profile` must name a profile defined in profiles.yaml.
 #
 # These are examples — write rules that recognise your own heavy commands.

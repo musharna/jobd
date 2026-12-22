@@ -60,7 +60,7 @@ A numeric variable below that is set to something that is not a bare number (`JO
 | `JOBD_WORKER_DRAIN_GRACE_S` | `60` | Per-job grace cap during SIGTERM drain, so one slow checkpoint can't pin shutdown past the systemd stop timeout. |
 | `JOBD_WORKER_MEM_MAX` | `14G` | `MemoryMax` for the per-job systemd scope. |
 | `JOBD_WORKER_SWAP_MAX` | `4G` | `MemorySwapMax` for the per-job systemd scope. |
-| `JOBD_WORKER_CHECKPOINT_ROOT` | `~/.local/share/jobd/checkpoints` | Root under which each job gets its durable checkpoint dir. |
+| `JOBD_WORKER_CHECKPOINT_ROOT` | `$XDG_DATA_HOME/jobd/checkpoints`, or `~/.local/share/jobd/checkpoints` when `XDG_DATA_HOME` is unset | Root under which each job gets its durable checkpoint dir. |
 
 ## CLI (`job`) and MCP server (`jobd-mcp`)
 

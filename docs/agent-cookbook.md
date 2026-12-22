@@ -32,7 +32,7 @@ submit → detach → poll on a widening cadence:
    id; `jobd_status` on it carries an **ETA estimate** (p50/p90 from history) —
    use it to set the first check-in instead of guessing.
 2. `jobd_status` at the ETA's p50, then p90, then on a backoff. The status
-   includes `state`, `worker`, timing, and any `warning` the broker stamped
+   includes `state`, `host`, timing, and any `warning` the broker stamped
    (e.g. why it's still queued).
 3. On `state: "failed"` — `jobd_logs` with a tail is usually enough for the
    agent to diagnose and resubmit with a fix. The watchdogs make failure
@@ -82,7 +82,7 @@ chain a collect/report job that only runs after the sweep finishes — with
 
 A queued job that isn't starting has an answer, not a mystery:
 
-- `jobd_status` surfaces broker warnings (`unmatcheable: ...`,
+- `jobd_status` surfaces broker warnings (`no matching worker — ...`,
   `blocked: ...`) stamped by the sweep.
 - `jobd_workers` shows live capacity — free VRAM/RAM/CPUs, tags, state — so
   the agent can see *which* requirement doesn't fit and either relax it or
@@ -106,7 +106,8 @@ Worth encoding in your agent's instructions (CLAUDE.md or equivalent):
   prefer per-project defaults in `projects.yaml` over per-submit flags.
 - Always set `idle_timeout_s` / `max_wall_s` for unattended work.
 - Prefer `jobd_cancel` over abandoning a job — an abandoned job holds a GPU.
-- Don't `jobd_worker_delete` on a whim: it drains a live host's registration,
-  and it is the one destructive tool in the set.
+- `jobd_cancel`, `jobd_preempt` and `jobd_worker_delete` are the destructive
+  tools in the set. `jobd_worker_delete` removes an offline host's registration;
+  an online one is refused with a 409.
 - Multiple agents sharing one fleet don't need coordination — that is the
   broker's job. Give each agent its own `project` and let priorities arbitrate.

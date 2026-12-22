@@ -20,8 +20,8 @@ job submit --project sdxl --gpu --depends-on <id> --depends-on-any-exit -- pytho
    (`stat` field 22, clock ticks since boot), `cmdline` and `cwd`. It sends
    them to `POST /adopt` with the worker host name (`--host`, default
    `$JOBD_WORKER_HOST` or the hostname — the same rule the worker uses).
-2. **Broker** refuses (409) unless that worker is online and advertises the
-   `jobd-adopt` tag — a worker too old to understand adoption must not be
+2. **Broker** refuses a host with no registered worker (404), and one whose
+   worker is offline or does not advertise the `jobd-adopt` tag (409) — a worker too old to understand adoption must not be
    handed one. Otherwise it inserts a job row **directly in `running`**, with
    `worker = host`, `adopt_pid`, `adopt_start_ticks`, `preemptible = false`,
    no retries, no timeouts, and emits `job_adopted`.
