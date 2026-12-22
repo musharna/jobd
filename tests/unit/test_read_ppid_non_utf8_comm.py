@@ -55,7 +55,7 @@ def _state(pid: int) -> tuple[bytes, int] | None:
     try:
         with open(f"/proc/{pid}/stat", "rb") as fh:
             raw = fh.read()
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
         return None
     rest = raw[raw.rfind(b")") + 1 :].split()
     return rest[0], int(rest[1])
