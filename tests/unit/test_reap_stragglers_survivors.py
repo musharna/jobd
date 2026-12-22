@@ -305,7 +305,7 @@ def _stat(pid: int) -> tuple[str, int] | None:
     try:
         with open(f"/proc/{pid}/stat") as fh:
             raw = fh.read()
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
         return None
     rest = raw[raw.rfind(")") + 1 :].split()
     return rest[0], int(rest[1])
