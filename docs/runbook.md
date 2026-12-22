@@ -196,6 +196,9 @@ widening the mount, and gives three properties:
 - **The overlay stores only *deltas* from the git baseline.** So a config-as-code
   priority change still takes effect for any project nobody nudged, while a
   nudged project keeps its override. `POST /reload` re-reads both layers.
+  A reload that meets an entry it cannot use changes nothing and answers 500
+  with the file and entry in `detail`. At broker start, a classifier rule whose
+  regex does not compile is skipped with a warning instead.
 - **`defaults:` blocks are git-only.** The endpoints only ever touch `priority`,
   so the old "one nudge silently erases every `defaults:` block" hazard is now
   structurally impossible rather than merely tested against.

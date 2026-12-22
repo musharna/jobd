@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
 from typing import Protocol, TypeVar
 
-from jobd.config import _path_is_within
+from jobd.config import _normalize_abs, _path_is_within
 from jobd.models import JobRequires
 
 SAFETY_MARGIN_VRAM_GB = 1.0
@@ -456,6 +457,10 @@ def cwd_routability(
     )
 
 
+# Below WSL's mount of a Windows drive: /mnt/<lower-case letter>/<something>.
+_WINDOWS_DRIVE = re.compile(r"/mnt/([a-z])/")
+
+
 def mnt_c_pin_error(cwd: str, host_pin: str, all_known_workers: list[WorkerSnapshot]) -> str | None:
     """Refusal text when a Windows-mount cwd is not pinned to a single host.
 
@@ -468,19 +473,28 @@ def mnt_c_pin_error(cwd: str, host_pin: str, all_known_workers: list[WorkerSnaps
     Root cause of the 2026-04-22 storm: an unpinned /mnt/c job landed on a
     host without that directory and every process exited 127.
 
-    Whether `cwd` is on that mount is read by path component, as every other
-    cwd check here reads it: as text, /home/../mnt/c/proj was queued unpinned.
+    /mnt/d and the other drive letters are the same trap, but not every WSL
+    host has them, so there only the workers advertising the drive count: with
+    one such worker the path is unambiguous and mount_roots routes it there.
+
+    Whether `cwd` is on a drive is read by path component, as every other cwd
+    check here reads it: as text, /home/../mnt/c/proj was queued unpinned.
     The mount point spelled exactly "/mnt/c" is not refused.
     """
-    if cwd == "/mnt/c" or not _path_is_within(cwd, "/mnt/c"):
+    drive = _WINDOWS_DRIVE.match(_normalize_abs(cwd) + "/")
+    if drive is None or cwd == f"/mnt/{drive[1]}":
         return None
-    matching = [w for w in all_known_workers if host_pin in (w.host, *w.host_aliases)]
-    if host_pin != "any" and len(matching) <= 1:
+    matching = [
+        w for w in all_known_workers if host_pin == "any" or host_pin in (w.host, *w.host_aliases)
+    ]
+    if drive[1] != "c":
+        matching = [w for w in matching if _covers(w, cwd)]
+    if len(matching) <= 1 and not (drive[1] == "c" and host_pin == "any"):
         return None
     return (
-        f"cwd {cwd!r} is under /mnt/c/ (a Windows mount: each WSL host has its own) "
+        f"cwd {cwd!r} is under /mnt/{drive[1]}/ (a Windows mount: each WSL host has its own) "
         f"but host_pin={host_pin!r} can route to more than one host. Pass --host "
-        f"<the machine whose C: drive holds it>, or stage the data under a "
+        f"<the machine whose {drive[1].upper()}: drive holds it>, or stage the data under a "
         f"cross-host path like /tmp or a project-scoped dir."
     )
 

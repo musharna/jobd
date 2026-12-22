@@ -11,6 +11,7 @@ file before it assigns any (see `_commit_priority` and `reload_config`).
 from __future__ import annotations
 
 import dataclasses
+import logging
 
 from fastapi import APIRouter, HTTPException
 
@@ -39,6 +40,8 @@ from jobd.models import (
     ResolvedConfig,
     SetPriorityRequest,
 )
+
+log = logging.getLogger("jobd")
 
 
 def _write_result(name: str, state) -> dict:
@@ -145,11 +148,19 @@ def build_router(deps: BrokerDeps) -> APIRouter:
             # loaded left a reload that failed on profiles.yaml or
             # classifier.yaml half-applied behind its 500: the new projects
             # table live beside the old profiles and rules.
-            projects, base_priorities = load_effective_projects(
-                state["paths"]["projects"], state["paths"]["project_overrides"]
-            )
-            profiles = load_profiles(state["paths"]["profiles"])
-            classifier = load_classifier_rules(state["paths"]["classifier"])
+            try:
+                projects, base_priorities = load_effective_projects(
+                    state["paths"]["projects"], state["paths"]["project_overrides"]
+                )
+                profiles = load_profiles(state["paths"]["profiles"])
+                classifier = load_classifier_rules(state["paths"]["classifier"], strict=True)
+            except ValueError as e:
+                # The loaders name the file and the entry; a bare 500 kept that
+                # in the broker's log, away from whoever just edited the file.
+                log.error("/reload refused: %s", e)
+                raise HTTPException(
+                    status_code=500, detail=f"{e}. Nothing was reloaded; the old config still runs."
+                ) from e
             state["projects"] = projects
             state["base_priorities"] = base_priorities
             state["profiles"] = profiles

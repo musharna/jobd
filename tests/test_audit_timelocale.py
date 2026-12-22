@@ -640,12 +640,6 @@ def test_next_job_does_not_offer_a_sibling_prefix_cwd(client):
     assert second["id"] == jid
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="mnt_c_pin_error only checks the /mnt/c/ prefix (matcher.py:422); an "
-    "unpinned /mnt/d/ cwd (another per-host Windows drive, which workers advertise) "
-    "is queued for whichever WSL host claims it",
-)
 def test_unpinned_cwd_on_any_wsl_drive_mount_is_refused(client):
     for host in ("wsl-a", "wsl-b"):
         hb = _heartbeat(host, ["/home", "/mnt/c", "/mnt/d"])
@@ -660,3 +654,17 @@ def test_unpinned_cwd_on_any_wsl_drive_mount_is_refused(client):
     assert pinned.status_code == 200  # control: pinned to one host is fine
     d = client.post("/submit", json={"cmd": ["ls"], "cwd": "/mnt/d/proj", "project": "project-a"})
     assert d.status_code == 400
+    assert d.json()["detail"].startswith("cwd '/mnt/d/proj' is under /mnt/d/ (a Windows mount")
+
+
+def test_unpinned_cwd_on_a_drive_only_one_host_has_is_queued_for_that_host(client):
+    for host, roots in (("wsl-a", ["/home", "/mnt/c"]), ("wsl-b", ["/home", "/mnt/c", "/mnt/d"])):
+        assert client.post("/heartbeat", json=_heartbeat(host, roots)).status_code == 200
+    d = client.post("/submit", json={"cmd": ["ls"], "cwd": "/mnt/d/proj", "project": "project-a"})
+    assert d.status_code == 200, d.text
+    assert client.post("/next-job", json=_heartbeat("wsl-a", ["/home", "/mnt/c"])).json() in (
+        None,
+        {},
+    )
+    got = client.post("/next-job", json=_heartbeat("wsl-b", ["/home", "/mnt/c", "/mnt/d"])).json()
+    assert got["id"] == d.json()["id"]

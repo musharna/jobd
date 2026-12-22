@@ -893,6 +893,9 @@ def build_router(deps: BrokerDeps) -> APIRouter:
         # and a client that reconnects with `?offset=<id>` gets the rest of the
         # log instead of all of it again. A broker restart (a deploy) used to
         # end every wait with no terminal event while the job ran on.
+        # A bare CR in the log (a progress bar redrawing its line) reaches the
+        # client as LF: SSE ends a line at CR, LF or CRLF alike, so a `data:`
+        # field has no way to carry one. GET /jobs/{id}/output keeps it.
         # Build the log filename from an explicit int() of the path param: it's
         # already int-typed by FastAPI, but the coercion makes it impossible for
         # a traversal sequence to reach the filename and clears CodeQL's

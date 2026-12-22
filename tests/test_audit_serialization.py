@@ -618,18 +618,17 @@ def test_wait_stream_carries_the_log_exactly_for_an_sse_spec_reader(client_logs,
     assert json.loads(events[-1][2]) == {"state": "completed", "exit_code": 0}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="/wait splits log data on a bare CR (sse-starlette), so an SSE reader gets LF: "
-    "a progress bar's carriage returns arrive as newlines",
-)
-def test_wait_stream_carries_carriage_returns(client_logs):
+def test_wait_stream_delivers_a_carriage_return_as_a_line_break(client_logs):
+    """An SSE `data:` field cannot hold a bare CR (the spec ends a line there),
+    so each redraw of a progress bar arrives on its own line and none is lost.
+    /jobs/{id}/output is not SSE and keeps it."""
     client, logs_dir = client_logs
     plain = _finished_job_with_log(client, logs_dir, b"line\n")
     assert _sse_events(client.get(f"/wait/{plain}").content)[0][2] == "line\n"  # control
     job_id = _finished_job_with_log(client, logs_dir, b"50%\r100%\r\n")
     events = _sse_events(client.get(f"/wait/{job_id}").content)
-    assert "".join(d for e, _, d in events if e == "log") == "50%\r100%\r\n"
+    assert "".join(d for e, _, d in events if e == "log") == "50%\n100%\n"
+    assert client.get(f"/jobs/{job_id}/output").json()["tail"] == "50%\r100%\r\n"
 
 
 @pytest.mark.parametrize(

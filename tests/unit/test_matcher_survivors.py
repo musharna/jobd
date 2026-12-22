@@ -583,6 +583,32 @@ def test_mnt_c_pin_error_reads_the_directory_not_its_spelling():
         assert err(cwd, "any", fleet) is None
 
 
+def test_another_drive_letter_is_refused_when_the_pin_reaches_two_hosts_that_have_it():
+    fleet = [
+        snap("lap", aliases=("pool",), roots=("/home", "/mnt/c", "/mnt/d")),
+        snap("desk", aliases=("pool", "duo"), roots=("/home", "/mnt/c", "/mnt/d", "/mnt/e")),
+        snap("msi", aliases=("pool", "duo"), roots=("/home", "/mnt/c")),
+        snap("old", aliases=("pool", "duo")),  # advertises nothing: not known to have it
+    ]
+    err = matcher.mnt_c_pin_error
+
+    def refusal(cwd: str, pin: str) -> str:
+        return _mnt_c(cwd, pin).replace("/mnt/c/ ", "/mnt/d/ ").replace("C: drive", "D: drive")
+
+    for cwd in ("/mnt/d/proj", "/home/../mnt/d/proj", "/mnt/d/"):
+        for pin in ("any", "pool"):
+            assert err(cwd, pin, fleet) == refusal(cwd, pin)
+        for pin in ("lap", "desk", "duo", "nobody"):  # `duo` reaches one host with a D:
+            assert err(cwd, pin, fleet) is None
+    # One host with the drive, or none: mount_roots routes or refuses it.
+    assert err("/mnt/e/proj", "any", fleet) is None
+    assert err("/mnt/f/proj", "any", fleet) is None
+    assert err("/mnt/d/proj", "any", fleet[1:]) is None
+    # Not a drive letter, or the mount point itself.
+    for cwd in ("/mnt/data/x", "/mnt/D/x", "/mnt/d", "/data/mnt/d/x"):
+        assert err(cwd, "any", [snap("a", roots=("/",)), snap("b", roots=("/",))]) is None
+
+
 # ---- gpu_contention_warning -----------------------------------------------
 
 
