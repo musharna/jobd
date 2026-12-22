@@ -312,17 +312,10 @@ _GOOD_RULE = (
         # A rule that is not a mapping: AttributeError today.
         ("  - just-a-string\n", "just-a-string"),
         # A regex that does not compile: loaded, then every POST /classify was a 500.
-        pytest.param(
+        # /reload refuses it (`strict`); a boot drops the rule instead.
+        (
             "  - {id: r3, match: [{command_regex: '('}], suggest_profile: s, confidence: high}\n",
             "(",
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason=(
-                    "classifier.yaml: a rule whose regex does not compile is dropped at "
-                    "load with a warning naming it (so a broker that booted with it still "
-                    "boots), not refused; whether to refuse is an owner decision (#305)"
-                ),
-            ),
         ),
     ],
 )
@@ -330,11 +323,11 @@ def test_classifier_yaml_bad_rule_is_refused_naming_file_and_value(tmp_path, rul
     path = tmp_path / "classifier.yaml"
     # Positive control.
     path.write_text("rules:\n" + _GOOD_RULE)
-    assert [r.id for r in load_classifier_rules(path)] == ["r1"]
+    assert [r.id for r in load_classifier_rules(path, strict=True)] == ["r1"]
 
     path.write_text("rules:\n" + _GOOD_RULE + rule)
     with pytest.raises((ValueError, KeyError, AttributeError)) as refused:
-        load_classifier_rules(path)
+        load_classifier_rules(path, strict=True)
     assert isinstance(refused.value, ValueError), repr(refused.value)
     assert "classifier.yaml" in str(refused.value)
     assert names in str(refused.value)

@@ -256,6 +256,13 @@ def test_a_rule_that_would_break_classify_is_dropped_at_load_naming_why(
     assert [r.id for r in rules] == ["good"]
     assert _warnings(caplog) == [f"classifier.yaml rule 'bad' ignored: {reason}"]
 
+    # As /reload reads it, the same rule is refused by name.
+    with pytest.raises(ValueError) as exc:
+        load_classifier_rules(path, strict=True)
+    assert str(exc.value) == f"classifier.yaml rule 'bad': {reason}"
+    path.write_text(f"rules:\n{_GOOD}")
+    assert [r.id for r in load_classifier_rules(path, strict=True)] == ["good"]
+
 
 @pytest.mark.parametrize(("value", "shown"), [("5", "5"), ("null", "None")])
 def test_a_rule_id_that_is_not_a_string_is_dropped_naming_its_position(

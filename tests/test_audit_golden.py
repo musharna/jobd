@@ -998,8 +998,8 @@ def test_matcher_mount_messages_and_their_mcp_kinds():
     assert mapped == {
         "kind": "cwd_outside_mount_roots",
         "message": mnt_c,
-        "hint": "Pass host=<the machine whose C: drive holds it> (a top-level jobd_submit "
-        "argument), or move cwd off /mnt/c/.",
+        "hint": "Pass host=<the machine whose Windows drive holds it> (a top-level jobd_submit "
+        "argument), or move cwd off that drive.",
     }
     # Control: pinned to one WSL host, nothing to refuse.
     assert mnt_c_pin_error("/mnt/c/Users/me/proj", "wsl1", wsl) is None

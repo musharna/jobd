@@ -513,12 +513,16 @@ def load_profiles(path: Path | str) -> dict[str, ProfileSpec]:
     return out
 
 
-def load_classifier_rules(path: Path | str) -> list[ClassifierRule]:
+def load_classifier_rules(path: Path | str, *, strict: bool = False) -> list[ClassifierRule]:
     """Load classifier.yaml into list of ClassifierRule.
 
     Missing or unreadable (including not-UTF-8) file → [] — see load_profiles:
     the config files are optional by documented contract, and one that cannot
-    be read must not stop the broker."""
+    be read must not stop the broker.
+
+    `strict` refuses a rule that could never run where a boot drops it. It is
+    for `/reload`: the old rules are still answering there, and someone is
+    waiting to hear whether the file is good."""
     try:
         text = _read_config(path)
     except _UNREADABLE as e:
@@ -529,7 +533,7 @@ def load_classifier_rules(path: Path | str) -> list[ClassifierRule]:
     rules = _section(data, "rules", list, where)
     out: list[ClassifierRule] = []
     for position, r in enumerate(rules, start=1):
-        rule = _classifier_rule(r, position, where)
+        rule = _classifier_rule(r, position, where, strict=strict)
         if rule is not None:
             out.append(rule)
     return out
@@ -539,7 +543,9 @@ _CONFIDENCES = ("high", "medium", "low")
 _MATCH_KEYS = ("command_regex", "command_contains")
 
 
-def _classifier_rule(r: object, position: int, where: str) -> ClassifierRule | None:
+def _classifier_rule(
+    r: object, position: int, where: str, *, strict: bool
+) -> ClassifierRule | None:
     """One `rules:` entry as a ClassifierRule, or None when it is dropped.
 
     Two kinds of bad rule, two answers. A rule this loader could never build
@@ -549,7 +555,8 @@ def _classifier_rule(r: object, position: int, where: str) -> ClassifierRule | N
     pattern or id that is not a string, a confidence `ClassifyResult` refuses
     -- loaded fine and then made every `/classify` that reached it a 500. That
     rule is dropped here with a warning naming why, so the broker that booted
-    with it still boots and every other rule still answers.
+    with it still boots and every other rule still answers. Under `strict`
+    it is a ValueError like the first kind.
     """
     if not isinstance(r, dict):
         raise ValueError(
@@ -609,6 +616,8 @@ def _classifier_rule(r: object, position: int, where: str) -> ClassifierRule | N
                 match_contains.append(substr)
 
     if problems:
+        if strict:
+            raise ValueError(f"{where} rule {label}: {'; '.join(problems)}")
         log.warning("%s rule %s ignored: %s", where, label, "; ".join(problems))
         return None
     return ClassifierRule(

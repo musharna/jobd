@@ -31,10 +31,10 @@ RESOURCES = ("job", "worker")
 _RULES: list[tuple[int, re.Pattern, str, str | dict[str, str]]] = [
     (
         400,
-        re.compile(r"\Acwd .* is under /mnt/c/", re.I),
+        re.compile(r"\Acwd .* is under /mnt/[a-z]/", re.I),
         "cwd_outside_mount_roots",
-        "Pass host=<the machine whose C: drive holds it> (a top-level jobd_submit "
-        "argument), or move cwd off /mnt/c/.",
+        "Pass host=<the machine whose Windows drive holds it> (a top-level jobd_submit "
+        "argument), or move cwd off that drive.",
     ),
     (
         400,

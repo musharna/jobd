@@ -136,12 +136,13 @@ def test_the_real_cwd_and_depends_on_refusals_still_map_to_their_kinds(client):
     assert "No worker advertises a mount root" in out["hint"]
 
     # cwd under /mnt/c/ with a pin that can route to more than one host.
-    _heartbeat(client, "w2", mount_roots=["/home", "/tmp", "/mnt/c"])
-    _heartbeat(client, "w3", mount_roots=["/home", "/tmp", "/mnt/c"])
-    resp = client.post("/submit", json={**_SUBMIT, "cwd": "/mnt/c/Users/x"})
-    out = map_broker_refusal(_refusal(resp))
-    assert out["kind"] == "cwd_outside_mount_roots", out
-    assert "move cwd off /mnt/c/" in out["hint"]
+    _heartbeat(client, "w2", mount_roots=["/home", "/tmp", "/mnt/c", "/mnt/d"])
+    _heartbeat(client, "w3", mount_roots=["/home", "/tmp", "/mnt/c", "/mnt/d"])
+    for cwd in ("/mnt/c/Users/x", "/mnt/d/x"):
+        resp = client.post("/submit", json={**_SUBMIT, "cwd": cwd})
+        out = map_broker_refusal(_refusal(resp))
+        assert out["kind"] == "cwd_outside_mount_roots", out
+        assert "move cwd off that drive" in out["hint"]
 
 
 def test_a_cwd_refusal_with_cwd_repeated_in_its_own_path_still_maps(client):

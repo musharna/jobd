@@ -123,6 +123,51 @@ def test_a_reload_whose_classifier_fails_to_load_keeps_the_old_profiles(rig):
     assert rig.client.post("/classify", json={"cmd": "train"}).json()["heavy"] is False
 
 
+def test_a_reload_with_a_regex_that_does_not_compile_is_refused_naming_the_rule(rig, caplog):
+    """A boot drops the rule so a typo cannot keep the broker down. A reload has
+    the old rules still answering, so it refuses and says which rule and why."""
+    good = rig.classifier.read_text()
+    broken = good + (
+        "  - id: r2\n    match:\n      - command_regex: 'train('\n"
+        "    suggest_profile: small\n    confidence: high\n"
+    )
+    rig.projects.write_text(BASELINE.replace("80", "99"))
+    rig.classifier.write_text(broken)
+    why = (
+        "classifier.yaml rule 'r2': command_regex 'train(' does not compile: "
+        "missing ), unterminated subpattern at position 5"
+    )
+
+    refused = rig.client.post("/reload")
+    assert (refused.status_code, refused.json()) == (
+        500,
+        {"detail": f"{why}. Nothing was reloaded; the old config still runs."},
+    )
+    assert f"/reload refused: {why}" in caplog.messages
+    assert rig.table()["project-b"] == 80
+    assert rig.client.post("/classify", json={"cmd": "train"}).json()["rule_id"] == "r1"
+
+    # The same file at boot: the broker starts, without that rule.
+    booted = TestClient(
+        build_app(
+            db_url=f"sqlite:///{rig.dir}/boot.db",
+            projects_path=rig.projects,
+            profiles_path=rig.profiles,
+            classifier_path=rig.classifier,
+            logs_path=rig.dir / "logs",
+            project_overrides_path=rig.overlay,
+        )
+    )
+    assert booted.post("/classify", json={"cmd": "train"}).json()["rule_id"] == "r1"
+    assert f"classifier.yaml rule 'r2' ignored: {why.partition(': ')[2]}" in caplog.messages
+
+    # Positive control: with the regex fixed, everything lands.
+    rig.classifier.write_text(broken.replace("train(", "tune"))
+    assert rig.client.post("/reload").json() == {"reloaded": True}
+    assert rig.table()["project-b"] == 99
+    assert rig.client.post("/classify", json={"cmd": "tune"}).json()["rule_id"] == "r2"
+
+
 # --- a write that cannot be persisted does not happen -----------------------
 
 

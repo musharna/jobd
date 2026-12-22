@@ -1,0 +1,1 @@
+- **An unpinned job on `/mnt/d` or another Windows drive is refused when more than one known worker has that drive.** Only `/mnt/c` was checked, so such a job went to whichever WSL host claimed it first, and each host's `D:` is a different disk. The refusal asks for `--host`, as it does for `/mnt/c`. A drive that one worker has is still routed there without a pin.
