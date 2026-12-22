@@ -28,7 +28,7 @@ uv run ruff check .
 # Tests, excluding tests that hit a real broker
 uv run pytest -m "not live" -q
 
-# Type-check (informational — does not gate the build yet)
+# Type-check (gates the build)
 uv run mypy src/jobd src/job_cli
 ```
 
@@ -48,7 +48,7 @@ Ruff is configured in `pyproject.toml` (`line-length = 100`, `target-version = p
 
 ### Type-checking
 
-`uv run mypy src/jobd src/job_cli` runs in CI but is **non-blocking** (the codebase is mid-typing-adoption). Don't regress it — prefer adding annotations to new/changed code so we can tighten it to a hard gate later.
+`uv run mypy src/jobd src/job_cli` runs in CI and **gates the build**: a type error fails the PR. Annotate new and changed code.
 
 ### Guardrails (shared with the other repos)
 
@@ -108,7 +108,7 @@ With a token-protected broker, set `JOBD_API_TOKEN` to the same value on the bro
 
 ## Commits & pull requests
 
-- **CI must pass.** Ruff and the `not live` test suite gate every PR across the 3.11–3.13 matrix; mypy is reported but non-blocking.
+- **CI must pass.** Ruff and the `not live` test suite gate every PR across the 3.11–3.13 matrix; so does mypy.
 - Keep changes focused and add tests for new behavior (use the `live` marker only for tests that genuinely need a real broker).
 - Add a [`changelog.d/`](changelog.d/README.md) fragment (`<slug>.<category>.md`) for any user-facing change — do not edit `CHANGELOG.md` directly; `scripts/roll-changelog.py` assembles the fragments at release time.
 - Update docs (`README.md`, `docs/`) when you change install/usage/config surface.

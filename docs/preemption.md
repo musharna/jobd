@@ -111,7 +111,7 @@ projects:
 ```
 
 Resolution order: CLI flag > project default > worker default (60s).
-Server caps at 300s (the sweeper interval) so a stuck checkpoint can't
+Server caps at 300s so a stuck checkpoint can't
 pin a slot indefinitely.
 
 ## Observability

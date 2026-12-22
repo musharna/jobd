@@ -30,11 +30,13 @@ from typing import Any
 import pytest
 import typer
 from fastapi.testclient import TestClient
+from sqlalchemy import update
 from sqlalchemy.pool import NullPool
 
 from job_cli.cli import app as cli_app
 from jobd import main as jobd_main
 from jobd.app import build_app
+from jobd.db import Job, Worker
 
 REPO = Path(__file__).resolve().parent.parent
 README = REPO / "README.md"
@@ -729,7 +731,7 @@ def test_checkpoint_root_default_is_the_documented_path_when_xdg_unset(monkeypat
     _scrub_jobd_env(monkeypatch)
     monkeypatch.setenv("HOME", str(tmp_path))
     row = _md_table(CONFIG_DOC, "Worker (`jobd-worker`)")["JOBD_WORKER_CHECKPOINT_ROOT"]
-    assert row[0] == "`~/.local/share/jobd/checkpoints`"
+    assert "`~/.local/share/jobd/checkpoints` when `XDG_DATA_HOME` is unset" in row[0]
     d = w._ensure_checkpoint_dir(41)
     assert d == tmp_path / ".local" / "share" / "jobd" / "checkpoints" / "41"
     # "created 0700 before launch" (Provided TO workloads table)
@@ -738,22 +740,19 @@ def test_checkpoint_root_default_is_the_documented_path_when_xdg_unset(monkeypat
     assert w._ensure_checkpoint_dir(41) == tmp_path / "ck" / "41"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="configuration.md gives JOBD_WORKER_CHECKPOINT_ROOT's default as "
-    "~/.local/share/jobd/checkpoints, but job_worker.py:1417 roots it at "
-    "$XDG_DATA_HOME/jobd/checkpoints when XDG_DATA_HOME is set",
-)
 def test_checkpoint_root_default_with_xdg_data_home_set(monkeypatch, tmp_path):
     import jobd.worker.job_worker as w
 
+    row = _md_table(CONFIG_DOC, "Worker (`jobd-worker`)")["JOBD_WORKER_CHECKPOINT_ROOT"]
+    with_xdg, without = re.findall(r"`([^`]+/checkpoints)`", row[0])
     _scrub_jobd_env(monkeypatch)
     monkeypatch.setenv("HOME", str(tmp_path))
-    # Positive control: unset XDG lands on the documented path.
-    documented = tmp_path / ".local" / "share" / "jobd" / "checkpoints"
-    assert w._ensure_checkpoint_dir(5) == documented / "5"
+    assert w._ensure_checkpoint_dir(5) == tmp_path / without.removeprefix("~/") / "5"
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
-    assert w._ensure_checkpoint_dir(6) == documented / "6"
+    assert (
+        w._ensure_checkpoint_dir(6)
+        == tmp_path / "xdg" / with_xdg.removeprefix("$XDG_DATA_HOME/") / "6"
+    )
 
 
 def test_cli_and_mcp_table_defaults(monkeypatch, tmp_path):
@@ -968,15 +967,13 @@ def test_defaults_priority_applies_when_top_level_priority_is_absent(tmp_path):
     assert bare["effective_max_wall_s"]["value"] == 200
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="config/classifier.yaml:1-2 says a submit without --profile is matched against the "
-    "classifier to suggest a profile; /submit never consults it (only POST /classify does)",
-)
-def test_classifier_is_consulted_on_a_submit_without_profile(tmp_path):
-    head = (REPO / "config" / "classifier.yaml").read_text().splitlines()[:2]
-    assert "When a command is submitted without an" in head[0]
-    assert "the broker matches it against these rules to suggest one" in head[1]
+def test_the_classifier_suggests_through_classify_and_never_on_a_submit(tmp_path):
+    head = " ".join(
+        ln.removeprefix("# ")
+        for ln in (REPO / "config" / "classifier.yaml").read_text().splitlines()[:3]
+    )
+    assert "`job classify <cmd>` (POST /classify) matches a command against these rules" in head
+    assert "A submit does not consult them" in head
     client = TestClient(_projects_app(tmp_path, "projects:\n  demo: {priority: 50}\n"))
     cmd = ["accelerate", "launch", "train.py"]
     # Positive control: the shipped rules do classify this command.
@@ -986,7 +983,7 @@ def test_classifier_is_consulted_on_a_submit_without_profile(tmp_path):
     assert suggested == "gpu-train-large"
     r = client.post("/submit", json={"project": "demo", "cmd": cmd, "cwd": "/tmp", "dry_run": True})
     assert r.status_code == 200, r.text
-    assert suggested in json.dumps(r.json())
+    assert suggested not in json.dumps(r.json())
 
 
 # ---------------------------------------------------------------------------
@@ -1041,36 +1038,33 @@ _HEARTBEAT = {
 }  # fmt: skip
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="agent-cookbook.md:108-109 calls jobd_worker_delete 'the one destructive tool'; "
-    "server.py marks jobd_cancel, jobd_preempt and jobd_worker_delete destructive",
-)
-def test_cookbook_worker_delete_is_the_one_destructive_tool():
+def test_cookbook_names_every_destructive_tool():
     from jobd.mcp.server import _ANNOTATIONS
 
-    assert "it is the one destructive tool in the set" in COOKBOOK.read_text()
+    text = " ".join(COOKBOOK.read_text().split())
+    m = re.search(r"- ([^.]*?) are the destructive tools in the set\.", text)
+    assert m is not None, "cookbook sentence moved; update this test"
     destructive = sorted(n for n, a in _ANNOTATIONS.items() if a.destructive_hint)
-    # Positive control: jobd_worker_delete is destructive and read-only tools are not.
+    # Positive control: the annotations tell the two kinds apart.
     assert "jobd_worker_delete" in destructive
     assert not _ANNOTATIONS["jobd_status"].destructive_hint
-    assert destructive == ["jobd_worker_delete"]
+    assert sorted(re.findall(r"`(\w+)`", m.group(1))) == destructive
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="agent-cookbook.md:108 says jobd_worker_delete 'drains a live host's registration'; "
-    "DELETE /workers/{host} refuses an online worker with 409",
-)
-def test_cookbook_worker_delete_drains_a_live_host(client):
-    assert "it drains a live host's registration" in COOKBOOK.read_text()
-    hb = _HEARTBEAT
-    assert client.post("/heartbeat", json=hb).status_code == 200
-    assert [w["host"] for w in client.get("/workers").json()] == ["box"]
-    # Positive control: an unknown host is a plain 404, so the route is live.
-    assert client.delete("/workers/nope").status_code == 404
+def test_cookbook_worker_delete_refuses_a_live_host(client):
+    text = " ".join(COOKBOOK.read_text().split())
+    assert (
+        "`jobd_worker_delete` removes an offline host's registration; "
+        "an online one is refused with a 409." in text
+    )
+    assert client.post("/heartbeat", json=_HEARTBEAT).status_code == 200
     r = client.delete("/workers/box")
-    assert r.status_code == 200, (r.status_code, r.text)
+    assert r.status_code == 409, (r.status_code, r.text)
+    assert [w["host"] for w in client.get("/workers").json()] == ["box"]
+    # Positive control: the same worker goes once it is offline.
+    with client.app.state.engine.begin() as conn:
+        conn.execute(update(Worker).where(Worker.host == "box").values(state="offline"))
+    assert client.delete("/workers/box").status_code == 200
     assert client.get("/workers").json() == []
 
 
@@ -1087,20 +1081,15 @@ def test_cookbook_jobd_list_can_filter_to_an_array():
     assert [k for k in props if "array" in k] != []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="agent-cookbook.md:84 says jobd_status shows 'unmatcheable: ...' warnings; the "
-    "sweeper stamps 'no matching worker — ...' (constants.py:107)",
-)
 def test_cookbook_unmatcheable_warning_prefix(client):
     from datetime import UTC, datetime, timedelta
 
-    from sqlalchemy import update
+    from jobd.broker.constants import _BLOCKED_WARNING_PREFIX
 
-    from jobd.db import Job
-
-    assert "`unmatcheable: ...`" in COOKBOOK.read_text()
-    assert "`blocked: ...`" in COOKBOOK.read_text()
+    m = re.search(r"broker warnings \(`(.+?)\.\.\.`,\s+`(.+?)\.\.\.`\)", COOKBOOK.read_text())
+    assert m is not None, "cookbook sentence moved; update this test"
+    unmatched, blocked = m.groups()
+    assert blocked == _BLOCKED_WARNING_PREFIX
     hb = _HEARTBEAT
     assert client.post("/heartbeat", json=hb).status_code == 200
     body = {"project": "project-a", "cmd": ["true"], "cwd": "/tmp",
@@ -1118,7 +1107,7 @@ def test_cookbook_unmatcheable_warning_prefix(client):
     warning = client.get(f"/jobs/{jid}").json()["warning"]
     # Positive control: the sweep did stamp a warning for the unmatchable job.
     assert warning and "advertise required capabilities" in warning, warning
-    assert warning.startswith("unmatcheable: "), warning
+    assert warning.startswith(unmatched), warning
 
 
 def test_events_doc_jobd_events_enum_is_derived_from_known_events():
@@ -1176,17 +1165,17 @@ def test_preemption_doc_grace_cap_is_300():
     assert _parse_defaults({"checkpoint_grace_s": 301}).checkpoint_grace_s is None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="preemption.md:109 calls the 300s grace cap 'the sweeper interval'; "
-    "SWEEP_INTERVAL_SECONDS is 30",
-)
-def test_preemption_doc_sweeper_interval_is_300s():
-    from jobd.broker.constants import SWEEP_INTERVAL_SECONDS
-
-    assert "Server caps at 300s (the sweeper interval)" in PREEMPTION_DOC.read_text()
-    assert isinstance(SWEEP_INTERVAL_SECONDS, int)  # positive control: the constant is real
-    assert SWEEP_INTERVAL_SECONDS == 300
+def test_preemption_doc_grace_cap_is_the_one_a_submit_enforces(client):
+    doc = PREEMPTION_DOC.read_text()
+    m = re.search(r"Server caps at (\d+)s", doc)
+    assert m is not None, "preemption.md sentence moved; update this test"
+    # The sweep runs every SWEEP_INTERVAL_SECONDS (30); the doc once called the cap that.
+    assert "sweeper interval" not in doc
+    cap = int(m.group(1))
+    body = {"project": "project-a", "cmd": ["true"], "cwd": "/tmp", "preemptible": True}
+    assert client.post("/submit", json={**body, "checkpoint_grace_s": cap}).status_code == 200
+    over = client.post("/submit", json={**body, "checkpoint_grace_s": cap + 1})
+    assert over.status_code == 422 and "checkpoint_grace_s" in over.text
 
 
 _TIME_REMAINING_PROBE = """
@@ -1336,60 +1325,49 @@ def test_cli_doc_array_status_nonzero_once_a_member_failed(client, cli):
     assert r.exit_code != 0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="docs/adoption.md:23 says the broker refuses adoption with 409 unless the worker is "
-    "online and tagged; broker/adopt.py:55 answers 404 for an unregistered host",
-)
 def test_adoption_doc_refusal_status(client):
-    assert (
-        "**Broker** refuses (409) unless that worker is online and advertises the\n   `jobd-adopt` tag"
-        in ((REPO / "docs" / "adoption.md").read_text())
-    )
+    text = " ".join((REPO / "docs" / "adoption.md").read_text().split())
+    assert "refuses a host with no registered worker (404)" in text
+    assert "worker is offline or does not advertise the `jobd-adopt` tag (409)" in text
     body = {"pid": 4242, "start_ticks": 1, "project": "p", "cmd": ["x"], "cwd": "/tmp"}
     assert client.post("/heartbeat", json=_HEARTBEAT).status_code == 200
-    # Positive control: an online worker without the tag is refused with 409.
-    assert client.post("/adopt", json={**body, "host": "box"}).status_code == 409
-    assert client.post("/adopt", json={**body, "host": "nohost"}).status_code == 409
+    untagged = client.post("/adopt", json={**body, "host": "box"})
+    assert untagged.status_code == 409 and "does not advertise" in untagged.text
+    with client.app.state.engine.begin() as conn:
+        conn.execute(update(Worker).where(Worker.host == "box").values(state="offline"))
+    offline = client.post("/adopt", json={**body, "host": "box"})
+    assert offline.status_code == 409 and "is offline" in offline.text
+    assert client.post("/adopt", json={**body, "host": "nohost"}).status_code == 404
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="ARCHITECTURE.md:110 says `session.refresh(parent)` in broker/submit.py is the H-1 "
-    "fix and must not be removed; submit.py:332 replaced it with "
-    "session.get(..., populate_existing=True) because refresh() 500s on a pruned parent",
-)
 def test_architecture_doc_names_the_live_h1_fix():
     import inspect
 
     from jobd.broker import submit
 
-    doc = (REPO / "docs" / "ARCHITECTURE.md").read_text()
-    assert "`session.refresh(parent)` is the entire fix (`broker/submit.py`)" in doc
+    doc = " ".join((REPO / "docs" / "ARCHITECTURE.md").read_text().split())
+    m = re.search(
+        r"`session\.get\(\.\.\., (\w+=True)\)` is the entire fix \(`broker/submit\.py`\)", doc
+    )
+    assert m is not None, "ARCHITECTURE.md sentence moved; update this test"
     src = inspect.getsource(submit)
-    # Positive control: the module the doc points at holds the H-1 re-read.
-    assert "populate_existing=True" in src
+    assert m.group(1) in src
     assert "_serialization_warning" in src  # the name the doc says must stay
-    assert "session.refresh(parent)" in src
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="CONTRIBUTING.md:31,51,111 say mypy is non-blocking in CI; ci.yml:100 runs it as a "
-    "gating step (no continue-on-error) and its comment says it gates the build",
-)
-def test_contributing_mypy_is_non_blocking_in_ci():
+def test_contributing_says_mypy_gates_ci_and_it_does():
     import yaml
 
     text = (REPO / "CONTRIBUTING.md").read_text()
-    assert "mypy is reported but non-blocking" in text
+    assert "runs in CI and **gates the build**" in text
+    assert "non-blocking" not in text and "does not gate" not in text
     ci = yaml.safe_load((REPO / ".github" / "workflows" / "ci.yml").read_text())
     steps = [(name, s) for name, job in ci["jobs"].items() for s in job.get("steps", [])]
     mypy = [(name, s) for name, s in steps if "mypy" in str(s.get("run", ""))]
     # Positive control: CI does run mypy.
     assert len(mypy) == 1
     job_name, step = mypy[0]
-    assert ci["jobs"][job_name].get("continue-on-error") or step.get("continue-on-error")
+    assert not (ci["jobs"][job_name].get("continue-on-error") or step.get("continue-on-error"))
 
 
 def test_fleet_status_does_not_call_a_newer_worker_behind(client, cli):

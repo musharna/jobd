@@ -254,7 +254,7 @@ class JobSubmit(_RequestModel):
     # Per-job preemption grace window (seconds). When the worker observes
     # signal=preempt, it SIGTERMs the child and waits up to this many seconds
     # for the workload to checkpoint and exit cleanly before SIGKILL. Capped
-    # at 300s (sweeper interval) so a stuck checkpoint can't pin a slot.
+    # at 300s so a stuck checkpoint can't pin a slot.
     # None = use the worker's hard-coded 60s default.
     checkpoint_grace_s: int | None = Field(default=None, ge=1, le=300)
     # Job arrays: submit N members from one template in a single call. Each
