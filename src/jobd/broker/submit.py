@@ -28,6 +28,7 @@ are pinned as tests in tests/test_submit_service_guards.py — run them, don't t
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -106,6 +107,18 @@ def submit_job(
     vram_gb = req.vram_gb if req.vram_gb > 0 else (profile_spec.vram_gb if profile_spec else 0)
     ram_gb = profile_spec.ram_gb if profile_spec else 0
     cpus = profile_spec.cpus if profile_spec else 1
+    # A request's vram_gb is Finite, but a profile's floats are whatever
+    # profiles.yaml says, and `.inf` / `.nan` load. The row takes an infinity and
+    # the JSON response cannot, so the job was committed behind a 500.
+    for field, value in (("vram_gb", vram_gb), ("ram_gb", ram_gb)):
+        if not math.isfinite(value):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"profile {req.profile!r} sets {field}: {value}, which must be a "
+                    "finite number; correct it in the broker's profiles.yaml"
+                ),
+            )
     if req.fast_path is not None:
         fast_path = req.fast_path
     else:

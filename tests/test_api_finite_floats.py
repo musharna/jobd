@@ -71,6 +71,45 @@ def test_finite_floats_in_strings_and_numbers_still_work(client):
     assert r.status_code == 200, r.text
 
 
+def _reload_profile(client, path, body: str) -> None:
+    """Load `odd: {body}` from the real profiles.yaml, which accepts .inf and .nan."""
+    path.write_text(f"profiles:\n  odd: {{{body}}}\n")
+    r = client.post("/reload")
+    assert r.status_code == 200, r.text
+
+
+@pytest.mark.parametrize("extra", [{}, {"count": 2}, {"dry_run": True}])
+@pytest.mark.parametrize("field", ["vram_gb", "ram_gb"])
+@pytest.mark.parametrize("bad", [".inf", "-.inf", ".nan"])
+def test_a_profile_with_a_non_finite_float_is_refused_by_name_before_the_insert(
+    client, sample_profiles_yaml, bad, field, extra
+):
+    """profiles.yaml `.inf` / `.nan` loads, so a job's floats can come from a
+    source `Finite` never reads: an infinity was committed behind a 500."""
+    _reload_profile(client, sample_profiles_yaml, f"{field}: {bad}")
+    r = client.post("/submit", json={**SUBMIT, "profile": "odd", **extra})
+    assert (r.status_code, r.json()) == (
+        400,
+        {
+            "detail": f"profile 'odd' sets {field}: {bad.replace('.', '')}, which must be a finite number; "
+            "correct it in the broker's profiles.yaml"
+        },
+    )
+    assert client.get("/jobs").json() == []
+    # Positive control: the same profile with a number is applied.
+    _reload_profile(client, sample_profiles_yaml, f"{field}: 1.5")
+    r = client.post("/submit", json={**SUBMIT, "profile": "odd"})
+    assert r.status_code == 200, r.text
+    assert r.json()[field] == 1.5
+
+
+def test_a_request_vram_replaces_the_profiles_non_finite_one(client, sample_profiles_yaml):
+    """The refusal reads the value the job gets, not every line of the profile."""
+    _reload_profile(client, sample_profiles_yaml, "vram_gb: .inf")
+    r = client.post("/submit", json={**SUBMIT, "profile": "odd", "vram_gb": 2})
+    assert (r.status_code, r.json()["vram_gb"]) == (200, 2.0), r.text
+
+
 def _request_models(app) -> dict[str, type[BaseModel]]:
     """The jobd.models classes the broker reads request bodies into, nested ones included."""
     schema = app.openapi()

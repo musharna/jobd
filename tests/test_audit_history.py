@@ -728,10 +728,6 @@ def test_priority_overlay_infinite_priority_is_skipped_not_a_boot_crash(tmp_path
     assert config.load_project_overrides(overlay) == {"b": 55}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="profiles.yaml vram_gb .inf: /submit queues the job then answers 500",
-)
 def test_profile_with_infinite_vram_is_not_a_committed_job_behind_a_500(tmp_path):
     """Class of 428cd42 (a non-finite float reaching the job row): JobSubmit's
     vram_gb is Finite, but ProfileSpec's is a bare float and a profile's value

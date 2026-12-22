@@ -1121,20 +1121,24 @@ def test_cookbook_unmatcheable_warning_prefix(client):
     assert warning.startswith("unmatcheable: "), warning
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="events.md:7 says the jobd_events `event` enum is derived from KNOWN_EVENTS; "
-    "schemas.py declares a free string with no enum, so unknown names are accepted",
-)
 def test_events_doc_jobd_events_enum_is_derived_from_known_events():
+    """There is no enum: event names are free-form by design (EventIngest.event),
+    so what derives from KNOWN_EVENTS is the list of known types in the schema's
+    description, and events.md says so."""
     from jobd.mcp import schemas
     from jobd.models import KNOWN_EVENTS
 
-    assert "(whose `event` enum is derived from the same constant)" in EVENTS_DOC.read_text()
+    doc = " ".join(EVENTS_DOC.read_text().split())
+    assert (
+        "(whose `event` filter lists the same names as known types, "
+        "but is a free string: any name is accepted)"
+    ) in doc
     prop = schemas.EVENTS_INPUT["properties"]["event"]
     assert prop["type"] == "string"  # positive control: the property exists
     assert len(KNOWN_EVENTS) > 20
-    assert sorted(prop.get("enum", [])) == sorted(KNOWN_EVENTS)
+    assert set(prop) == {"type", "description"}, "the schema narrows a documented free string"
+    known = prop["description"].partition("Known types: ")[2].partition(". ")[0]
+    assert known.split(", ") == sorted(KNOWN_EVENTS)
 
 
 def test_events_doc_cwd_identity_payload_fields(tmp_path):

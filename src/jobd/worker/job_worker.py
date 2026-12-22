@@ -1550,7 +1550,12 @@ def _ensure_checkpoint_dir(job_id: int) -> Path:
     """Per-job durable checkpoint directory. Default root puts checkpoints at
     ~/.local/share/jobd/checkpoints/<job_id>/ — persistent (not /tmp), so
     resume survives worker restart. Workloads write here; cleanup is
-    workload-side."""
+    workload-side.
+
+    Owner-only (0700) whether or not it was already there: mkdir's mode applies
+    only to a directory it makes, and <job_id> can exist (ids restart after a DB
+    reset; another user can pre-create one under a shared root). One that cannot
+    be made private raises OSError, and run_job fails the job naming it."""
     override_root = os.environ.get("JOBD_WORKER_CHECKPOINT_ROOT", "").strip()
     if override_root:
         default_root = Path(os.path.expanduser(override_root))
@@ -1561,7 +1566,12 @@ def _ensure_checkpoint_dir(job_id: int) -> Path:
             / "checkpoints"
         )
     ckpt_dir = default_root / str(job_id)
-    ckpt_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        ckpt_dir.mkdir(parents=True, mode=0o700)
+    except FileExistsError:
+        if not ckpt_dir.is_dir():
+            raise
+        ckpt_dir.chmod(0o700)
     return ckpt_dir
 
 

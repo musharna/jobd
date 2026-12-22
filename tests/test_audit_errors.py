@@ -195,20 +195,10 @@ def _app_kwargs(tmp_path: Path) -> dict:
 @pytest.mark.parametrize(
     ("var", "bad"),
     [
-        # #304 refuses nan for the scrub and drift windows by name.
+        # #304 refuses nan for the scrub and drift windows by name. inf is not
+        # refused: it means "never", pinned by test_sweeper_correctness.py::
+        # test_a_window_longer_than_the_calendar_prunes_and_warns_about_nothing.
         ("JOBD_ENV_SCRUB_HOURS", "nan"),
-        pytest.param(
-            "JOBD_ENV_SCRUB_HOURS",
-            "inf",
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason=(
-                    "envnum.env_number(kind=float) accepts 'inf', so build_app's "
-                    "sweeper.check_env passes JOBD_ENV_SCRUB_HOURS=inf and the broker "
-                    "boots instead of refusing it by name"
-                ),
-            ),
-        ),
         ("JOBD_VERSION_DRIFT_WARN_HOURS", "nan"),
         ("JOBD_ORPHAN_SETTLE_S", "nan"),
     ],
