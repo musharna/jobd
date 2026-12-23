@@ -1,5 +1,8 @@
 """Shared pytest fixtures for jobd tests."""
 
+import contextlib
+import os
+import sys
 import time
 from datetime import UTC, datetime
 
@@ -211,3 +214,19 @@ def sample_classifier_yaml(tmp_path):
     confidence: high
 """)
     return path
+
+
+def pytest_configure():
+    """Keep mutmut's statistics mode out of the processes the tests start.
+
+    In that mode every mutated function asks mutmut for its settings, and a
+    process started outside mutants/ has none and dies. Without the variable
+    mutmut uses its own copy of the mode here, and a child runs the plain code.
+    """
+    if os.environ.get("MUTANT_UNDER_TEST") == "stats":
+        del os.environ["MUTANT_UNDER_TEST"]
+    # The MCP client keeps the sys.stderr it was first imported under. In a test
+    # that is pytest's own, closed when the session ends, and mutmut runs several
+    # sessions in one process.
+    with contextlib.redirect_stderr(sys.__stderr__):
+        import mcp.client.stdio  # noqa: F401

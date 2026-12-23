@@ -156,4 +156,6 @@ pytest_add_cli_args = [
     "--deselect", "tests/test_perf_ratchet.py::test_the_counted_workloads_equal_the_committed_baseline",
     # Parses the sweep's source; mutmut's copy renames and repeats each function.
     "--deselect", "tests/unit/test_sweep_once_survivors.py::test_every_select_in_the_sweep_goes_through_current",
+    # Compares the caller's function name; under mutmut the caller is its wrapper.
+    "--deselect", "tests/mcp/test_server_properties.py::test_running_the_module_as_main_runs_main",
 ]
