@@ -82,14 +82,21 @@ def _job_ids(engine, *where) -> list[int]:
 
 
 class _StatementCounter:
-    """Counts the SQL statements an engine executes while armed."""
+    """Counts the SQL statements an engine executes while armed.
 
-    def __init__(self, engine) -> None:
+    ``at_most`` fails the first statement past that many, for code whose rows
+    would fill the memory before the count could be read.
+    """
+
+    def __init__(self, engine, at_most: int | None = None) -> None:
         self.n = 0
         self._engine = engine
+        self._at_most = at_most
 
     def _before(self, *_a, **_k) -> None:
         self.n += 1
+        if self._at_most is not None and self.n > self._at_most:
+            raise AssertionError(f"statement {self.n}, more than {self._at_most}")
 
     def __enter__(self) -> _StatementCounter:
         event.listen(self._engine, "before_cursor_execute", self._before)
@@ -382,13 +389,16 @@ def test_dispatch_gate_reads_all_parents_in_bulk_at_the_bind_limit(tmp_path):
     running = db.add_job(state="running")
     blocked = db.add_job(depends_on=[done[0], running])
     free = db.add_job()
-    with db.session() as s, _StatementCounter(db.engine) as stmts:
+    # Work: the parents are read in bulk, never one statement per parent. A loop
+    # that steps by one keeps 500 rows a step: 10 GB on Ubuntu's SQLite, whose
+    # limit is 250,000. So the count stops it, not a check after it.
+    bulk = len(done + pruned) // 100
+    with db.session() as s, _StatementCounter(db.engine, at_most=bulk) as stmts:
         jobs = [s.get(Job, i) for i in (ok, blocked, free)]
         stmts.n = 0
         got = _deps_satisfied_bulk(jobs, s)
     assert got == {ok, free}
-    # Work: the parents are read in bulk, never one statement per parent.
-    assert stmts.n <= len(done + pruned) // 100, stmts.n
+    assert 0 < stmts.n <= bulk
 
 
 def test_log_retention_settles_a_backlog_larger_than_sqlite_binds_and_the_env_scrub_runs(

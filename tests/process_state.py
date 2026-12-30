@@ -8,14 +8,19 @@ every untracked child and then waits five seconds, pays that wait in each
 ``run_job`` test. One pass hid it because the tests that set the bit run last.
 A second pass in the same process (mutmut makes two) started with the bit set
 and nine watchdog tests ran five seconds over their limit (2026-11-14).
+
+Also here: how a process that runs one of mutmut's mutants tells the kernel to
+kill it before mutmut.
 """
 
 from __future__ import annotations
 
 import contextlib
 import ctypes
+import os
 import sys
 from collections.abc import Iterator
+from pathlib import Path
 
 PR_SET_CHILD_SUBREAPER = 36
 PR_GET_CHILD_SUBREAPER = 37
@@ -49,3 +54,19 @@ def child_subreaper_bit_restored() -> Iterator[None]:
     finally:
         if before is not None and child_subreaper_bit() != before:
             set_child_subreaper_bit(before)
+
+
+def running_a_mutant() -> bool:
+    """Whether mutmut started this run for one mutant (not for its own passes)."""
+    return "__mutmut_" in os.environ.get("MUTANT_UNDER_TEST", "")
+
+
+def die_before_mutmut_if_memory_runs_out() -> None:
+    """In a mutant's run, ask the kernel to kill this process first.
+
+    The kernel kills the process that looks biggest, and counts the memory a
+    mutant's process shares with mutmut for both. So mutmut could be the one
+    killed, and the night ended there (nightly 2026-12-25, 12-26 and 12-29).
+    """
+    if sys.platform == "linux" and running_a_mutant():
+        Path("/proc/self/oom_score_adj").write_text("1000")

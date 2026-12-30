@@ -10,7 +10,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from jobd.app import build_app
-from tests.process_state import child_subreaper_bit_restored
+from tests.process_state import (
+    child_subreaper_bit_restored,
+    die_before_mutmut_if_memory_runs_out,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -225,6 +228,7 @@ def pytest_configure():
     """
     if os.environ.get("MUTANT_UNDER_TEST") == "stats":
         del os.environ["MUTANT_UNDER_TEST"]
+    die_before_mutmut_if_memory_runs_out()
     # The MCP client keeps the sys.stderr it was first imported under. In a test
     # that is pytest's own, closed when the session ends, and mutmut runs several
     # sessions in one process.

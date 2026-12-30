@@ -44,6 +44,7 @@ from jobd.broker.constants import (
 )
 from jobd.db import Job, Worker
 from jobd.procident import ADOPT_WORKER_TAG
+from tests.process_state import running_a_mutant
 
 HB = {"free_vram_gb": 0, "unregistered_vram_gb": 0, "free_ram_gb": 8, "idle_cpus": 4}
 
@@ -727,9 +728,13 @@ def test_claims_from_separate_processes_assign_each_job_once(
 ):
     """Four broker processes on one SQLite file (each its own engine and
     connection pool), all claiming from the same queue at once: every job is
-    handed to exactly one of them, and no claim fails on a locked database."""
+    handed to exactly one of them, and no claim fails on a locked database.
+
+    Two when mutmut runs a mutant: each process loads the whole package, which
+    takes 650 MB in mutmut's copy (every function once per mutant), and the
+    nightly runs four mutants at once."""
     client = TestClient(app)
-    hosts = ["p1", "p2", "p3", "p4"]
+    hosts = ["p1", "p2"] if running_a_mutant() else ["p1", "p2", "p3", "p4"]
     for h in hosts:
         client.post("/heartbeat", json=_hb(h))
     n_jobs = 60
