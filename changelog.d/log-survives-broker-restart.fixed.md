@@ -1,0 +1,7 @@
+- **Lines a job prints while the broker is away are no longer lost.** The worker
+  posted each piece of output once, so everything printed during a broker restart
+  or a network break was missing from the job's log for good. The worker now holds
+  it (up to 16 MiB per job; past that the log says how much is missing) and sends
+  it in order once the broker answers, before it reports the job as finished.
+- **The MCP registry step of a release waits up to 45 minutes for PyPI, not 10.**
+  v0.5.71 took longer than 10, and the step had to be run again by hand.

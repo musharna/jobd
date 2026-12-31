@@ -30,6 +30,7 @@ import tracemalloc
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event, insert, select
@@ -734,6 +735,7 @@ class _RecordingClient:
     def post(self, path, *, content, timeout):
         assert path == "/jobs/7/log"
         self.posts.append(bytes(content))
+        return httpx.Response(200, json={"bytes": len(content)})
 
 
 class _Proc:

@@ -28,16 +28,16 @@ jobs:
         # the PyPI package + its mcp-name marker, so block until it is live.
         run: |
           VER=$(python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
-          # 10 minutes: release.yml's PyPI job runs in the `pypi` environment,
-          # so a slow upload (or a future required reviewer on that
-          # environment) must not fail this run after the tag is already cut.
-          for i in $(seq 1 60); do
+          # 45 minutes: release.yml uploads only once its tests have passed, in
+          # the `pypi` environment. That is about 4 minutes on most releases and
+          # was over 10 on v0.5.71, which failed this run after the tag was cut.
+          for i in $(seq 1 180); do
             if curl -fsSL "https://pypi.org/pypi/jobd/$VER/json" >/dev/null; then
               echo "PyPI $VER is live"; exit 0
             fi
-            echo "waiting for PyPI $VER ($i/60)"; sleep 10
+            echo "waiting for PyPI $VER ($i/180)"; sleep 15
           done
-          echo "PyPI $VER did not appear within 10 minutes"; exit 1
+          echo "PyPI $VER did not appear within 45 minutes"; exit 1
       - name: Install mcp-publisher
         # Pinned by tag AND sha256: release tags/assets are mutable (unlike the
         # SHA-pinned actions elsewhere in these workflows), so verify the
