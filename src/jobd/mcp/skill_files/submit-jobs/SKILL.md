@@ -1,6 +1,6 @@
 ---
 name: submit-jobs
-description: Use before submitting work to jobd with jobd_submit, and when a jobd job is stuck queued, was killed, or failed oddly. Covers sizing GPU and CPU requests, cwd, keeping a long job alive under the idle watchdog, waiting, and reading the result.
+description: Use before submitting work to jobd with jobd_submit, and when a jobd job is stuck queued, was killed, or failed oddly. Covers sizing GPU, RAM and CPU requests, cwd, keeping a long job alive under the idle watchdog, waiting, and reading the result.
 ---
 
 # Submitting jobs to jobd
@@ -20,6 +20,10 @@ description: Use before submitting work to jobd with jobd_submit, and when a job
   alone, which asks for a 2 GB floor.
   The submit reply's `vram_history`, when present, is the project's recent
   measured GPU memory peaks; size the next request from it.
+- **Size RAM the same way.** Pass `extra.ram_gb` for any job that needs more
+  than about 1 GB; without it a worker with 1 GB free takes the job, and two
+  big jobs on one machine can get each other killed. `ram_history`, when
+  present, is the project's recent measured RAM peaks.
 - **CPUs come only from a profile.** Without `extra.profile` a job declares
   1 CPU. A multi-process job should name a profile that matches its worker
   count.
@@ -52,7 +56,9 @@ killed with `termination_reason` `idle_timeout`, even while it is busy.
   `orphaned`, `scheduling_timeout`. Success is `completed` with exit code 0.
   A watcher that waits for `succeeded` never fires.
 - Before treating a failure as real, read `termination_reason`. A duration
-  equal to a configured timeout means the harness killed the job.
+  equal to a configured timeout means the harness killed the job. `oom_killed`
+  means it ran out of memory (its own limit, or the whole machine's), not that
+  someone cancelled it: check `peak_ram_gb` before resubmitting.
 - `jobd_logs` `tail_bytes` counts bytes, not lines. Ask for enough (4000 or
   more) to see the last few lines.
 

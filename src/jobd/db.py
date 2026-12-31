@@ -145,6 +145,8 @@ class Job(Base):
     # nothing was measured. Observed only; nothing routes on them.
     peak_vram_gb: Mapped[float | None] = mapped_column(Float, nullable=True)
     peak_vram_method: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    # RAM peak the worker sampled from the job's cgroup (GB); NULL = not measured.
+    peak_ram_gb: Mapped[float | None] = mapped_column(Float, nullable=True)
 
     @property
     def requires(self) -> JobRequires | None:
@@ -255,6 +257,7 @@ _JOB_ADDS = [
     ("worker_acked", "BOOLEAN DEFAULT 0"),
     ("peak_vram_gb", "FLOAT"),
     ("peak_vram_method", "VARCHAR(10)"),
+    ("peak_ram_gb", "FLOAT"),
 ]
 _WORKER_ADDS = [
     ("arch", "VARCHAR(30) DEFAULT 'unknown'"),

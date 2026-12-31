@@ -230,6 +230,11 @@ class JobSubmit(_RequestModel):
     # falls through to cuda-Ngb tier tags in `requires.needs` and the
     # 2 GB GPU_IMPLICIT_FLOOR_GB if still 0 with `requires.gpu==True`.
     vram_gb: Finite = Field(default=0, ge=0)
+    # RAM the job needs at dispatch (GB): this field > profile_spec.ram_gb > 0.
+    # A worker takes the job only with that much free above a 1 GB margin, and
+    # holds the rest of it back from later jobs until the job uses it. It does
+    # not raise the worker's per-job cap (JOBD_WORKER_MEM_MAX).
+    ram_gb: Finite = Field(default=0, ge=0)
     max_wall_s: int | None = Field(default=None, ge=1, le=7 * 24 * 3600)
     idle_timeout_s: int | None = Field(default=None, ge=1, le=24 * 3600)
     # Audit 2026-05-18 (runtime-zombies S3): cap how long a job can sit queued
@@ -243,7 +248,8 @@ class JobSubmit(_RequestModel):
     # bounds match max_wall_s so an opted-in timeout can't exceed 1 week.
     scheduling_timeout_s: int | None = Field(default=None, ge=1, le=7 * 24 * 3600)
     # Opt-in retry. 0 (the default) keeps the broker's rule that a failed job
-    # stays failed. With N > 0 a workload that exits non-zero ON ITS OWN is put
+    # stays failed. With N > 0 a workload that exits non-zero ON ITS OWN, or that
+    # the kernel kills for memory (`oom_killed`, often another job's doing), is put
     # back in the queue up to N times; anything the broker or worker decided
     # (timeout, preempt, cancel, launcher/exec fault) is never retried. The
     # policy is the caller's, stated per job -- the broker never re-runs a job
@@ -434,9 +440,12 @@ class JobInfo(BaseModel):
     # 'card', an upper bound). None when not measured.
     peak_vram_gb: float | None = None
     peak_vram_method: str | None = None
+    # RAM peak the worker sampled (GB). None when not measured.
+    peak_ram_gb: float | None = None
     # Submit responses only: the project's recent measured peaks beside this
-    # request's vram_gb. Informational; None elsewhere or without history.
+    # request's vram_gb / ram_gb. Informational; None elsewhere or without history.
     vram_history: str | None = None
+    ram_history: str | None = None
     # A cancel/preempt the worker has not honoured yet ('cancel' | 'preempt');
     # None once it completes the job or when nothing is pending.
     signal: str | None = None
@@ -588,6 +597,8 @@ class CompletePayload(BaseModel):
     # lose the job's outcome (a 4xx is never retried).
     peak_vram_gb: float | None = None
     peak_vram_method: str | None = None
+    # The job's RAM peak; not validated here for the same reason.
+    peak_ram_gb: float | None = None
 
 
 class ClassifyRequest(BaseModel):
@@ -648,7 +659,7 @@ KNOWN_EVENTS = frozenset(
         "cwd_refused",
         "submit_warning",
         # `submit_warning` fires once per job whatever warned, so it cannot say
-        # WHICH of the five independent causes did. These name them. Every one
+        # WHICH of the independent causes did. These name them. Every one
         # must be listed here: an unlisted name still reaches events.jsonl but
         # its metric collapses into the "other" bucket, so an alert written
         # against it would never fire and would look healthy doing it.
@@ -658,6 +669,7 @@ KNOWN_EVENTS = frozenset(
         "serialization_warning",
         "gpu_contention_warning",
         "vram_fit_warning",
+        "ram_fit_warning",
         "sweep_warning",
         # cwd supplied a job's scheduling identity because the typed name was
         # not a registered project. Distinct from `unknown_project` (which is

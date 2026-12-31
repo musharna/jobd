@@ -38,6 +38,7 @@ EXPECTED_EXTRA_KEYS = frozenset(
         "depends_on",
         "depends_on_any_exit",
         "vram_gb",
+        "ram_gb",
         "max_wall_s",
         "idle_timeout_s",
         "scheduling_timeout_s",

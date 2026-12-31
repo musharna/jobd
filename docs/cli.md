@@ -5,8 +5,12 @@ The command summary is in the [README](../README.md#cli); `job <command> --help`
 ## Submit
 
 ```
-job submit -p PROJ [--gpu] [--vram-required N] [--needs TAG]... [--count N | --sweep K=v1,v2]... [--wait] -- CMD...
+job submit -p PROJ [--gpu] [--vram-required N] [--ram-required N] [--needs TAG]... [--count N | --sweep K=v1,v2]... [--wait] -- CMD...
 ```
+
+`--ram-required N` asks for N GB of RAM: only a worker with that much free (plus a 1 GB margin) takes the job, and the worker holds back the part the job has not used yet. Without it, and without a profile that sets `ram_gb`, a worker with 1 GB free takes the job. It does not raise the worker's per-job limit (`JOBD_WORKER_MEM_MAX`). When the project's recent jobs held more than 1 GB, submit prints their RAM peak beside what you asked for.
+
+A job killed because it hit that limit, or because the whole machine ran out, ends `failed` with the reason `oom_killed`, shown by `job status`. The worker reads this from systemd (253 or later); a job with no scope (`fast_path`, or no `systemd-run`) gets no reason.
 
 ## Waiting
 

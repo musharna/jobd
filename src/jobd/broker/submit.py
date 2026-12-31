@@ -42,6 +42,7 @@ from jobd.broker.constants import _FAILED_SIDE_TERMINAL
 from jobd.broker.context import BrokerState
 from jobd.broker.events import _emit_event, _emit_payload
 from jobd.broker.jobinfo import _build_eta_ctx, _to_info
+from jobd.broker.ram_peaks import ram_history_line
 from jobd.broker.scheduling import _build_snapshots, _serialization_warning
 from jobd.broker.state import _cascade_on_parent_terminal, _emit_cascade_cancellations
 from jobd.broker.vram_peaks import vram_history_line
@@ -52,6 +53,7 @@ from jobd.matcher import (
     eligible_workers,
     gpu_contention_warning,
     mnt_c_pin_error,
+    ram_fit_warning,
     submit_preflight,
     vram_fit_warning,
     vram_request_gb,
@@ -101,11 +103,11 @@ def submit_job(
     requires_json = requires.model_dump_json() if requires is not None else "{}"
 
     # vram_gb/ram_gb/cpus/fast_path are submit-only (no source label, single
-    # consumer, absent from ResolvedConfig): explicit CLI `vram_gb > 0` wins,
-    # else the profile spec, else the matcher-friendly floor. See
+    # consumer, absent from ResolvedConfig): an explicit `vram_gb` / `ram_gb` > 0
+    # wins, else the profile spec, else the matcher-friendly floor. See
     # JobSubmit.vram_gb docstring + matcher's `effective_vram_request_gb`.
     vram_gb = req.vram_gb if req.vram_gb > 0 else (profile_spec.vram_gb if profile_spec else 0)
-    ram_gb = profile_spec.ram_gb if profile_spec else 0
+    ram_gb = req.ram_gb if req.ram_gb > 0 else (profile_spec.ram_gb if profile_spec else 0)
     cpus = profile_spec.cpus if profile_spec else 1
     # A request's vram_gb is Finite, but a profile's floats are whatever
     # profiles.yaml says, and `.inf` / `.nan` load. The row takes an infinity and
@@ -167,6 +169,7 @@ def submit_job(
         ser_warn = _serialization_warning(requires, host_pin, snapshots, session, vram_gb=vram_gb)
         gpu_warn = gpu_contention_warning(requires, host_pin, snapshots)
         vram_warn = vram_fit_warning(requires, host_pin, snapshots, vram_gb=vram_gb)
+        ram_warn = ram_fit_warning(requires, host_pin, snapshots, vram_gb=vram_gb, ram_gb=ram_gb)
         preflight_warn = submit_preflight(requires, host_pin, all_snapshots, vram_gb=vram_gb)
         mnt_c_msg = mnt_c_pin_error(req.cwd, host_pin, all_snapshots)
         if mnt_c_msg is not None:
@@ -195,6 +198,7 @@ def submit_job(
                 ("serialization_warning", ser_warn),
                 ("gpu_contention_warning", gpu_warn),
                 ("vram_fit_warning", vram_warn),
+                ("ram_fit_warning", ram_warn),
             )
             if w is not None
         ]
@@ -202,10 +206,11 @@ def submit_job(
         # plain list of strings, in the same order, so the API is unchanged.
         warnings = [w for _, w in typed_warnings]
         warning_text = "; ".join(warnings) if warnings else None
-        # Issue #271: the project's measured GPU peaks beside this request. Not
+        # Issue #271: the project's measured GPU and RAM peaks beside this request. Not
         # a warning (nothing is wrong, and it is not stored on the row); it is
         # read by nothing that routes or admits.
         vram_history = vram_history_line(session, project, vram_request_gb(vram_gb, requires))
+        ram_history = ram_history_line(session, project, ram_gb)
 
         # Resolve the per-member substitutions up front so dry-run reports
         # the same member count the live submit would create. Three forms,
@@ -246,6 +251,7 @@ def submit_job(
                 "would_use_worker": would_use_worker,
                 "array_count": member_count,
                 "vram_history": vram_history,
+                "ram_history": ram_history,
                 "validation": {
                     "effective_project": project,
                     "effective_matched_root": eff.matched_root,
@@ -435,8 +441,10 @@ def submit_job(
                 "job_ids": member_ids,
                 "warnings": warnings,
                 "vram_history": vram_history,
+                "ram_history": ram_history,
             }
         eta_ctx = _build_eta_ctx(session)
         info = _to_info(members[0], eta_ctx)
         info.vram_history = vram_history
+        info.ram_history = ram_history
         return info

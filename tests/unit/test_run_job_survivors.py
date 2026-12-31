@@ -132,6 +132,9 @@ class _FakeRun:
     def reap_stragglers(self, tracked):
         self.harness.rec("reap", set(tracked))
 
+    def note_oom_kill(self):
+        self.harness.rec("oom_check", True)
+
     def final_state(self, rc):
         # A marker, not the real mapping (signal handling lives in
         # _WorkloadRun): it shows run_job passes rc in and posts what comes back.
@@ -243,6 +246,13 @@ def test_complete_carries_the_exit_code_and_the_runs_final_state(h):
     assert h.get("complete") == [
         (h.client, JOB_ID, {"exit_code": 3, "final_state": "state-for-rc-3"})
     ]
+    assert h.get("oom_check") == [True]
+
+
+def test_a_job_that_exits_zero_is_not_checked_for_an_oom_kill(h):
+    jw.run_job(h.client, _job(), set())
+    assert h.get("complete") == [(h.client, JOB_ID, COMPLETED)]
+    assert h.get("oom_check") == []
 
 
 def test_a_jobs_checkpoint_grace_reaches_the_run_and_the_workload(h, tmp_path):

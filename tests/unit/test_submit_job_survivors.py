@@ -200,7 +200,9 @@ def test_a_plain_submit_stores_and_returns_every_field_it_was_given(client, logs
         "termination_reason": None,
         "peak_vram_gb": None,
         "peak_vram_method": None,
+        "peak_ram_gb": None,
         "vram_history": None,
+        "ram_history": None,
         "signal": None,
         "adopt_pid": None,
         "adopt_start_ticks": None,
@@ -390,6 +392,7 @@ def _plan(would_route_to, would_use_worker, *, array_count=1, **validation) -> d
         "would_use_worker": would_use_worker,
         "array_count": array_count,
         "vram_history": None,
+        "ram_history": None,
         "validation": {
             "effective_project": "project-a",
             "effective_matched_root": None,
@@ -546,6 +549,7 @@ def test_count_two_is_an_array_of_two_members(client, logs_dir):
         "job_ids": [first, second],
         "warnings": [],
         "vram_history": None,
+        "ram_history": None,
     }
     assert _members(client, [first, second]) == [
         (first, 0, 2, ["run", "--fold", "0"], {"FOLD": "0"}),
@@ -579,6 +583,7 @@ def test_a_sweep_is_an_array_over_the_product_of_its_axes(client):
         "job_ids": [first, second],
         "warnings": [],
         "vram_history": None,
+        "ram_history": None,
     }
     assert _members(client, [first, second]) == [
         (first, 0, 2, ["train", "--lr", "0.1", "--seed", "1", "--out", "o0"], {}),
@@ -601,6 +606,7 @@ def test_an_array_publishes_its_warnings_and_warns_once_per_member(client, logs_
         "job_ids": [first, second],
         "warnings": [UNKNOWN],
         "vram_history": None,
+        "ram_history": None,
     }
     for jid in (first, second):
         assert (_row(client, jid).warning, _row(client, jid).warning_at) == (UNKNOWN, T)
@@ -645,6 +651,7 @@ def test_a_single_submit_is_not_an_array(client):
         "job_ids": [only],
         "warnings": [],
         "vram_history": None,
+        "ram_history": None,
     }
     assert _members(client, [only]) == [(only, 0, 1, ["run", "0.5"], {})]
 

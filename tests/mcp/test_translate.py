@@ -201,6 +201,7 @@ _MCP_SAMPLE: dict[str, object] = {
     "depends_on": [1, 2],
     "depends_on_any_exit": True,
     "vram_gb": 4.0,
+    "ram_gb": 6.0,
     "max_wall_s": 60,
     "idle_timeout_s": 30,
     "scheduling_timeout_s": 900,
