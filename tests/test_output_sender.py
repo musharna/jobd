@@ -26,11 +26,12 @@ JOB = 7
 
 
 class _Broker:
-    """Takes output unless `down` holds what to do instead: an exception to raise
-    or a status to answer. `log` is what it wrote, `posts` every body it was sent."""
+    """Takes output unless `down` holds what to do instead: an exception to raise,
+    a status to answer, or a 200's body. `log` is what it wrote, `posts` every body
+    it was sent."""
 
     def __init__(self) -> None:
-        self.down: Exception | int | None = None
+        self.down: Exception | int | dict | None = None
         self.posts: list[bytes] = []
         self.log = b""
         self.senders: list[threading.Thread] = []
@@ -42,6 +43,8 @@ class _Broker:
         down = self.down
         if isinstance(down, Exception):
             raise down
+        if isinstance(down, dict):
+            return httpx.Response(200, json=down)
         if down is not None:
             return httpx.Response(down, text="no")
         self.log += content
@@ -135,26 +138,58 @@ def test_the_reader_does_not_wait_for_a_resend(broker, sender):
     assert broker.log == b"ab"
 
 
+def _note(n: int) -> bytes:
+    return b"\n[jobd: %d bytes of output are missing here: the broker did not store them]\n" % n
+
+
 @pytest.mark.parametrize("status", [404, 409, 413])
 def test_a_refusal_is_not_sent_again_and_is_logged_once(broker, sender, caplog, status):
     broker.down = status
     sender.send(b"a")
     sender.send(b"b")
-    assert broker.posts == [b"a", b"b"]
+    assert broker.posts == [b"a", _note(1) + b"b"]
     assert sender.wait(0) is True
-    assert _logged(caplog, logging.ERROR) == [
-        f"job 7: the broker refuses its output ({status}): no"
-    ]
+    refused = [f"job 7: the broker does not store its output ({status}): no"]
+    assert _logged(caplog, logging.ERROR) == refused
+    # Another status is the same refusal.
+    broker.down = 400
+    sender.send(b"c")
+    assert _logged(caplog, logging.ERROR) == refused
+    sender.close(0)
+    lost = ["job 7: 3 bytes of its output never reached its log"]
+    assert _logged(caplog, logging.ERROR) == refused + lost
 
 
-def test_output_the_broker_cannot_write_is_not_sent_again(sender, broker, monkeypatch):
-    """A full disk on the broker: it answers 200 and says what it dropped."""
-    reply = httpx.Response(200, json={"bytes": 0, "dropped": 1, "reason": "OSError"})
-    calls = []
-    monkeypatch.setattr(broker, "post", lambda *a, **k: calls.append(1) or reply)
-    sender.send(b"a")
-    assert sender.wait(0) is True
-    assert calls == [1]
+DISK_FULL = {"bytes": 0, "dropped": 1, "reason": "OSError"}
+
+
+@pytest.mark.parametrize("lost_to", [401, DISK_FULL], ids=["refused", "disk-full"])
+def test_the_log_says_what_the_broker_did_not_store(broker, sender, caplog, lost_to):
+    """A broker that came back with another token, or with a full disk."""
+    sender.send(b"1")
+    broker.down = lost_to
+    sender.send(b"22")
+    sender.send(b"333")
+    broker.down = None
+    sender.send(b"4")
+    sender.send(b"5")
+    assert broker.log == b"1" + _note(5) + b"45"
+    # The job's log has told of it, so nothing is left to tell at the end.
+    sender.close(0)
+    assert len(_logged(caplog, logging.ERROR)) == 1
+
+
+def test_held_output_refused_on_its_way_out_is_told_of(broker, sender):
+    """Away first, then refusing, then fine: the held part is lost and noted."""
+    broker.down = httpx.ConnectError("refused")
+    sender.send(b"22")
+    sender.send(b"333")
+    broker.down = 401
+    assert sender.wait(10) is True
+    assert broker.log == b""
+    broker.down = None
+    sender.send(b"4")
+    assert broker.log == _note(5) + b"4"
 
 
 def test_a_post_that_got_no_answer_is_not_sent_again(broker, sender, caplog):
@@ -183,11 +218,7 @@ def test_what_is_held_is_bounded_and_the_log_says_what_is_missing(broker, sender
         assert len(sender._held) <= 10
     broker.down = None
     assert sender.wait(10) is True
-    note = (
-        b"\n[jobd: 15 bytes of output are missing here: the broker was away and "
-        b"the worker holds at most 10 bytes]\n"
-    )
-    assert broker.log == b"first " + note + b"5678901234"
+    assert broker.log == b"first " + _note(15) + b"5678901234"
 
 
 def test_held_output_goes_out_in_batches_the_broker_accepts(broker, sender, monkeypatch):
@@ -210,9 +241,7 @@ def test_close_gives_up_on_a_broker_that_stays_away_and_says_how_much(broker, se
     sender.send(b"de")
     (resender,) = set(threading.enumerate()) - before
     sender.close(0.1)
-    assert _logged(caplog, logging.ERROR) == [
-        "job 7: gave up sending the last 5 bytes of its output"
-    ]
+    assert _logged(caplog, logging.ERROR) == ["job 7: 5 bytes of its output never reached its log"]
     resender.join(10)
     assert not resender.is_alive()
 
@@ -224,7 +253,7 @@ def test_close_with_nothing_held_returns_at_once_and_says_nothing(broker, sender
     assert caplog.records == []
 
 
-def test_a_worker_out_of_threads_loses_the_chunk_and_not_the_job(
+def test_a_worker_out_of_threads_sends_what_it_holds_with_the_next_output(
     broker, sender, caplog, monkeypatch
 ):
     def no_thread(self):
@@ -235,11 +264,12 @@ def test_a_worker_out_of_threads_loses_the_chunk_and_not_the_job(
         m.setattr(threading.Thread, "start", no_thread)
         sender.send(b"abc")
     assert _logged(caplog, logging.ERROR) == [
-        "job 7: 3 bytes of output lost: can't start new thread"
+        "job 7: can't start new thread; its next output tries the broker again"
     ]
+    assert sender.wait(0) is False
     broker.down = None
     sender.send(b"d")
-    assert broker.log == b"d"
+    assert broker.log == b"abcd"
     assert sender.wait(0) is True
 
 

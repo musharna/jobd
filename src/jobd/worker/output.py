@@ -10,7 +10,7 @@ import httpx
 
 log = logging.getLogger("jobd.worker")
 
-# Per job. Past this the oldest held output is dropped, and the job's log says so.
+# Per job. Past this the oldest held output is dropped.
 HOLD_MAX_BYTES = 16 * 1024 * 1024
 # Held output goes out in posts of this size. The broker refuses one over 10 MiB.
 RESEND_BATCH_BYTES = 256 * 1024
@@ -26,6 +26,10 @@ class OutputSender:
     reader never waits for that thread: a job whose pipe nobody reads stops at
     its next print.
 
+    Output known to be lost (no room to hold it, refused by the broker, or not
+    written by it) is counted, and the next output that goes out says how much
+    is missing in front of it.
+
     A chunk that went out and got no answer in time is not sent again: the broker
     most likely has it. One whose connection broke is, so a broker killed between
     writing a chunk and answering for it gets that chunk twice.
@@ -36,22 +40,24 @@ class OutputSender:
         self._job_id = job_id
         self._cond = threading.Condition()
         self._held = bytearray()
-        # Bytes dropped in front of `_held` since the last batch was taken.
-        self._dropped = 0
-        # Taken from `_held` and not accepted yet; the resend thread's own.
+        # Bytes lost in front of `_held` that no note has told of yet.
+        self._missing = 0
+        # The post in hand, and the bytes missing from the log if it is lost.
+        # Only the reader touches these, or the resend thread while there is one.
         self._batch = b""
+        self._batch_stands_for = 0
         self._resending = False
+        self._away_since = 0.0
         self._stop = threading.Event()
-        # The last 4xx logged: a broker that refuses this job refuses every chunk.
-        self._refused: int | None = None
+        self._refusing = False
 
     def send(self, chunk: bytes) -> None:
         """Post `chunk`, or hold it behind what is already held."""
         with self._cond:
+            self._hold(chunk)
             if self._resending:
-                self._hold(chunk)
                 return
-        failure = self._post(chunk)
+        failure = self._flush()
         if failure is None:
             return
         log.warning(
@@ -60,97 +66,116 @@ class OutputSender:
             failure,
         )
         with self._cond:
-            self._hold(chunk)
             self._resending = True
+            self._away_since = time.monotonic()
         try:
             threading.Thread(target=self._resend, daemon=True).start()
         except RuntimeError as e:
-            # No thread to be had. The job matters more than its output.
             with self._cond:
-                self._held.clear()
                 self._resending = False
-            log.error("job %s: %d bytes of output lost: %s", self._job_id, len(chunk), e)
+            log.error("job %s: %s; its next output tries the broker again", self._job_id, e)
 
     def wait(self, timeout_s: float) -> bool:
         """Wait for held output to be sent. False if some is left."""
         with self._cond:
-            return self._cond.wait_for(lambda: not self._resending, timeout_s)
+            self._cond.wait_for(lambda: not self._resending, timeout_s)
+            return not (self._batch or self._held)
 
     def close(self, timeout_s: float) -> None:
         """Wait as `wait` does, then give up on whatever is left."""
-        if self.wait(timeout_s):
-            return
+        self.wait(timeout_s)
         self._stop.set()
         with self._cond:
-            left = len(self._batch) + len(self._held) + self._dropped
-        log.error("job %s: gave up sending the last %d bytes of its output", self._job_id, left)
+            lost = self._missing + len(self._held)
+            if self._batch:
+                lost += self._batch_stands_for
+        if lost:
+            log.error("job %s: %d bytes of its output never reached its log", self._job_id, lost)
 
     def _hold(self, chunk: bytes) -> None:
         self._held += chunk
         over = len(self._held) - HOLD_MAX_BYTES
         if over > 0:
             del self._held[:over]
-            self._dropped += over
+            self._missing += over
 
-    def _take_batch(self) -> bytes:
-        batch = bytes(self._held[:RESEND_BATCH_BYTES])
+    def _take_batch(self) -> None:
+        output = bytes(self._held[:RESEND_BATCH_BYTES])
+        if not output:
+            return
         del self._held[:RESEND_BATCH_BYTES]
-        if self._dropped:
+        note = b""
+        if self._missing:
             note = (
-                f"\n[jobd: {self._dropped} bytes of output are missing here: the broker was "
-                f"away and the worker holds at most {HOLD_MAX_BYTES} bytes]\n"
-            )
-            batch = note.encode() + batch
-            self._dropped = 0
-        return batch
+                f"\n[jobd: {self._missing} bytes of output are missing here: "
+                "the broker did not store them]\n"
+            ).encode()
+        self._batch = note + output
+        self._batch_stands_for = self._missing + len(output)
+        self._missing = 0
 
-    def _resend(self) -> None:
-        began = time.monotonic()
+    def _flush(self) -> str | None:
+        """Post what is held, oldest first. None once nothing is left, otherwise
+        why the broker did not take it."""
         while not self._stop.is_set():
             with self._cond:
                 if not self._batch:
-                    self._batch = self._take_batch()
+                    self._take_batch()
                 if not self._batch:
-                    log.info(
-                        "job %s: the broker takes its output again after %.0f s",
-                        self._job_id,
-                        time.monotonic() - began,
-                    )
+                    if self._resending:
+                        log.info(
+                            "job %s: the broker takes its output again after %.0f s",
+                            self._job_id,
+                            time.monotonic() - self._away_since,
+                        )
                     self._resending = False
                     self._cond.notify_all()
-                    return
-            if self._post(self._batch) is None:
-                self._batch = b""
-            else:
-                self._stop.wait(RESEND_EVERY_S)
+                    return None
+            failure = self._post_batch()
+            if failure is not None:
+                return failure
+            self._batch = b""
+        return "closed"
 
-    def _post(self, body: bytes) -> str | None:
-        """Post `body`. None when it is settled: taken, refused for good, or
-        possibly taken. Otherwise why it has to be sent again. Never raises: a
-        job is not to fail over its log."""
+    def _resend(self) -> None:
+        while self._flush() is not None:
+            if self._stop.wait(RESEND_EVERY_S):
+                return
+
+    def _post_batch(self) -> str | None:
+        """Post the batch in hand. None when it is settled: taken, lost for good
+        (and counted), or possibly taken. Otherwise why it has to be sent again.
+        Never raises: a job is not to fail over its log."""
         try:
-            r = self._client.post(f"/jobs/{self._job_id}/log", content=body, timeout=10.0)
+            r = self._client.post(f"/jobs/{self._job_id}/log", content=self._batch, timeout=10.0)
+            if r.status_code >= 500:
+                return f"HTTP {r.status_code}"
+            # A broker that could not write (its disk is full) answers 200 and says so.
+            stored = r.status_code < 400 and not r.json().get("dropped")
         except httpx.ReadTimeout as e:
             log.error(
                 "job %s: log POST error: no answer (%s); %d bytes of output may be missing",
                 self._job_id,
                 e,
-                len(body),
+                self._batch_stands_for,
             )
             return None
         except httpx.TransportError as e:
             return str(e) or type(e).__name__
         except Exception as e:
             log.error("job %s: log POST error: %r", self._job_id, e)
-            return None
-        if r.status_code >= 500:
-            return f"HTTP {r.status_code}"
-        if r.status_code >= 400 and r.status_code != self._refused:
-            self._refused = r.status_code
-            log.error(
-                "job %s: the broker refuses its output (%s): %s",
-                self._job_id,
-                r.status_code,
-                r.text[:200],
-            )
+            stored = False
+        else:
+            # Once, not per chunk: what refuses one mostly refuses the next.
+            if not stored and not self._refusing:
+                log.error(
+                    "job %s: the broker does not store its output (%s): %s",
+                    self._job_id,
+                    r.status_code,
+                    r.text[:200],
+                )
+            self._refusing = not stored
+        if not stored:
+            with self._cond:
+                self._missing += self._batch_stands_for
         return None
