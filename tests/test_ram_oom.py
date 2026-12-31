@@ -134,6 +134,16 @@ def test_a_job_killed_for_memory_says_so_and_can_run_again(small_scopes, tmp_pat
 
 
 @real_scopes
+def test_a_command_reaches_the_shell_as_submitted(small_scopes, tmp_path):
+    """systemd-run 258 and later filled in `${i}` and `$$` before bash saw them."""
+    out = tmp_path / "out"
+    script = f"for i in 1 2; do echo ${{i}} >> {out}; done; test $$ -gt 1 && echo pid >> {out}"
+    body = _run(9_100_005, ["bash", "-c", script], tmp_path)
+    assert out.read_text().split() == ["1", "2", "pid"]
+    assert body["final_state"] == "completed"
+
+
+@real_scopes
 def test_a_running_jobs_ram_is_reserved_until_held_and_its_peak_reported(small_scopes, tmp_path):
     stop, freed = tmp_path / "stop", tmp_path / "freed"
     code = (

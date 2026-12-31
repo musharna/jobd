@@ -138,8 +138,9 @@ def scope_ram_bytes(scope_path: Path | str) -> int | None:
 
     File cache is left out: `memory.current` and `memory.peak` count it, so a
     job that only reads a large file would read as holding it. None when the
-    scope is gone or its memory is not accounted (no memory controller); any
-    other read failure raises OSError.
+    scope is gone or its memory is not accounted (no memory controller). Any
+    other read failure raises OSError, and a memory.stat without those counters
+    KeyError: a figure missing a part would read as a small job.
     """
     scope = Path(scope_path)
     try:

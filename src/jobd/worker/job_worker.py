@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
 import hashlib
 import logging
 import math
@@ -1044,9 +1045,9 @@ def _ram_use_end(job_id: int) -> dict:
     launcher, not the work."""
     with _ram_use_lock:
         use = _release_claimed(_ram_use, _ram_use_claims, job_id)
-    if use is None or use.void or (use.sampled_at_s or 0.0) < _RAM_PEAK_MIN_RUN_S:
-        return {}
-    return {"peak_ram_gb": round(use.peak_gb, 2)}
+        if use is None or use.void or (use.sampled_at_s or 0.0) < _RAM_PEAK_MIN_RUN_S:
+            return {}
+        return {"peak_ram_gb": round(use.peak_gb, 2)}
 
 
 def _sample_ram_use(job_id: int) -> None:
@@ -1054,21 +1055,24 @@ def _sample_ram_use(job_id: int) -> None:
     it runs on the thread that also runs the job's watchdogs."""
     with _ram_use_lock:
         use = _ram_use.get(job_id)
-    if use is None or use.void or not _REAPER_OK:
+    if use is None or not _REAPER_OK:
         return
     try:
         scope_path = _cgroup_walk.resolve_user_scope_path(scope_unit_name(job_id))
         held = None if scope_path is None else _cgroup_walk.scope_ram_bytes(scope_path)
     except Exception as e:
         # A peak that missed part of the run is not a peak, so report none.
-        log.error("job %s: no RAM peak recorded, its cgroup could not be read: %r", job_id, e)
-        use.void = True
+        with _ram_use_lock:
+            first, use.void = not use.void, True
+        if first:
+            log.error("job %s: no RAM peak recorded, its cgroup could not be read: %r", job_id, e)
         return
     if held is None:
         return
-    use.now_gb = held / (1024**3)
-    use.peak_gb = max(use.peak_gb, use.now_gb)
-    use.sampled_at_s = time.monotonic() - use.began
+    with _ram_use_lock:
+        use.now_gb = held / (1024**3)
+        use.peak_gb = max(use.peak_gb, use.now_gb)
+        use.sampled_at_s = time.monotonic() - use.began
 
 
 def _unheld_ram_gb() -> float:
@@ -1657,6 +1661,30 @@ def _ensure_checkpoint_dir(job_id: int) -> Path:
     return ckpt_dir
 
 
+@functools.lru_cache
+def _systemd_run_options(systemd_run: str) -> frozenset[str]:
+    """The long options this systemd-run lists; raises if it cannot be asked."""
+    shown = subprocess.run(
+        [systemd_run, "--help"], check=True, timeout=5, capture_output=True, text=True
+    ).stdout
+    return frozenset(re.findall(r"--[a-z][a-z-]*", shown))
+
+
+def _no_expansion(systemd_run: str) -> list[str]:
+    """What makes systemd-run pass a command on as it was submitted.
+
+    From 258 it replaces `${VAR}` and `$$` in a scope's command from its own
+    environment unless told not to, so `for i in 1 2; do run ${i}; done` ran
+    `run` with nothing. The option came in 254; before that nothing was
+    replaced and the option is an error."""
+    try:
+        options = _systemd_run_options(systemd_run)
+    except (OSError, subprocess.SubprocessError) as e:
+        log.error("cannot list the options of %s: %s", systemd_run, e)
+        return []
+    return ["--expand-environment=no"] if "--expand-environment" in options else []
+
+
 def _wrap_in_scope(cmd: list[str], job: dict, job_id: int) -> tuple[list[str], str | None]:
     """Wrap heavy work in a transient systemd user-scope; returns
     (full_cmd, scope_unit) with scope_unit None for fast_path / no systemd-run.
@@ -1677,6 +1705,7 @@ def _wrap_in_scope(cmd: list[str], job: dict, job_id: int) -> tuple[list[str], s
         "--scope",
         "--quiet",
         "--same-dir",
+        *_no_expansion(systemd_run),
         f"--unit={scope_unit}",
         "-p",
         f"MemoryMax={mem_max}",
