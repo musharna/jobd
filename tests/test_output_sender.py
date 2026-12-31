@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -74,6 +75,7 @@ def _logged(caplog, level: int) -> list[str]:
     [
         httpx.ConnectError("refused"),
         httpx.ConnectTimeout("no route"),
+        httpx.ReadTimeout("no answer"),
         httpx.RemoteProtocolError("server disconnected"),
         httpx.WriteError("broken pipe"),
         503,
@@ -102,7 +104,7 @@ def test_output_made_while_the_broker_is_away_arrives_once_and_in_order(
     assert len(_logged(caplog, logging.WARNING)) == 1
     assert "job 7: log POST error" in _logged(caplog, logging.WARNING)[0]
     (back,) = _logged(caplog, logging.INFO)
-    assert back.startswith("job 7: the broker answers again after")
+    assert back.startswith("job 7: no output held any more, after")
     assert _logged(caplog, logging.ERROR) == []
 
 
@@ -191,18 +193,6 @@ def test_held_output_refused_on_its_way_out_is_told_of(broker, sender):
     broker.down = None
     sender.send(b"4")
     assert broker.log == _note(5) + b"4"
-
-
-def test_a_post_that_got_no_answer_is_not_sent_again(broker, sender, caplog):
-    """The broker had the whole chunk and may have written it."""
-    broker.down = httpx.ReadTimeout("timed out")
-    sender.send(b"abc")
-    broker.down = None
-    sender.send(b"d")
-    assert broker.posts == [b"abc", b"d"]
-    assert _logged(caplog, logging.ERROR) == [
-        "job 7: log POST error: no answer (timed out); 3 bytes of output may be missing"
-    ]
 
 
 def test_what_is_held_is_bounded_and_the_log_says_what_is_missing(broker, sender, monkeypatch):
@@ -319,6 +309,7 @@ class _BrokerProcess:
 
     def stop(self) -> None:
         if self.proc is not None:
+            self.proc.send_signal(signal.SIGCONT)  # a test may have failed with it frozen
             self.proc.terminate()
             self.proc.wait(timeout=60)
             self.proc = None
@@ -336,7 +327,7 @@ def _lines(n: int) -> list[str]:
     return [f"line {i}" for i in range(n)]
 
 
-def test_a_job_that_prints_through_a_broker_restart_keeps_every_line(
+def test_a_job_that_prints_while_the_broker_is_away_keeps_every_line(
     broker_process, tmp_path, monkeypatch, caplog
 ):
     monkeypatch.setattr(jw.shutil, "which", lambda _name: None)  # no systemd scope
@@ -348,8 +339,17 @@ def test_a_job_that_prints_through_a_broker_restart_keeps_every_line(
         monkeypatch.delenv(f"JOBD_WORKER_{var}", raising=False)
     caplog.set_level(logging.INFO, logger="jobd.worker")
 
+    answered: list[bytes] = []
+
+    def note_answer(r: httpx.Response) -> None:
+        if r.request.url.path.endswith("/log"):
+            answered.append(r.request.content)
+
     client = httpx.Client(
-        base_url=broker_process.url, timeout=30, headers={"X-Jobd-Worker": "restart-test"}
+        base_url=broker_process.url,
+        timeout=30,
+        headers={"X-Jobd-Worker": "restart-test"},
+        event_hooks={"response": [note_answer]},
     )
     go, printed = tmp_path / "go", tmp_path / "printed"
     # Prints 5 lines, then 5 more once told to, then 5 once told again.
@@ -364,7 +364,9 @@ def test_a_job_that_prints_through_a_broker_restart_keeps_every_line(
         "    printed.write_text(str(part + 1))\n"
     )
 
-    def run_one(outage: bool) -> tuple[dict, str]:
+    def run_one(outage: str | None = None) -> tuple[dict, str]:
+        caplog.clear()
+        answered.clear()
         go.unlink(missing_ok=True)
         printed.unlink(missing_ok=True)
         body = {"cmd": [sys.executable, "-c", code], "cwd": str(tmp_path), "project": "p"}
@@ -383,13 +385,26 @@ def test_a_job_that_prints_through_a_broker_restart_keeps_every_line(
                 time.sleep(0.02)
 
         until_printed(1)
-        if outage:
+        # Written and answered for: a chunk caught between the two comes twice.
+        deadline = time.monotonic() + 60
+        while b"line 4\n" not in b"".join(answered):
+            assert time.monotonic() < deadline, "the first part never reached the broker"
+            time.sleep(0.02)
+        if outage == "stopped":
             broker_process.stop()
+        elif outage == "frozen":
+            broker_process.proc.send_signal(signal.SIGSTOP)
         go.write_text("1")
         until_printed(2)
         if outage:
-            time.sleep(0.5)  # the worker has read them and found no broker
+            deadline = time.monotonic() + 60
+            while "log POST error" not in caplog.text:
+                assert time.monotonic() < deadline, "the worker never missed the broker"
+                time.sleep(0.02)
+        if outage == "stopped":
             broker_process.start()
+        elif outage == "frozen":
+            broker_process.proc.send_signal(signal.SIGCONT)
         go.write_text("2")
         run.join(90)
         assert not run.is_alive()
@@ -397,14 +412,19 @@ def test_a_job_that_prints_through_a_broker_restart_keeps_every_line(
         return client.get(f"/jobs/{job['id']}").json(), log
 
     # Control: the same job with the broker up throughout.
-    job, log = run_one(outage=False)
+    job, log = run_one()
     assert (job["state"], job["exit_code"]) == ("completed", 0)
     assert log.splitlines() == _lines(15)
-    assert "holding its output" not in caplog.text
+    assert "log POST error" not in caplog.text
 
-    job, log = run_one(outage=True)
+    job, log = run_one("stopped")
     assert (job["state"], job["exit_code"]) == ("completed", 0)
     assert log.splitlines() == _lines(15)
-    # The broker was gone while the job printed, or this showed nothing.
-    assert "holding its output" in caplog.text
+
+    # A broker that thaws may still write a post the worker had given up on, so
+    # here a chunk can come twice. None is missing or out of order.
+    monkeypatch.setattr(output, "POST_TIMEOUT_S", 1.0)
+    job, log = run_one("frozen")
+    assert (job["state"], job["exit_code"]) == ("completed", 0)
+    assert list(dict.fromkeys(log.splitlines())) == _lines(15)
     client.close()
