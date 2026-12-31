@@ -154,6 +154,13 @@ jobs:
         # leaves unchecked is still counted as owed a recheck, and it still
         # takes its place in the budget: nights the cap cuts short add no more.
         # "No tests" and the rest are rechecked every run.
+        # Controls: once every mutant has a result, a night can have nothing to
+        # run but mutants that crash their worker each time, and then no result
+        # of that night can show whether the tests still judge anything: the gate
+        # went red on it (figcite 2026-12-29: 13,162 checked, 4 segfaults
+        # rechecked). Such a night also rechecks the 3 oldest kills. Judged
+        # again, they show the crashes are the mutants' own; if they crash too,
+        # the setup is broken and the gate is red as before.
         if: steps.optout.outputs.skip != '1'
         id: carry
         env:
@@ -164,6 +171,8 @@ jobs:
           from mutmut.__main__ import status_by_exit_code
           MAX_AGE = 28  # days
           TEST, AGED, KILL = "covered by a changed test", f"older than {MAX_AGE} days", "killed under tests changed since"
+          CONTROL, CONTROLS = "killed before, as a control", 3
+          UNJUDGED = {"suspicious", "segfault", "check was interrupted by user"}  # as in the Survivors step
           today = datetime.datetime.now(datetime.timezone.utc).date()
           if not os.environ["MATCHED"]:
               print("::warning::no results restored from an earlier run: every mutant is checked from scratch "
@@ -203,6 +212,11 @@ jobs:
                             + [(k, AGED) for k in oldest if age(k) >= MAX_AGE]):
               if len(due) < room:
                   due.setdefault(k, reason)
+          # what tonight's run would otherwise check: nothing but mutants that gave no verdict before?
+          rest = [None if c is None else status_by_exit_code[c] for d in metas.values()
+                  for k, c in d["exit_code_by_key"].items() if k not in standing]
+          if rest and not due and set(rest) <= UNJUDGED:
+              due = {k: CONTROL for k in [k for k in oldest if standing[k] in kills][:CONTROLS]}
           carried, reset, reset_status, hashes = [], [], [], {}
           for meta, d in metas.items():
               hashes[str(meta)] = d.get("hash_by_function_name", {})
