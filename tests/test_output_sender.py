@@ -101,7 +101,8 @@ def test_output_made_while_the_broker_is_away_arrives_once_and_in_order(
     # One line when it goes and one when it is back, not one per chunk.
     assert len(_logged(caplog, logging.WARNING)) == 1
     assert "job 7: log POST error" in _logged(caplog, logging.WARNING)[0]
-    assert len(_logged(caplog, logging.INFO)) == 1
+    (back,) = _logged(caplog, logging.INFO)
+    assert back.startswith("job 7: the broker answers again after")
     assert _logged(caplog, logging.ERROR) == []
 
 

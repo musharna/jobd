@@ -124,7 +124,7 @@ class OutputSender:
                 if not self._batch:
                     if self._resending:
                         log.info(
-                            "job %s: the broker takes its output again after %.0f s",
+                            "job %s: the broker answers again after %.0f s",
                             self._job_id,
                             time.monotonic() - self._away_since,
                         )
