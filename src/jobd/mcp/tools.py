@@ -184,6 +184,8 @@ def jobd_submit(client: JobdClient, args: dict) -> dict:
             out["warnings"] = raw["warnings"]
         if raw.get("vram_history"):
             out["vram_history"] = raw["vram_history"]
+        if raw.get("ram_history"):
+            out["ram_history"] = raw["ram_history"]
         if timed_out_flag:
             out["timed_out"] = True
             out["hint"] = "call jobd_status on individual members to keep polling"
@@ -203,9 +205,11 @@ def jobd_submit(client: JobdClient, args: dict) -> dict:
     }
     if resp.get("warning"):
         base["warning"] = resp["warning"]
-    # The project's measured GPU peaks beside this request (#271); informational.
+    # The project's measured GPU and RAM peaks beside this request; informational.
     if resp.get("vram_history"):
         base["vram_history"] = resp["vram_history"]
+    if resp.get("ram_history"):
+        base["ram_history"] = resp["ram_history"]
 
     if not args.get("wait"):
         return base

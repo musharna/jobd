@@ -192,6 +192,7 @@ _PASSTHROUGH_VALUES: dict[str, st.SearchStrategy] = {
     "depends_on": st.lists(_INT64, max_size=3),
     "depends_on_any_exit": st.booleans(),
     "vram_gb": st.floats(min_value=0, max_value=1e6, allow_nan=False),
+    "ram_gb": st.floats(min_value=0, max_value=1e6, allow_nan=False),
     "max_wall_s": st.one_of(st.none(), st.integers(1, 7 * 24 * 3600)),
     "idle_timeout_s": st.one_of(st.none(), st.integers(1, 24 * 3600)),
     "scheduling_timeout_s": st.one_of(st.none(), st.integers(1, 7 * 24 * 3600)),

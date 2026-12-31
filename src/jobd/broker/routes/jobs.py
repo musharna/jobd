@@ -32,6 +32,7 @@ from jobd.broker.context import BrokerDeps
 from jobd.broker.events import _emit_event
 from jobd.broker.jobinfo import _build_eta_ctx, _to_info, presentable_warning_clause
 from jobd.broker.joblog import job_log_path
+from jobd.broker.ram_peaks import ram_peak_fields
 from jobd.broker.routes.strict import StrictJSONRoute
 from jobd.broker.scheduling import _build_snapshots
 from jobd.broker.state import (
@@ -308,7 +309,13 @@ def build_router(deps: BrokerDeps) -> APIRouter:
             return _to_info(job)
 
     def _retry_failed_attempt(
-        session, job: Job, exit_code: int | None, claim: tuple, *, orphan: bool
+        session,
+        job: Job,
+        exit_code: int | None,
+        claim: tuple,
+        *,
+        orphan: bool,
+        reason: str | None,
     ) -> JobInfo | None:
         """Put a failed attempt back in the queue. None = lost the row to a
         concurrent transition; the caller falls through to the terminal path,
@@ -316,7 +323,10 @@ def build_router(deps: BrokerDeps) -> APIRouter:
 
         `orphan`: the report is the owning claim's own and the row is a
         worker-gone orphan (see complete_job), so the requeue takes the orphan
-        and undoes the cascade its orphaning wrote, as a resurrect would."""
+        and undoes the cascade its orphaning wrote, as a resurrect would.
+
+        `reason`: why the attempt ended, when the worker gave one. The row is
+        cleared for the next attempt, so the event is its only record."""
         now = datetime.now(UTC)
         attempt = (job.attempt or 0) + 1
         not_before = now + timedelta(seconds=job.retry_delay_s or 0)
@@ -380,6 +390,7 @@ def build_router(deps: BrokerDeps) -> APIRouter:
                 max_retries=job.max_retries,
                 retry_delay_s=job.retry_delay_s or 0,
                 worker=failed_on,
+                **({} if reason is None else {"termination_reason": reason}),
             )
         for child_id, child_project in restored:
             _emit_event(
@@ -449,12 +460,14 @@ def build_router(deps: BrokerDeps) -> APIRouter:
                     status_code=400,
                     detail=f"final_state {final_state!r} is not a terminal state",
                 )
-            # Opt-in retry (JobSubmit.max_retries). Exactly one report qualifies:
-            # the workload exited non-zero on its own -- FAILED with no
-            # termination_reason. A reason means the broker or worker reached a
-            # verdict (timeout, launcher/exec fault, shutdown) that a second run
-            # would only repeat or mask; cancelled/preempted are other states. A
-            # pending cancel is the user's word that this job is over.
+            # Opt-in retry (JobSubmit.max_retries). Two reports qualify: the
+            # workload exited non-zero on its own -- FAILED with no
+            # termination_reason -- or the kernel killed it for memory, which on
+            # a shared machine can be another job's doing. Any other reason means
+            # the broker or worker reached a verdict (timeout, launcher/exec fault,
+            # shutdown) that a second run would only repeat or mask;
+            # cancelled/preempted are other states. A pending cancel is the
+            # user's word that this job is over.
             #
             # The run it reports on is live (ASSIGNED/RUNNING), or a worker-gone
             # orphan when the report is that claim's own (both headers, which
@@ -469,7 +482,7 @@ def build_router(deps: BrokerDeps) -> APIRouter:
             )
             if (
                 final is JobState.FAILED
-                and termination_reason is None
+                and termination_reason in (None, "oom_killed")
                 and job.signal != "cancel"
                 and (job.attempt or 0) < (job.max_retries or 0)
                 and (
@@ -478,7 +491,12 @@ def build_router(deps: BrokerDeps) -> APIRouter:
                 )
             ):
                 retried = _retry_failed_attempt(
-                    session, job, exit_code, claim, orphan=worker_gone_orphan
+                    session,
+                    job,
+                    exit_code,
+                    claim,
+                    orphan=worker_gone_orphan,
+                    reason=termination_reason,
                 )
                 if retried is not None:
                     return retried
@@ -511,6 +529,7 @@ def build_router(deps: BrokerDeps) -> APIRouter:
             complete_values.update(
                 peak_fields(job_id, payload.peak_vram_gb, payload.peak_vram_method)
             )
+            complete_values.update(ram_peak_fields(job_id, payload.peak_ram_gb))
             won = _cas_state(
                 session,
                 job_id,

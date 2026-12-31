@@ -576,6 +576,30 @@ def vram_fit_warning(
     return msg
 
 
+def ram_fit_warning(
+    requires: JobRequires | None,
+    host_pin: str,
+    snapshots: list[WorkerSnapshot],
+    *,
+    vram_gb: float,
+    ram_gb: float,
+) -> str | None:
+    """`vram_fit_warning` for RAM: the request exceeds what every eligible
+    worker has free now (minus the safety margin), so `fits_on_worker` will not
+    dispatch the job until one frees up."""
+    if ram_gb <= 0:
+        return None
+    elig = eligible_workers(requires, host_pin, snapshots, vram_gb=vram_gb)
+    if not elig or any(_effective_ram_gb(w) >= ram_gb for w in elig):
+        return None
+    usable = ", ".join(f"{w.host} {_effective_ram_gb(w):.1f} GB" for w in elig)
+    return (
+        f"RAM request {ram_gb:g} GB exceeds the usable free RAM (free minus "
+        f"{SAFETY_MARGIN_RAM_GB:g} GB margin) of every eligible worker: {usable}; "
+        "it will queue until one frees up"
+    )
+
+
 def pick_next_job(jobs: Sequence[QueuedJobT], w: WorkerSnapshot) -> QueuedJobT | None:
     """Highest priority first, FIFO tiebreak. Skip jobs that don't fit.
 

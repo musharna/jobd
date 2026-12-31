@@ -412,6 +412,7 @@ def test_an_array_fans_out_and_reports_its_members(rig, job):
         "job_ids": [1, 2, 3],
         "warnings": [],
         "vram_history": None,
+        "ram_history": None,
     }
     assert err == "Submitted array A1: 3 jobs (ids 1..3)\n"
     commands = [rig.run_next(rc)["cmd"] for rc in (0, 0, 4)]

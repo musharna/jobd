@@ -147,8 +147,11 @@ def test_every_float_a_request_body_reads_is_finite(app):
             if not accepts_a_float:
                 continue
             floats.append(f"{name}.{field_name}")
-            if f"{name}.{field_name}" == "CompletePayload.peak_vram_gb":
-                # The handler drops a non-finite peak (jobd.broker.vram_peaks):
+            if f"{name}.{field_name}" in (
+                "CompletePayload.peak_vram_gb",
+                "CompletePayload.peak_ram_gb",
+            ):
+                # The handler drops a non-finite peak (jobd.broker.vram_peaks, ram_peaks):
                 # refusing the report would lose the job's outcome.
                 assert math.isnan(adapter.validate_python("nan"))
                 continue

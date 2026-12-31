@@ -17,6 +17,13 @@ from jobd.worker.job_worker import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _systemd_run_is_not_asked(monkeypatch):
+    """The launch asks systemd-run for its options, and these tests replace
+    subprocess.Popen, which that call would go through."""
+    monkeypatch.setattr(job_worker, "_systemd_run_options", lambda _path: frozenset())
+
+
 def test_compute_unregistered_zero_when_all_tracked():
     nvidia_procs = [(1000, 4096), (1001, 2048)]  # (pid, MiB)
     tracked_pids = {1000, 1001}

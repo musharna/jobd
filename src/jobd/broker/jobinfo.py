@@ -155,6 +155,7 @@ def _to_info(job: Job, eta_ctx: dict | None = None, *, redact_env: bool = True) 
         termination_reason=job.termination_reason,
         peak_vram_gb=job.peak_vram_gb,
         peak_vram_method=job.peak_vram_method,
+        peak_ram_gb=job.peak_ram_gb,
         signal=job.signal,
         adopt_pid=job.adopt_pid,
         adopt_start_ticks=job.adopt_start_ticks,

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
 import hashlib
 import logging
 import math
@@ -86,6 +87,9 @@ def _nvml_ok() -> bool:
 
 HEARTBEAT_INTERVAL_S = 5.0
 SIGNAL_POLL_INTERVAL_S = 2.0
+# How long a failed job's scope gets to reach its final state in systemd before
+# its end reason is read as it stands. It takes milliseconds.
+SCOPE_SETTLE_S = 5.0
 POLL_TIMEOUT_S = 30.0
 
 
@@ -1002,6 +1006,86 @@ def _void_vram_peaks(reason: str) -> None:
                 log.error("job %s: GPU memory peak voided: %s", job_id, reason)
 
 
+# RAM each in-flight job holds, read from its scope cgroup every signal poll
+# (SIGNAL_POLL_INTERVAL_S). Two readers: `resource_snapshot` reserves only the
+# part of a RAM request the job does not hold yet, and /complete reports the
+# peak. As with the GPU peak, it is the most any sample saw, so a shorter spike
+# is missed. systemd's own MemoryPeak is no substitute: for a scope killed for
+# memory it logged 675.9M while the kernel listed 4.4 GB in one of its processes
+# (job 11896, 2026-12-30). A job with no scope (fast_path, adopted, no
+# systemd-run) has no figure.
+_RAM_PEAK_MIN_RUN_S = 1.0
+
+
+@dataclass
+class _RamUse:
+    began: float
+    now_gb: float = 0.0
+    peak_gb: float = 0.0
+    # Seconds into the run at the latest sample; None before the first.
+    sampled_at_s: float | None = None
+    void: bool = False
+
+
+_ram_use: dict[int, _RamUse] = {}
+_ram_use_lock = threading.Lock()
+_ram_use_claims: dict[int, tuple[object, object]] = {}
+
+
+def _ram_use_begin(job_id: int) -> None:
+    with _ram_use_lock:
+        use = _ram_use[job_id] = _RamUse(began=time.monotonic())
+        _ram_use_claims[job_id] = (_current_claim(), use)
+
+
+def _ram_use_end(job_id: int) -> dict:
+    """Stop tracking `job_id`; return the /complete field for its peak, or {}.
+
+    A job last sampled in its first second has none: that sample saw the
+    launcher, not the work."""
+    with _ram_use_lock:
+        use = _release_claimed(_ram_use, _ram_use_claims, job_id)
+        if use is None or use.void or (use.sampled_at_s or 0.0) < _RAM_PEAK_MIN_RUN_S:
+            return {}
+        return {"peak_ram_gb": round(use.peak_gb, 2)}
+
+
+def _sample_ram_use(job_id: int) -> None:
+    """Read what `job_id` holds now and fold it into its peak. Never raises:
+    it runs on the thread that also runs the job's watchdogs."""
+    with _ram_use_lock:
+        use = _ram_use.get(job_id)
+    if use is None or not _REAPER_OK:
+        return
+    try:
+        scope_path = _cgroup_walk.resolve_user_scope_path(scope_unit_name(job_id))
+        held = None if scope_path is None else _cgroup_walk.scope_ram_bytes(scope_path)
+    except Exception as e:
+        # A peak that missed part of the run is not a peak, so report none.
+        with _ram_use_lock:
+            first, use.void = not use.void, True
+        if first:
+            log.error("job %s: no RAM peak recorded, its cgroup could not be read: %r", job_id, e)
+        return
+    if held is None:
+        return
+    with _ram_use_lock:
+        use.now_gb = held / (1024**3)
+        use.peak_gb = max(use.peak_gb, use.now_gb)
+        use.sampled_at_s = time.monotonic() - use.began
+
+
+def _unheld_ram_gb() -> float:
+    """The part of the in-flight jobs' RAM requests they do not hold yet. Per
+    job, so one that holds more than it asked for cannot cancel out another's
+    reservation."""
+    with _in_flight_lock:
+        asked = {jid: float(a.get("ram_gb") or 0) for jid, a in _in_flight.items()}
+    with _ram_use_lock:
+        held = {jid: use.now_gb for jid, use in _ram_use.items()}
+    return sum(max(0.0, gb - held.get(jid, 0.0)) for jid, gb in asked.items())
+
+
 def _job_gpu_pids(pids: list[int]) -> set[int]:
     """A job's pids (top-level pid first, then its scope's) plus every live
     descendant of the top-level pid, which covers a job with no scope cgroup
@@ -1248,11 +1332,13 @@ def resource_snapshot(tracked_pids: set[int]) -> dict:
     # The same sample feeds each in-flight job's GPU memory peak (#271).
     _observe_vram_peaks(sample, in_flight_pids, ids_before)
     owned_pids = _effective_owned_pids(tracked_pids)
-    alloc_vram, alloc_ram, alloc_cpus = _allocations_total()
+    alloc_vram, _, alloc_cpus = _allocations_total()
     owned_vram = compute_owned_vram(nvidia_procs, owned_pids)
     unallocated_vram = max(0.0, alloc_vram - owned_vram)
     free_vram = max(0.0, round(raw_free_vram - unallocated_vram, 2))
-    free_ram = max(0.0, round(raw_free_ram - alloc_ram, 2))
+    # As for VRAM: raw_free_ram already excludes what the jobs hold, so only the
+    # part of each request still unheld is reserved.
+    free_ram = max(0.0, round(raw_free_ram - _unheld_ram_gb(), 2))
     idle_cpus = max(0, idle_cpus - alloc_cpus)
     caps = _caps()
     return {
@@ -1575,6 +1661,30 @@ def _ensure_checkpoint_dir(job_id: int) -> Path:
     return ckpt_dir
 
 
+@functools.lru_cache
+def _systemd_run_options(systemd_run: str) -> frozenset[str]:
+    """The long options this systemd-run lists; raises if it cannot be asked."""
+    shown = subprocess.run(
+        [systemd_run, "--help"], check=True, timeout=5, capture_output=True, text=True
+    ).stdout
+    return frozenset(re.findall(r"--[a-z][a-z-]*", shown))
+
+
+def _no_expansion(systemd_run: str) -> list[str]:
+    """What makes systemd-run pass a command on as it was submitted.
+
+    From 258 it replaces `${VAR}` and `$$` in a scope's command from its own
+    environment unless told not to, so `for i in 1 2; do run ${i}; done` ran
+    `run` with nothing. The option came in 254; before that nothing was
+    replaced and the option is an error."""
+    try:
+        options = _systemd_run_options(systemd_run)
+    except (OSError, subprocess.SubprocessError) as e:
+        log.error("cannot list the options of %s: %s", systemd_run, e)
+        return []
+    return ["--expand-environment=no"] if "--expand-environment" in options else []
+
+
 def _wrap_in_scope(cmd: list[str], job: dict, job_id: int) -> tuple[list[str], str | None]:
     """Wrap heavy work in a transient systemd user-scope; returns
     (full_cmd, scope_unit) with scope_unit None for fast_path / no systemd-run.
@@ -1595,6 +1705,7 @@ def _wrap_in_scope(cmd: list[str], job: dict, job_id: int) -> tuple[list[str], s
         "--scope",
         "--quiet",
         "--same-dir",
+        *_no_expansion(systemd_run),
         f"--unit={scope_unit}",
         "-p",
         f"MemoryMax={mem_max}",
@@ -1656,6 +1767,13 @@ def _leads_own_group(proc: subprocess.Popen) -> bool:
         return os.getpgid(pid) == pid and psutil.Process(pid).ppid() == os.getpid()
     except Exception:
         return False
+
+
+def _systemctl_user(*args: str) -> str:
+    """stdout of `systemctl --user <args>`; raises if it cannot run or fails."""
+    return subprocess.run(
+        ["systemctl", "--user", *args], check=True, timeout=5, capture_output=True, text=True
+    ).stdout
 
 
 class _WorkloadRun:
@@ -1851,6 +1969,7 @@ class _WorkloadRun:
         # the rest counted until one is answered, so an outage is two lines.
         unanswered = 0
         while not self.stop_signal.is_set():
+            _sample_ram_use(self.job_id)
             now = time.monotonic()
             # Wall-clock cap: total runtime exceeded. Trips even when the job
             # is producing output — useful for runaway training runs.
@@ -2038,6 +2157,69 @@ class _WorkloadRun:
             self.kill_timers_closed = True
         _cancel_kill_timers(self.kill_timers, self.kill_timers_lock)
 
+    def note_oom_kill(self) -> None:
+        """Give a job the kernel killed for memory its reason, and clear the
+        record systemd keeps of it.
+
+        The exit status cannot say it: the killed process may be a child, and
+        systemd then ends the rest of the scope with SIGTERM, so such jobs
+        failed with -9, -15, 137 or 143 and nothing else. systemd (253 or later)
+        marks the scope `oom-kill` whether the job hit its own MemoryMax or the
+        whole machine ran out. Call it after reap_stragglers: the scope settles
+        once it is empty.
+
+        The scope then stays loaded as `failed`, and a second run of the same
+        job on this host (a retry) could not start: systemd-run refuses a unit
+        name that is already loaded."""
+        if self.scope_unit is None:
+            return
+        try:
+            result, active = self._settled_scope()
+        except Exception as e:
+            log.error(
+                "job %s: cannot tell whether it was killed for memory: systemctl on %s: %s",
+                self.job_id,
+                self.scope_unit,
+                e,
+            )
+            return
+        # A kill jobd ordered (cancel, preempt, a watchdog) keeps its own reason.
+        if result == "oom-kill" and self.got_signal is None:
+            self.termination_reason = "oom_killed"
+            log.warning("job %s: killed because it or the machine ran out of memory", self.job_id)
+        if active == "failed":
+            try:
+                _systemctl_user("reset-failed", self.scope_unit)
+            except Exception as e:
+                log.error(
+                    "job %s: cannot clear %s, so a retry here will not start: %s",
+                    self.job_id,
+                    self.scope_unit,
+                    e,
+                )
+
+    def _settled_scope(self) -> tuple[str, str]:
+        """(Result, ActiveState) of the scope once systemd is done with it, or
+        as they stand after SCOPE_SETTLE_S."""
+        assert self.scope_unit is not None
+        deadline = time.monotonic() + SCOPE_SETTLE_S
+        while True:
+            shown = _systemctl_user("show", self.scope_unit, "-p", "Result", "-p", "ActiveState")
+            props = dict(line.split("=", 1) for line in shown.splitlines())
+            result, active = props["Result"], props["ActiveState"]
+            if active in ("failed", "inactive"):
+                return result, active
+            if time.monotonic() >= deadline:
+                log.warning(
+                    "job %s: %s is still %s %ss after the job exited",
+                    self.job_id,
+                    self.scope_unit,
+                    active,
+                    SCOPE_SETTLE_S,
+                )
+                return result, active
+            time.sleep(0.1)
+
     def reap_stragglers(self, tracked_pids: set[int]) -> None:
         """Post-exit reaping of anything the workload left behind.
 
@@ -2191,6 +2373,7 @@ def run_job(client: httpx.Client, job: dict, tracked_pids: set[int]) -> None:
     # (spurious contention) and, at max_concurrent>1, made the worker refuse its
     # own second job. (RTX 5090 verified, 2026-06-01.)
     _vram_peak_begin(job_id)
+    _ram_use_begin(job_id)
     _tracked_pids_add(tracked_pids, proc.pid)
     _register_in_flight_pid(job_id, proc.pid)
     # Tell the broker the subprocess is live: assigned -> running. Best-effort:
@@ -2246,11 +2429,14 @@ def run_job(client: httpx.Client, job: dict, tracked_pids: set[int]) -> None:
         _tracked_pids_discard(tracked_pids, proc.pid)
 
         run.reap_stragglers(tracked_pids)
+        if rc != 0:
+            run.note_oom_kill()
 
         complete_payload = {"exit_code": rc, "final_state": run.final_state(rc)}
         if run.termination_reason is not None:
             complete_payload["termination_reason"] = run.termination_reason
         complete_payload.update(_vram_peak_end(job_id))
+        complete_payload.update(_ram_use_end(job_id))
         _terminal_posted = True
         _post_complete_with_retry(client, job_id, complete_payload)
     except Exception as _exc:
@@ -2303,6 +2489,7 @@ def run_job(client: httpx.Client, job: dict, tracked_pids: set[int]) -> None:
                         "final_state": "failed",
                         "termination_reason": "worker_exec_error",
                         **_vram_peak_end(job_id),
+                        **_ram_use_end(job_id),
                     },
                 )
             except Exception as _pe:

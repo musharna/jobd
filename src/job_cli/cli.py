@@ -266,8 +266,8 @@ def submit(
         "--retries",
         min=0,
         max=20,
-        help="re-run the job up to N times if it exits non-zero on its own. "
-        "Default 0: a failed job stays failed. Never retries a timeout, preempt, "
+        help="re-run the job up to N times if it exits non-zero on its own or is killed "
+        "for memory. Default 0: a failed job stays failed. Never retries a timeout, preempt, "
         "cancel, or a worker-side fault.",
     ),
     retry_delay: int = typer.Option(
@@ -286,6 +286,15 @@ def submit(
         "max cuda-Ngb tier tag in --needs > 2 GB implicit floor for --gpu jobs. "
         "Append `# CONCURRENT_OK` to the command to bypass the worker-side "
         "live VRAM gate (matcher placement decision still applies).",
+    ),
+    ram_required: float | None = typer.Option(
+        None,
+        "--ram-required",
+        parser=_finite_float(),
+        metavar="FLOAT",
+        help="GB of RAM the job needs at dispatch (default: the profile's, else none, "
+        "and then a worker with 1 GB free takes the job). Does not raise the worker's "
+        "per-job limit, JOBD_WORKER_MEM_MAX.",
     ),
     explain: bool = typer.Option(
         False,
@@ -393,6 +402,8 @@ def submit(
         body["retry_delay_s"] = retry_delay
     if vram_required is not None:
         body["vram_gb"] = vram_required
+    if ram_required is not None:
+        body["ram_gb"] = ram_required
     # Each body is checked by _refuse_non_utf8 once it is complete, just before
     # it is sent: checked here, a --stdin line or a --sweep value added later
     # reached the encoder unchecked (review of #384).
@@ -511,8 +522,9 @@ def submit(
         )
         for w in resp.get("warnings") or []:
             typer.secho(f"  ⚠ {w}", fg="yellow", err=True)
-        if resp.get("vram_history"):
-            typer.echo(f"  {resp['vram_history']}", err=True)
+        for history in ("vram_history", "ram_history"):
+            if resp.get(history):
+                typer.echo(f"  {resp[history]}", err=True)
         if wait:
             # Wait on EVERY member, then fail if any did (as `job status A<id>`
             # does). `_stream_wait` exits the process, so calling it here ended
@@ -528,8 +540,9 @@ def submit(
         # stderr, like every other human-facing line in this function: stdout
         # carries the submit JSON alone, so `job submit ... | jq .id` parses.
         typer.secho(note, err=True)
-    if resp.get("vram_history"):
-        typer.echo(resp["vram_history"], err=True)
+    for history in ("vram_history", "ram_history"):
+        if resp.get(history):
+            typer.echo(resp[history], err=True)
     if eta:
         banner = _eta_banner_line(resp)
         if banner:
@@ -1128,6 +1141,14 @@ def list_jobs(
             )
 
 
+def _reason_text(reason: str) -> str:
+    """`termination_reason` as `job status` shows it. `oom_killed` is spelled out:
+    its exit code (-9, -15, 137, 143) reads like a kill someone ordered."""
+    if reason == "oom_killed":
+        return "oom_killed (out of memory: the job hit its limit or the machine ran out)"
+    return reason
+
+
 def _render_status(j: dict) -> str:
     lines = [
         f"job {j['id']}  state={j['state']}  project={j['project']}  priority={j['priority']}",
@@ -1138,12 +1159,16 @@ def _render_status(j: dict) -> str:
         f"  exit_code={j.get('exit_code')}",
         f"  cmd: {' '.join(j['cmd'])[:100]}",
     ]
+    if j.get("termination_reason"):
+        lines.append(f"  reason   ={_reason_text(j['termination_reason'])}")
     if j.get("max_retries"):
         held = f"  next attempt not before {j['not_before']}" if j.get("not_before") else ""
         lines.append(f"  retries  ={j.get('attempt', 0)}/{j['max_retries']} used{held}")
     if j.get("peak_vram_gb") is not None:
         how = "whole card, upper bound" if j.get("peak_vram_method") == "card" else "per process"
         lines.append(f"  peak_vram={j['peak_vram_gb']:g} GB ({how})")
+    if j.get("peak_ram_gb") is not None:
+        lines.append(f"  peak_ram ={j['peak_ram_gb']:g} GB")
     if j.get("warning"):
         lines.append(f"  ⚠ {j['warning']}")
     lines.extend(_eta_lines(j))

@@ -1,0 +1,1 @@
+- **A job's command reaches the shell as submitted on systemd 258 and later.** systemd-run there replaced `${VAR}` and `$$` before the shell saw them, usually with nothing, so a loop over `${i}` ran with an empty value and the job could still end `completed`.

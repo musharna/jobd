@@ -132,6 +132,35 @@ def kill_scope(scope_path: Path | str, sig: int = signal.SIGKILL) -> list[int]:
     return attempted
 
 
+def scope_ram_bytes(scope_path: Path | str) -> int | None:
+    """Memory held by the scope and the cgroups below it that the kernel cannot
+    simply drop: anonymous and shared pages, plus what it has swapped out.
+
+    File cache is left out: `memory.current` and `memory.peak` count it, so a
+    job that only reads a large file would read as holding it. None when the
+    scope is gone or its memory is not accounted (no memory controller). Any
+    other read failure raises OSError, and a memory.stat without those counters
+    KeyError: a figure missing a part would read as a small job.
+    """
+    scope = Path(scope_path)
+    try:
+        stat = (scope / "memory.stat").read_text()
+    except OSError as e:
+        # ENODEV: the cgroup was removed between the open and the read.
+        if e.errno in (errno.ENOENT, errno.ENOTDIR, errno.ENODEV):
+            return None
+        raise
+    held = {k: int(v) for k, v in (line.split() for line in stat.splitlines())}
+    try:
+        swapped = int((scope / "memory.swap.current").read_text())
+    except OSError as e:
+        # No such file on a kernel without swap accounting.
+        if e.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ENODEV):
+            raise
+        swapped = 0
+    return held["anon"] + held["shmem"] + swapped
+
+
 # The longest file name Linux takes, in bytes; systemd's unit names stop
 # there too (UNIT_NAME_MAX counts the terminating NUL).
 _NAME_MAX = 255

@@ -64,6 +64,8 @@ class _Rig:
         monkeypatch.setattr(jw, "nvidia_free_vram_gb", lambda: self.driver_free_gb)
         monkeypatch.setattr(jw, "gpu_sample", lambda **_: jw.GpuSample(True, tuple(self.procs)))
         monkeypatch.setattr(jw, "_allocations_total", lambda: self.ads)
+        # No job holds any of its RAM ad yet.
+        monkeypatch.setattr(jw, "_unheld_ram_gb", lambda: self.ads[1])
         monkeypatch.setattr(jw, "_effective_owned_pids", self._owned)
         monkeypatch.setattr(jw, "hostname", lambda: "rig-host")
         monkeypatch.setattr(jw, "_configured_aliases", lambda: ["any", "any-gpu", "rig-alias"])

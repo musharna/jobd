@@ -38,6 +38,8 @@ submit → detach → poll on a widening cadence:
    agent to diagnose and resubmit with a fix. The watchdogs make failure
    modes legible: `termination_reason` distinguishes `wall_timeout`,
    `idle_timeout`, and `first_output_timeout` from an ordinary non-zero exit.
+   `oom_killed` means the job hit its memory limit or the machine ran out:
+   resubmit with `extra.ram_gb` set from `peak_ram_gb`, or make the job smaller.
 
 Set `idle_timeout_s` on anything an agent submits. An agent that silently
 waits on a silently-hung job is two bugs stacked; the idle watchdog converts
