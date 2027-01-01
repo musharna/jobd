@@ -298,17 +298,20 @@ def test_a_failed_output_post_names_the_job(capture, broker, tmp_path, monkeypat
     assert rec == []
 
     broker.fail_on["/jobs/7300037/log"] = httpx.ConnectError("refused")
+    broker.fail_times["/jobs/7300037/log"] = 1
     bad = subprocess.Popen(_child("print('hello', flush=True)"), stdout=subprocess.PIPE)
     run = _workload_run(broker, 7300037, bad)
     run.stream_output()
     assert bad.wait(timeout=60) == 0
 
     assert run.stdout_closed is True
-    assert b"".join(broker.posts("/jobs/7300037/log")) == b"hello\n"
-    errors = [m for lvl, m in _lines(rec) if lvl == logging.ERROR]
-    assert len(errors) == 1 and "refused" in errors[0]
-    # The defect: whose output was just lost?
-    assert "7300037" in errors[0], errors[0]
+    # The chunk the broker did not take is sent again.
+    assert run.output.wait(30) is True
+    assert broker.posts("/jobs/7300037/log") == [b"hello\n"] * 2
+    warnings = [m for lvl, m in _lines(rec) if lvl == logging.WARNING]
+    assert len(warnings) == 1 and "refused" in warnings[0]
+    # The defect: whose output is late?
+    assert "7300037" in warnings[0], warnings[0]
 
 
 class _NoSignalProc:

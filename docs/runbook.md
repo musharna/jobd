@@ -71,8 +71,9 @@ job delete-worker HOST                  # purge a registration that won't return
 ## Restart / upgrade the broker
 
 Broker state lives in SQLite, so a restart is safe: `queued`/`assigned` jobs are
-preserved, and `running` jobs survive because their workers keep streaming and
-post `/complete` to the broker once it's back. Schema migrations are
+preserved, and `running` jobs survive: while the broker is away their workers
+hold what the jobs print (up to 16 MiB per job; past that the oldest is dropped
+and the log says how much is missing), then send it and post `/complete` once it's back. Schema migrations are
 additive-only and run automatically at startup (`migrate()` in `src/jobd/db.py`).
 
 **You normally don't.** A `jobd-deploy.timer` on the broker host checks every 5

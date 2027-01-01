@@ -54,6 +54,7 @@ class _Client:
         if self.fail_first is not None:
             err, self.fail_first = self.fail_first, None
             raise err
+        return httpx.Response(200, json={})
 
 
 def _run(chunks: list[bytes], client: _Client, signal: str | None, monkeypatch):
@@ -108,14 +109,18 @@ def test_the_token_without_a_preempt_is_just_output(monkeypatch):
     assert run.checkpoint_complete is False
 
 
-def test_a_failed_post_is_logged_and_the_next_chunk_is_still_posted(monkeypatch, worker_records):
+def test_a_chunk_whose_post_failed_is_sent_before_the_next_one(monkeypatch, worker_records):
     err = httpx.ConnectError("refused")
     client = _Client(fail_first=err)
     run, stdout = _run([b"a", b"b"], client, None, monkeypatch)
     run.stream_output()
 
-    assert [p[1]["content"] for p in client.posts] == [b"a", b"b"]
-    assert worker_records == [
-        (logging.ERROR, "job %s: log POST error: %s", (3, err), "job 3: log POST error: refused")
-    ]
+    assert run.output.wait(10) is True
+    # "a" again first; "b" joined it or followed it.
+    sent = [p[1]["content"] for p in client.posts]
+    assert sent[0] == b"a" and b"".join(sent[1:]) == b"ab"
+    assert worker_records[0][0] == logging.WARNING
+    assert worker_records[0][3] == (
+        "job 3: log POST error: refused; holding its output until the broker takes it"
+    )
     assert stdout.closed is True

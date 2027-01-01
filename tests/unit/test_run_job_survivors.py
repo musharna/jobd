@@ -108,6 +108,10 @@ class _FakeRun:
                 "idle_timeout_s": idle_timeout_s,
             },
         )
+        self.output = SimpleNamespace(
+            wait=lambda s: h.rec("order", ("output.wait", s)),
+            close=lambda s: h.rec("order", ("output.close", s)),
+        )
         self.stop_signal = threading.Event()
         self.got_signal = h.got_signal
         self.checkpoint_complete = h.checkpoint_complete
@@ -153,6 +157,7 @@ def h(monkeypatch, tmp_path):
 
     def complete(client, job_id, payload):
         h.rec("complete", (client, job_id, payload))
+        h.rec("order", "complete")
         if h.complete_raises is not None:
             raise h.complete_raises
 
@@ -321,6 +326,19 @@ def test_a_failed_checkpoint_complete_post_is_logged(h, caplog):
         jw.run_job(h.client, _job(), set())
     assert _errors(caplog) == ["job 7: /checkpoint-complete POST error: broker away"]
     assert len(h.get("complete")) == 1
+
+
+def test_held_output_is_waited_for_before_the_result_and_again_after_it(h):
+    order = [("output.wait", 30.0), "complete", ("output.close", 30.0)]
+    jw.run_job(h.client, _job(), set())
+    assert h.get("order") == order
+
+    # The same when the body raises and the cleanup reports the result.
+    h.calls.clear()
+    h.stream_raises = RuntimeError("pipe closed")
+    jw.run_job(h.client, _job(), set())
+    assert h.get("complete") == [(h.client, JOB_ID, FAILED_PAYLOAD)]
+    assert h.get("order") == order
 
 
 # --- the body raises -------------------------------------------------------

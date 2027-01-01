@@ -44,6 +44,7 @@ from .capabilities import Capabilities
 from .capabilities import _load_config_overrides as _load_worker_config
 from .capabilities import detect as _detect_caps
 from .capabilities import with_current_power as _with_current_power
+from .output import OutputSender
 
 # subreaper + cgroup_walk ship in the jobd package alongside this worker module,
 # so they import directly (no sys.path juggling). _REAPER_OK stays as the flag
@@ -136,6 +137,10 @@ _COMPLETE_RETRY_CAP_S = 15  # every sleep after those
 # Bound the post-SIGKILL wait so a D-state / frozen-mount process can't wedge
 # the worker slot forever (bare proc.wait() can block indefinitely).
 _POST_KILL_WAIT_S = 30
+# How long a finished job waits for output still held for the broker to go out:
+# once before its result is reported, so the log is whole when the job reads as
+# finished, and once after, when the broker is known to answer.
+_OUTPUT_FLUSH_S = 30.0
 
 _CAPS: Capabilities | None = None
 
@@ -1804,6 +1809,7 @@ class _WorkloadRun:
         self.max_wall_s = max_wall_s
         self.idle_timeout_s = idle_timeout_s
 
+        self.output = OutputSender(client, self.job_id)
         self.stop_signal = threading.Event()
         self.got_signal: str | None = None
         self.termination_reason: str | None = None
@@ -2116,10 +2122,7 @@ class _WorkloadRun:
                     if checkpoint_token in scan:
                         self.checkpoint_complete = True
                     token_buf = scan[-token_tail_len:]
-                try:
-                    self.client.post(f"/jobs/{self.job_id}/log", content=chunk, timeout=10.0)
-                except Exception as e:
-                    log.error("job %s: log POST error: %s", self.job_id, e)
+                self.output.send(chunk)
         finally:
             self.proc.stdout.close()
             # NOT stop_signal: the process may still be running (see stdout_closed).
@@ -2437,6 +2440,7 @@ def run_job(client: httpx.Client, job: dict, tracked_pids: set[int]) -> None:
             complete_payload["termination_reason"] = run.termination_reason
         complete_payload.update(_vram_peak_end(job_id))
         complete_payload.update(_ram_use_end(job_id))
+        run.output.wait(_OUTPUT_FLUSH_S)
         _terminal_posted = True
         _post_complete_with_retry(client, job_id, complete_payload)
     except Exception as _exc:
@@ -2480,6 +2484,7 @@ def run_job(client: httpx.Client, job: dict, tracked_pids: set[int]) -> None:
             _unregister_drain_hook(job_id)
             _unregister_in_flight_pid(job_id)
             _tracked_pids_discard(tracked_pids, proc.pid)
+            run.output.wait(_OUTPUT_FLUSH_S)
             try:
                 _post_complete_with_retry(
                     client,
@@ -2496,6 +2501,7 @@ def run_job(client: httpx.Client, job: dict, tracked_pids: set[int]) -> None:
                 log.error(
                     "job %s: failed to post terminal state after run_job error: %s", job_id, _pe
                 )
+        run.output.close(_OUTPUT_FLUSH_S)
 
 
 def main():

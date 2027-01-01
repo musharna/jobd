@@ -14,6 +14,7 @@ import threading
 from types import SimpleNamespace
 
 import jobd.worker.job_worker as jw
+from jobd.worker.output import OutputSender
 
 
 def test_a_new_run_starts_unsignalled_open_and_on_its_own_clock(monkeypatch):
@@ -38,6 +39,9 @@ def test_a_new_run_starts_unsignalled_open_and_on_its_own_clock(monkeypatch):
         assert getattr(run, name).is_set() is False
     for name in ("last_log_lock", "kill_timers_lock"):
         assert type(state.pop(name)) is type(threading.Lock())
+    sender = state.pop("output")
+    assert type(sender) is OutputSender
+    assert (sender._client, sender._job_id) == (client, 7)
     assert state == {
         "client": client,
         "job": job,
