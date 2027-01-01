@@ -154,6 +154,18 @@ jobs:
         # leaves unchecked is still counted as owed a recheck, and it still
         # takes its place in the budget: nights the cap cuts short add no more.
         # "No tests" and the rest are rechecked every run.
+        # Controls: once every mutant has a result, a night can have nothing to
+        # run but mutants that crash their worker each time, and then no result
+        # of that night can show whether the tests still judge anything: the gate
+        # went red on it (figcite 2026-12-29: 13,162 checked, 4 segfaults
+        # rechecked). Such a night also rechecks 3 kills. Judged again, they
+        # show the crashes are the mutants' own; if they crash too, the setup is
+        # broken and the gate is red as before. They are the quickest kills:
+        # mutmut runs its quickest mutants first, so the crashes are not what the
+        # cap goes on before a control is judged. They are outside the nightly
+        # budget, 3 at most. Crashers the cap leaves unchecked on such a night
+        # are listed in .carry-tests too, with the status they had: the next
+        # night is then known to be one of these.
         if: steps.optout.outputs.skip != '1'
         id: carry
         env:
@@ -164,6 +176,8 @@ jobs:
           from mutmut.__main__ import status_by_exit_code
           MAX_AGE = 28  # days
           TEST, AGED, KILL = "covered by a changed test", f"older than {MAX_AGE} days", "killed under tests changed since"
+          CONTROL, CONTROLS = "killed before, as a control", 3
+          UNJUDGED = {"suspicious", "segfault", "check was interrupted by user"}  # as in the Survivors step
           today = datetime.datetime.now(datetime.timezone.utc).date()
           if not os.environ["MATCHED"]:
               print("::warning::no results restored from an earlier run: every mutant is checked from scratch "
@@ -203,9 +217,20 @@ jobs:
                             + [(k, AGED) for k in oldest if age(k) >= MAX_AGE]):
               if len(due) < room:
                   due.setdefault(k, reason)
+          # what tonight's run would otherwise check, by its last status (None: never checked, or a test
+          # changed): nothing but mutants that gave no verdict, and controls the cap left unchecked?
+          rest = {k: status_by_exit_code[c] if c is not None else why.get(k) if k in recheck else None
+                  for d in metas.values() for k, c in d["exit_code_by_key"].items() if k not in standing}
+          crashers = {k: s for k, s in rest.items() if s in UNJUDGED}
+          if crashers and not due and set(rest.values()) <= UNJUDGED | {CONTROL}:
+              seconds = {k: s for d in metas.values() for k, s in d["estimated_durations_by_key"].items()}
+              quickest = sorted((k for k in standing if standing[k] == "killed"),  # by a test, not the type check
+                                key=lambda k: (seconds[k], k))
+              waiting = len(rest) - len(crashers)  # controls the cap left unchecked
+              due = {**crashers, **{k: CONTROL for k in quickest[:max(0, CONTROLS - waiting)]}}
           carried, reset, reset_status, hashes = [], [], [], {}
           for meta, d in metas.items():
-              hashes[str(meta)] = d.get("hash_by_function_name", {})
+              hashes[str(meta)] = d["hash_by_function_name"]
               for k, c in d["exit_code_by_key"].items():
                   if c is None:
                       if k in recheck:  # reset after an earlier run, or before one the cap ended first
@@ -227,8 +252,8 @@ jobs:
               base["recheck"] = sorted(recheck | set(due))
               base["why"] = {**why, **due}
               fp.write_text(json.dumps(base, indent=1, sort_keys=True))
-          # no recheck is owed (to a test change or to a result's age): the gate's stall rule applies
-          same_tests = known and not ({TEST, AGED, KILL} & set(reset_status))
+          # no recheck is owed (to a test change, to a result's age or as a control): the gate's stall rule applies
+          same_tests = known and not ({TEST, AGED, KILL, CONTROL} & set(reset_status))
           pathlib.Path(os.environ["RUNNER_TEMP"], "carried.txt").write_text("".join(k + "\n" for k in carried))
           # the function hashes these results were carried under (the step after the run)
           pathlib.Path(os.environ["RUNNER_TEMP"], "carried-hashes.json").write_text(json.dumps(hashes))
@@ -422,7 +447,7 @@ jobs:
               return {t.split("::", 1)[0] for t in tests_for_mutant_names([k.replace("__init__.", "")])}
           for meta in sorted(pathlib.Path("mutants").rglob("*.meta")):
               d = json.loads(meta.read_text())
-              before, after = carried_hashes.get(str(meta), {}), d.get("hash_by_function_name", {})
+              before, after = carried_hashes.get(str(meta), {}), d["hash_by_function_name"]
               dirty = False
               for k, c in d["exit_code_by_key"].items():
                   if c is None:
@@ -649,7 +674,7 @@ jobs:
           print(f"{counts}. Each survivor is a line of code no test observes; the full list, every status, is the run's `mutmut-survivors` artifact.\n")
           owed = int(e.get("RECHECK") or 0)
           if owed:
-              print(f"Waiting for a recheck: {owed} of the not checked, earlier results that a changed test may cover or that came due by age. Until the next runs recheck them, the survivor count above is low.\n")
+              print(f"Waiting for a recheck: {owed} of the not checked, earlier results that a changed test may cover, that came due by age, or that gave no verdict (with their controls). Until the next runs recheck them, the survivor count above is low.\n")
           print(f"Survivors by function ({min(len(order), 100)} of {len(order)}):\n```")
           for f in order[:100]:
               print(f"{len(by[f]):5d} {f}"[:200])
@@ -727,7 +752,7 @@ jobs:
               echo "::error::no unchecked mutant got its first check while $waited waited. The cap went on $NEW rechecks of earlier results (the carry step's log gives their statuses) and ${CUTOFF:-0} mutants still running when it hit (the cut-off step's log names them). Carry a rechecked status that should stand, or find why the rest never start."
               exit 1
             else
-              echo "::warning::earlier results owed a recheck (a changed test covers them, or they came due by age; the carry step's log counts each) were rechecked ($NEW results this run) and no unchecked mutant got its first check ($waited wait for the next run)."
+              echo "::warning::earlier results owed a recheck (a changed test covers them, they came due by age, or they are a control for mutants that crash; the carry step's log counts each) were rechecked ($NEW results this run) and no unchecked mutant got its first check ($waited wait for the next run)."
             fi
           fi
           if [ "$LEDGER" = "failed" ]; then
