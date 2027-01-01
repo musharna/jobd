@@ -223,14 +223,14 @@ jobs:
                   for d in metas.values() for k, c in d["exit_code_by_key"].items() if k not in standing}
           crashers = {k: s for k, s in rest.items() if s in UNJUDGED}
           if crashers and not due and set(rest.values()) <= UNJUDGED | {CONTROL}:
-              seconds = {k: s for d in metas.values() for k, s in d.get("estimated_durations_by_key", {}).items()}
+              seconds = {k: s for d in metas.values() for k, s in d["estimated_durations_by_key"].items()}
               quickest = sorted((k for k in standing if standing[k] == "killed"),  # by a test, not the type check
-                                key=lambda k: (seconds.get(k, math.inf), k))
+                                key=lambda k: (seconds[k], k))
               waiting = len(rest) - len(crashers)  # controls the cap left unchecked
               due = {**crashers, **{k: CONTROL for k in quickest[:max(0, CONTROLS - waiting)]}}
           carried, reset, reset_status, hashes = [], [], [], {}
           for meta, d in metas.items():
-              hashes[str(meta)] = d.get("hash_by_function_name", {})
+              hashes[str(meta)] = d["hash_by_function_name"]
               for k, c in d["exit_code_by_key"].items():
                   if c is None:
                       if k in recheck:  # reset after an earlier run, or before one the cap ended first
@@ -447,7 +447,7 @@ jobs:
               return {t.split("::", 1)[0] for t in tests_for_mutant_names([k.replace("__init__.", "")])}
           for meta in sorted(pathlib.Path("mutants").rglob("*.meta")):
               d = json.loads(meta.read_text())
-              before, after = carried_hashes.get(str(meta), {}), d.get("hash_by_function_name", {})
+              before, after = carried_hashes.get(str(meta), {}), d["hash_by_function_name"]
               dirty = False
               for k, c in d["exit_code_by_key"].items():
                   if c is None:
